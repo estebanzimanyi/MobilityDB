@@ -99,11 +99,13 @@ $(function() {
           <tr><td class="navtabHL"><a class="navtab" href="tcbuffer_8h_a5419f5d8f3f08a1b8427d150341cbbf5.html#a5419f5d8f3f08a1b8427d150341cbbf5">tcbufferseg_within_exact_ctx</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="tcbuffer_8h_a797f936f70d06efedcd8f7dcaaaf230c.html#a797f936f70d06efedcd8f7dcaaaf230c">tcbuffersegm_contains_bound</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="tcbuffer_8h_a1e77393d3bc8833cbe4d2734f5fdbb18.html#a1e77393d3bc8833cbe4d2734f5fdbb18">tcbuffersegm_contains_turnpt</a></td></tr>
+          <tr><td class="navtab"><a class="navtab" href="tcbuffer_8h_abb4864a4ea04f99bbdc0f8a1c43baf97.html#abb4864a4ea04f99bbdc0f8a1c43baf97">tcbuffersegm_crossing</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="tcbuffer_8h_a6686acaefe6cb4c23bc594bf1571c800.html#a6686acaefe6cb4c23bc594bf1571c800">tcbuffersegm_distance_turnpt</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="tcbuffer_8h_a42bef1e66a5cc4bbba948dcd0886c912.html#a42bef1e66a5cc4bbba948dcd0886c912">tcbuffersegm_dwithin_turnpt</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="tcbuffer_8h_ad43e8fc7429abf2a1a715d8487a06112.html#ad43e8fc7429abf2a1a715d8487a06112">tcbuffersegm_intersection</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="tcbuffer_8h_a737d1fd050a3e1f157099b161487b5c6.html#a737d1fd050a3e1f157099b161487b5c6">tcbuffersegm_intersection_value</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="tcbuffer_8h_ad01d1166100dbc87f2a6c6f0d315487f.html#ad01d1166100dbc87f2a6c6f0d315487f">tcbuffersegm_length_roots_xy</a></td></tr>
+          <tr><td class="navtab"><a class="navtab" href="tcbuffer_8h_ada2511b3223c8a16ffd40bf6cc6054b0.html#ada2511b3223c8a16ffd40bf6cc6054b0">tcbuffersegm_meet</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="tcbuffer_8h_a5ef972f7397bfc0bd9555029147726a7.html#a5ef972f7397bfc0bd9555029147726a7">tcbuffersegm_tdwithin_at</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="tcbuffer_8h_ad6269f33ce8b4f96e1150daad75b8a95.html#ad6269f33ce8b4f96e1150daad75b8a95">tcbuffersegm_tdwithin_turnpt</a></td></tr>
         </table>
@@ -167,13 +169,13 @@ $(function() {
 </div><div class="memdoc">
 
 <p>Return the number of periods during which one linear moving disc segment of <code>D</code> microseconds is within a distance of the geometry of a context, decided exactly, or -1 for a geometry it does not answer. </p>
-<p >The single within engine (<a class="el" href="geo__funcs_8h_a2abd11e852e30811b63d83d615d446c1.html#a2abd11e852e30811b63d83d615d446c1" title="Return the number of periods during which a disc moving linearly over a segment is within a distance ...">motion_edges_dwithin_periods</a>), which does not answer an arc, nor faces that overlap; the bounds are microseconds from the start of the segment </p><dl class="params"><dt>Parameters</dt><dd>
+<p >The single within engine (<a class="el" href="geo__funcs_8h_a2abd11e852e30811b63d83d615d446c1.html#a2abd11e852e30811b63d83d615d446c1" title="Return the number of periods during which a disc moving linearly over a segment is within a distance ...">motion_edges_dwithin_periods</a>), which does not answer faces that overlap; the bounds are microseconds from the start of the segment </p><dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
     <tr><td class="paramdir">[in]</td><td class="paramname">cb1,cb2</td><td>Disc at the start and at the end of the segment </td></tr>
     <tr><td class="paramdir">[in]</td><td class="paramname">dist</td><td>Distance </td></tr>
     <tr><td class="paramdir">[in]</td><td class="paramname">ctxv</td><td>Geometry context (<a class="el" href="meos_2src_2cbuffer_2tcbuffer__distance_8c_a9d15592055842f59e3a15d9be64a9d7b.html#a9d15592055842f59e3a15d9be64a9d7b" title="Build the reusable geometry context for the native within kernel.">tcbuffer_geo_ctx_make</a>) </td></tr>
     <tr><td class="paramdir">[in]</td><td class="paramname">D</td><td>Duration of the segment in microseconds </td></tr>
-    <tr><td class="paramdir">[out]</td><td class="paramname">lo,hi</td><td>Bounds of the periods, room for the number of edges of the context plus one each </td></tr>
+    <tr><td class="paramdir">[out]</td><td class="paramname">lo,hi</td><td>Bounds of the periods, room for <a class="el" href="geo__funcs_8h_a70c3987a1b8da093548b11ea2eefcf47.html#a70c3987a1b8da093548b11ea2eefcf47" title="Most periods one edge gives motion_edges_dwithin_periods: an arc gives one for each of its ends and t...">MOTION_EDGE_PERIODS</a> times the number of edges of the context plus one each </td></tr>
   </table>
   </dd>
 </dl>
