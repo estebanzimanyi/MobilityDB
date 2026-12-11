@@ -57,6 +57,7 @@
 #include "temporal/spanset.h"
 #include "temporal/temporal.h"
 #include "temporal/tinstant.h"
+#include "temporal/tsequenceset.h"
 #include "temporal/temporal_boxops.h"
 #include "temporal/temporal_restrict.h"
 #include "temporal/type_util.h"
@@ -71,6 +72,10 @@
 #if NPOINT
   #include "npoint/tnpoint.h"
   #include "npoint/tnpoint_spatialfuncs.h"
+#endif
+#if POINTCLOUD
+  #include <meos_pointcloud.h>
+  #include "pointcloud/pcpoint.h"
 #endif
 #if POSE
   #include <meos_pose.h>
@@ -126,31 +131,17 @@ duration_split(TimestampTz duration, double *hi, double *lo)
  * of their difference and a duration would overflow are scaled by a power of
  * two, which leaves the sign unchanged. Values that are not all finite are
  * collinear only where they are equal.
- *
- * A middle value the engine CONSTRUCTS, the value at which a restriction
- * splits a segment, is rounded and lies on the line within that rounding
- * only. It is collinear where it lies within the rounding of the value
- * interpolated at its timestamp (#coordinate_tolerance)
  * @param[in] x1,x2,x3 Values
  * @param[in] t1,t2,t3 Timestamps of the values, in increasing order
- * @param[in] constructed True when the middle value is constructed, false
- * when the three values are input values
  * @note Exact where no product of a difference of the values and a duration
  * underflows
  */
 bool
 float_collinear(double x1, double x2, double x3, TimestampTz t1,
-  TimestampTz t2, TimestampTz t3, bool constructed)
+  TimestampTz t2, TimestampTz t3)
 {
   if (! isfinite(x1) || ! isfinite(x2) || ! isfinite(x3))
     return (x1 == x2 && x2 == x3);
-  if (constructed)
-  {
-    double ratio = (double) (t2 - t1) / (double) (t3 - t1);
-    double x = x1 + (x3 - x1) * ratio;
-    return (fabs(x2 - x) <= coordinate_tolerance(Max(fabs(x1), fabs(x3)),
-      x2));
-  }
   /* A duration is below 2^63 and the difference of two values below 2^959
    * is below 2^960, so their product does not overflow */
   if (Max(fabs(x1), Max(fabs(x2), fabs(x3))) > 0x1p958)
@@ -172,22 +163,20 @@ float_collinear(double x1, double x2, double x3, TimestampTz t1,
  * @param[in] value1,value2,value3 Input values
  * @param[in] basetype Type of the values
  * @param[in] t1,t2,t3 Input timestamps
- * @param[in] constructed True when the middle value is constructed, false
- * when the three values are input values
  */
 static bool
 datum_collinear(Datum value1, Datum value2, Datum value3, MeosType basetype,
-  TimestampTz t1, TimestampTz t2, TimestampTz t3, bool constructed)
+  TimestampTz t1, TimestampTz t2, TimestampTz t3)
 {
   switch (basetype)
   {
     case T_FLOAT8:
       return float_collinear(DatumGetFloat8(value1), DatumGetFloat8(value2),
-        DatumGetFloat8(value3), t1, t2, t3, constructed);
+        DatumGetFloat8(value3), t1, t2, t3);
     case T_DOUBLE2:
       return double2_collinear(DatumGetDouble2P(value1),
         DatumGetDouble2P(value2), DatumGetDouble2P(value3),
-        t1, t2, t3, constructed);
+        t1, t2, t3);
     /* The members of #geo_basetype */
     case T_GEOMETRY:
     case T_GEOGRAPHY:
@@ -196,35 +185,40 @@ datum_collinear(Datum value1, Datum value2, Datum value3, MeosType basetype,
       bool hasz = (bool) FLAGS_GET_Z(gs->gflags);
       bool geodetic = (bool) FLAGS_GET_GEODETIC(gs->gflags);
       return geopoint_collinear(value1, value2, value3, t1, t2, t3, hasz,
-        geodetic, constructed);
+        geodetic);
     }
     case T_DOUBLE3:
       return double3_collinear(DatumGetDouble3P(value1),
         DatumGetDouble3P(value2), DatumGetDouble3P(value3),
-        t1, t2, t3, constructed);
+        t1, t2, t3);
     case T_DOUBLE4:
       return double4_collinear(DatumGetDouble4P(value1),
         DatumGetDouble4P(value2), DatumGetDouble4P(value3),
-        t1, t2, t3, constructed);
+        t1, t2, t3);
 #if CBUFFER
     case T_CBUFFER:
       return cbuffer_collinear(DatumGetCbufferP(value1),
         DatumGetCbufferP(value2), DatumGetCbufferP(value3),
-        t1, t2, t3, constructed);
+        t1, t2, t3);
 #endif
 #if NPOINT
     case T_NPOINT:
       return npoint_collinear(DatumGetNpointP(value1), DatumGetNpointP(value2),
-        DatumGetNpointP(value3), t1, t2, t3, constructed);
+        DatumGetNpointP(value3), t1, t2, t3);
+#endif
+#if POINTCLOUD
+    case T_PCPOINT:
+      return pcpoint_collinear(DatumGetPcpointP(value1),
+        DatumGetPcpointP(value2), DatumGetPcpointP(value3), t1, t2, t3);
 #endif
 #if POSE
     case T_POSE:
       return pose_collinear(DatumGetPoseP(value1), DatumGetPoseP(value2),
-        DatumGetPoseP(value3), t1, t2, t3, constructed);
+        DatumGetPoseP(value3), t1, t2, t3);
     case T_POSECHAIN:
       return posechain_collinear(DatumGetPoseChainP(value1),
         DatumGetPoseChainP(value2), DatumGetPoseChainP(value3),
-        t1, t2, t3, constructed);
+        t1, t2, t3);
 #endif
     default: /* Error! */
       meos_error(ERROR, MEOS_ERR_INTERNAL_TYPE_ERROR,
@@ -286,20 +280,6 @@ datumsegm_locate(Datum value1, Datum value2, Datum value, MeosType basetype)
     case T_FLOAT8:
       return floatsegm_locate(DatumGetFloat8(value1), DatumGetFloat8(value2),
         DatumGetFloat8(value));
-    /* The members of #geo_basetype */
-    case T_GEOMETRY:
-    case T_GEOGRAPHY:
-      return pointsegm_locate(value1, value2, value, NULL);
-#if CBUFFER
-    case T_CBUFFER:
-      return cbuffersegm_locate(DatumGetCbufferP(value1),
-        DatumGetCbufferP(value2), DatumGetCbufferP(value));
-#endif
-#if NPOINT
-    case T_NPOINT:
-      return npointsegm_locate(DatumGetNpointP(value1),
-        DatumGetNpointP(value2), DatumGetNpointP(value));
-#endif
 #if POSE
     case T_POSE:
       return posesegm_locate(DatumGetPoseP(value1), DatumGetPoseP(value2),
@@ -313,6 +293,330 @@ datumsegm_locate(Datum value1, Datum value2, Datum value, MeosType basetype)
         "Unknown locate function for type: %s", meostype_name(basetype));
       return -1.0;
   }
+}
+
+/*****************************************************************************
+ * Exact crossings of float segments
+ *
+ * Two float segments over the same period of `d` microseconds, the first from
+ * `start1` to `end1` and the second from `start2` to `end2`, differ at the
+ * offset `x` from their start by the gap `x1(x) - x2(x)`, and
+ * `d (x1(x) - x2(x)) = (start1 - start2)(d - x) + (end1 - end2) x`.
+ * A segment against a value is the case `start2 = end2 = value`. The sign of
+ * the gap is the sign of a cross product of the doubles, which
+ * #cross_product_sign decides exactly, so whether the segments cross, on
+ * which side of the crossing an instant lies, and which microsecond is the
+ * nearest to the crossing are decided on the doubles, with no fraction formed
+ * and no band.
+ *****************************************************************************/
+
+/**
+ * @brief Return the sign of the gap of two float segments at an offset from
+ * their start, exactly
+ * @details The gap times the duration @p d at the offset `x = m + half` is
+ * the cross product of `(d - x, end2 - end1)` and `(x, start1 - start2)`.
+ * Each abscissa is an exact sum of two doubles (#int64_half_split), so the
+ * vectors of #cross_product_sign are those of the doubles exactly and its
+ * sign is the sign of the gap
+ * @param[in] start1,end1 Values defining the first segment
+ * @param[in] start2,end2 Values defining the second segment
+ * @param[in] d Duration of the segments in microseconds
+ * @param[in] m,half Offset from the start in microseconds, @p half being 0 or
+ * 1/2
+ * @return 1, -1 or 0 where the first segment is above, below or on the second
+ */
+static int
+floatsegm_gap_sign(double start1, double end1, double start2, double end2,
+  int64 d, int64 m, double half)
+{
+  double ahi, alo, chi, clo;
+  int64_half_split(d - m, - half, &ahi, &alo);
+  int64_half_split(m, half, &chi, &clo);
+  return cross_product_sign(- alo, end1, ahi, end2, - clo, start2, chi,
+    start1);
+}
+
+/* The sign a search for the nearest crossing reads and what it keeps of it
+ * (#linear_crossing_beyond) */
+typedef struct
+{
+  LinearSignFn sign;   /**< Sign at an offset */
+  const void *ctx;     /**< Operands of the sign */
+  int sstart;          /**< Sign at the start */
+  uint64 hikey;        /**< Last key read past the start sign */
+  int hisign;          /**< Sign at that key */
+} LinearCrossing;
+
+/**
+ * @brief Return 1 where a sign linear in the offset keeps its sign at the
+ * start half a microsecond after the microsecond `key - 1`, 0 where it has
+ * left it: the side #linear_crossing_nearest gives #monotone_search
+ * @details The key 0 stands for the microsecond -1, before the crossing,
+ * which lies past the start. The last key read past the start sign keeps
+ * the sign there, which tells a tie
+ */
+static int
+linear_crossing_beyond(uint64 key, void *arg)
+{
+  LinearCrossing *lc = (LinearCrossing *) arg;
+  if (key == 0)
+    return 1;
+  int s = lc->sign(lc->ctx, (int64) key - 1, 0.5);
+  if (lc->sstart * s > 0)
+    return 1;
+  lc->hikey = key;
+  lc->hisign = s;
+  return 0;
+}
+
+/**
+ * @brief Return true if a function linear in the offset whose signs at the
+ * bounds of a period are opposite crosses zero strictly inside it, and the
+ * microsecond nearest to the crossing in the output argument
+ * @details The crossing lies at the offset `x*` where @p sign changes. The
+ * nearest microsecond is the least `m` at which the sign at `m + 1/2` has
+ * left the sign at the start, so that `x*` lies in `(m - 1/2, m + 1/2]`, the
+ * sign at `d + 1/2` being that at the end. Where the caller knows `x*`
+ * within @p err of @p x, @p err below 1/2, `x*` lies in `(m - 1/2, m + 3/2)`
+ * for `m` the integer part of @p x, and the one sign at `m + 1/2` tells `m`,
+ * `m + 1` or a tie; otherwise the one search (#monotone_search) finds it
+ * among the keys `m + 1` from the microsecond nearest to @p x, each step
+ * reading one exact sign, so an estimate that is off costs time and never
+ * the answer. A crossing exactly at `m + 1/2`, where the sign is 0, is a tie
+ * between `m` and `m + 1`, which goes to the even timestamp: the parity is
+ * that of `lower + m`, not of `m`, so that a crossing gets the same instant
+ * whatever instant its period starts at. A nearest microsecond on a bound
+ * means the crossing belongs to the bound
+ * @param[in] sign,ctx Exact sign at an offset and its operands
+ * @param[in] sstart,send Signs at the start and at the end, opposite
+ * @param[in] x Offset of the crossing computed in doubles, the start of the
+ * search, the middle of the period where it is not a number
+ * @param[in] err Bound on the distance of @p x to the crossing, negative
+ * where none is known
+ * @param[in] lower,upper Timestamps defining the period
+ * @param[out] t Microsecond nearest to the crossing, a bound where the
+ * crossing belongs to it
+ * @return False where the microsecond nearest to the crossing is a bound
+ */
+bool
+linear_crossing_nearest(LinearSignFn sign, const void *ctx, int sstart,
+  int send, double x, double err, TimestampTz lower, TimestampTz upper,
+  TimestampTz *t)
+{
+  assert(sstart != 0); assert(sstart == - send);
+  int64 d = upper - lower;
+  int64 m;
+  if (err >= 0.0 && err < 0.5 && x >= 0.0 && x < (double) d)
+  {
+    m = (int64) x;
+    int s = sign(ctx, m, 0.5);
+    if (s == 0)
+      m += ((lower + m) & 1) ? 1 : 0;
+    else if (sstart * s > 0)
+      m++;
+  }
+  else
+  {
+    int64 est = d / 2;
+    if (x > 0.0 && x < (double) d)
+      est = llrint(x);
+    LinearCrossing lc = {sign, ctx, sstart, (uint64) d + 1, send};
+    uint64 key = 0;
+    (void) monotone_search((uint64) est + 1, (uint64) d + 1,
+      &linear_crossing_beyond, &lc, 0, &key);
+    m = (int64) key - 1;
+    /* A tie goes to the even timestamp */
+    int shi = (key == lc.hikey) ? lc.hisign : send;
+    if (shi == 0 && ((lower + m) & 1))
+      m++;
+  }
+  /* A crossing whose nearest microsecond is a bound belongs to the bound,
+   * which dates it */
+  *t = lower + m;
+  return (m > 0 && m < d);
+}
+
+/* The operands of the gap of two float segments (#floatsegm_gap_half) */
+typedef struct
+{
+  double start1, end1, start2, end2;   /**< Values of the segments */
+  int64 d;                             /**< Duration in microseconds */
+} FloatsegmGap;
+
+/**
+ * @brief Return the sign of the gap of two float segments at an offset, the
+ * sign #linear_crossing_nearest reads
+ */
+static int
+floatsegm_gap_half(const void *ctx, int64 m, double half)
+{
+  const FloatsegmGap *g = (const FloatsegmGap *) ctx;
+  return floatsegm_gap_sign(g->start1, g->end1, g->start2, g->end2, g->d, m,
+    half);
+}
+
+/**
+ * @brief Return true if two float segments whose gaps at the bounds have
+ * opposite signs cross strictly inside their period, and the microsecond
+ * nearest to the crossing in the output argument, searched with exact signs
+ * @details #linear_crossing_nearest on the gap (#floatsegm_gap_sign), from
+ * the offset of the fraction computed in long doubles. Kept out of line, as
+ * #point_motion_dwithin_period_wide is, so that the frame of the search does
+ * not enlarge every call the filter of #floatsegm_crossing answers
+ * @param[in] start1,end1 Values defining the first segment
+ * @param[in] start2,end2 Values defining the second segment
+ * @param[in] sstart,send Signs of the gap at the start and at the end
+ * @param[in] lower,upper Timestamps defining the segments
+ * @param[out] t Microsecond nearest to the crossing, set where the segments
+ * cross inside the period, a bound where the crossing belongs to it
+ */
+static pg_noinline bool
+floatsegm_crossing_search(double start1, double end1, double start2,
+  double end2, int sstart, int send, TimestampTz lower, TimestampTz upper,
+  TimestampTz *t)
+{
+  int64 d = upper - lower;
+  /* The estimate of the offset, the middle where the fraction cannot be
+   * formed */
+  long double gstart = (long double) start1 - start2;
+  long double gend = (long double) end1 - end2;
+  long double fraction = gstart / (gstart - gend);
+  double x = (double) d / 2.0;
+  if (fraction > 0.0 && fraction < 1.0)
+    x = (double) (fraction * (long double) d);
+  FloatsegmGap g = {start1, end1, start2, end2, d};
+  return linear_crossing_nearest(&floatsegm_gap_half, &g, sstart, send, x,
+    -1.0, lower, upper, t);
+}
+
+/**
+ * @brief Return true if two float segments cross strictly inside their
+ * period, and the microsecond nearest to the crossing in the output argument
+ * @details The gap changes sign strictly inside the period where its signs
+ * at the bounds, comparisons of the doubles, are opposite. A crossing that
+ * #floatsegm_crossing_filter places strictly inside the window of one
+ * interior microsecond is dated by it, any other one by the exact search of
+ * #floatsegm_crossing_search
+ * @param[in] start1,end1 Values defining the first segment
+ * @param[in] start2,end2 Values defining the second segment
+ * @param[in] lower,upper Timestamps defining the segments
+ * @param[out] t Microsecond nearest to the crossing, set where the segments
+ * cross inside the period, a bound where the crossing belongs to it
+ */
+static inline bool
+floatsegm_crossing(double start1, double end1, double start2, double end2,
+  TimestampTz lower, TimestampTz upper, TimestampTz *t)
+{
+  int sstart = (start1 > start2) - (start1 < start2);
+  int send = (end1 > end2) - (end1 < end2);
+  if (sstart == 0 || sstart != - send)
+    return false;
+  int64 m;
+  if (floatsegm_crossing_filter(start1, end1, start2, end2, upper - lower,
+      &m))
+  {
+    *t = lower + m;
+    return true;
+  }
+  return floatsegm_crossing_search(start1, end1, start2, end2, sstart, send,
+    lower, upper, t);
+}
+
+/**
+ * @brief Return the exact sign of the gap between two float segments at a
+ * timestamptz
+ * @details The two-segment twin of #tfloatsegm_side, as
+ * #tnumbersegm_intersection is the twin of #tfloatsegm_intersection_value
+ * @param[in] start1,end1 Values defining the first segment
+ * @param[in] start2,end2 Values defining the second segment
+ * @param[in] lower,upper Timestamps defining the segments
+ * @param[in] t Timestamp
+ * @return 1, -1 or 0 where the first segment is above, below or on the second
+ * at @p t
+ * @pre The segments are synchronized and `lower <= t <= upper`
+ */
+int
+tnumbersegm_side(double start1, double end1, double start2, double end2,
+  TimestampTz lower, TimestampTz upper, TimestampTz t)
+{
+  assert(lower < upper); assert(lower <= t); assert(t <= upper);
+  return floatsegm_gap_sign(start1, end1, start2, end2, upper - lower,
+    t - lower, 0.0);
+}
+
+/**
+ * @brief Return the exact sign of the difference between a float segment and
+ * a value at a timestamptz
+ * @details The sign is that of `x(t) - value` on the doubles, where the
+ * segment runs from @p start at @p lower to @p end at @p upper, decided by
+ * #cross_product_sign with no value interpolated at @p t, which
+ * #tsegment_value_at_timestamptz would round
+ * @param[in] start,end Values defining the segment
+ * @param[in] value Value
+ * @param[in] lower,upper Timestamps defining the segment
+ * @param[in] t Timestamp
+ * @return 1, -1 or 0 where the segment is above, below or at the value at
+ * @p t
+ * @pre `lower <= t <= upper`
+ */
+int
+tfloatsegm_side(double start, double end, double value, TimestampTz lower,
+  TimestampTz upper, TimestampTz t)
+{
+  return tnumbersegm_side(start, end, value, value, lower, upper, t);
+}
+
+/**
+ * @brief Return true if two float segments cross strictly inside their
+ * period, dated in the output argument by the microsecond nearest to the
+ * crossing
+ * @details The two-segment twin of #tfloatsegm_crossing, as
+ * #tnumbersegm_intersection is the twin of #tfloatsegm_intersection_value.
+ * Segments equal at a bound or parallel do not cross inside
+ * @param[in] start1,end1 Values defining the first segment
+ * @param[in] start2,end2 Values defining the second segment
+ * @param[in] lower,upper Timestamps defining the segments
+ * @param[out] t Microsecond nearest to the crossing, a tie going to the even
+ * timestamp, set where the segments cross inside the period, a bound where
+ * the crossing belongs to it
+ * @return False where the segments do not cross inside the period or where
+ * the microsecond nearest to the crossing is a bound
+ * @pre The segments are synchronized
+ */
+bool
+tnumbersegm_crossing(double start1, double end1, double start2, double end2,
+  TimestampTz lower, TimestampTz upper, TimestampTz *t)
+{
+  assert(lower < upper); assert(t);
+  return floatsegm_crossing(start1, end1, start2, end2, lower, upper, t);
+}
+
+/**
+ * @brief Return true if a float segment crosses a value strictly inside its
+ * period, dated in the output argument by the microsecond nearest to the
+ * crossing
+ * @details The crossing exists where the value lies strictly between the
+ * bound values, a comparison of the doubles. The microsecond `m` dating it is
+ * the one whose window `(m - 1/2, m + 1/2]` holds the exact crossing,
+ * confirmed by the exact signs of #tfloatsegm_side at the two ends of the
+ * window, a tie going to the even timestamp `lower + m`.
+ * #tfloatsegm_intersection_value locates the same crossing from a rounded
+ * fraction and truncates it
+ * @param[in] start,end Values defining the segment
+ * @param[in] value Value to locate
+ * @param[in] lower,upper Timestamps defining the segment
+ * @param[out] t Microsecond nearest to the crossing, a tie going to the even
+ * timestamp, set where the value is strictly between the bound values, a
+ * bound where the crossing belongs to it
+ * @return False where the value is not strictly between the bound values or
+ * where the microsecond nearest to the crossing is a bound
+ */
+bool
+tfloatsegm_crossing(double start, double end, double value, TimestampTz lower,
+  TimestampTz upper, TimestampTz *t)
+{
+  assert(lower < upper); assert(t);
+  return floatsegm_crossing(start, end, value, value, lower, upper, t);
 }
 
 /*****************************************************************************
@@ -388,6 +692,11 @@ datumsegm_interpolate(Datum start, Datum end, MeosType temptype,
       return PointerGetDatum(npointsegm_interpolate(DatumGetNpointP(start),
         DatumGetNpointP(end), ratio));
 #endif
+#if POINTCLOUD
+    case T_TPCPOINT:
+      return PointerGetDatum(pcpointsegm_interpolate(DatumGetPcpointP(start),
+        DatumGetPcpointP(end), ratio));
+#endif
 #if POSE
     case T_TPOSECHAIN:
       return PointerGetDatum(posechainsegm_interpolate(
@@ -437,7 +746,7 @@ tsequence_norm_test(Datum value1, Datum value2, Datum value3, MeosType basetype,
       ... 1@t1, 2@t2, 3@t3, ... -> ... 1@t1, 3@t3, ...
     */
     (interp == LINEAR && datum_collinear(value1, value2, value3, basetype,
-      t1, t2, t3, false))
+      t1, t2, t3))
     )
     return true;
   else
@@ -487,6 +796,183 @@ tinstarr_normalize(TInstant **instants, interpType interp, int count,
   }
   result[ninsts++] = inst2;
   *newcount = ninsts;
+  return result;
+}
+
+/**
+ * @brief Return true if an instant holds the value a segment takes at its
+ * timestamp, as the engine constructs it
+ * @details A restriction splits a segment at an instant whose value it
+ * computes with #tsegment_value_at_timestamptz, a value it rounds, which no
+ * collinearity of input values recognizes. The same computation on the ends of
+ * the segment answers the same double, so the instant is the point at which
+ * the segment was split exactly where the two values are equal, a comparison
+ * of the doubles with no tolerance
+ * @param[in] inst1,inst2 Ends of the segment
+ * @param[in] inst Instant strictly between them
+ */
+static bool
+tinstant_on_segment(const TInstant *inst1, const TInstant *inst,
+  const TInstant *inst2)
+{
+  MeosType basetype = temptype_basetype(inst1->temptype);
+  Datum value = tsegment_value_at_timestamptz(tinstant_value_p(inst1),
+    tinstant_value_p(inst2), inst1->temptype, inst1->t, inst2->t, inst->t);
+  bool result = datum_eq(value, tinstant_value_p(inst), basetype);
+  DATUM_FREE(value, basetype);
+  return result;
+}
+
+/**
+ * @brief Return where an instant lies against the value a segment takes at
+ * its timestamp: 2 where it is that value (#tinstant_on_segment), 1 where it
+ * lies near it, the filter that bounds the search of
+ * #tsequence_drop_junctions, and 0 elsewhere
+ * @details Near compares the distance from the instant to that value with
+ * 1e-9 of the length of the segment, unit-free, so that it reads alike the
+ * doubles of a float, the degrees of a geography and the metres of a network.
+ * The filter only admits candidates: what it admits, a comparison of doubles
+ * decides, and what it refuses is kept. The value is computed once for both
+ * answers
+ * @param[in] inst1,inst2 Ends of the segment
+ * @param[in] inst Instant strictly between them
+ */
+static int
+tinstant_segment_test(const TInstant *inst1, const TInstant *inst,
+  const TInstant *inst2)
+{
+  MeosType basetype = temptype_basetype(inst1->temptype);
+  Datum value = tsegment_value_at_timestamptz(tinstant_value_p(inst1),
+    tinstant_value_p(inst2), inst1->temptype, inst1->t, inst2->t, inst->t);
+  int result;
+  if (datum_eq(value, tinstant_value_p(inst), basetype))
+    result = 2;
+  else
+  {
+    double d = datum_distance(value, tinstant_value_p(inst), basetype,
+      inst1->flags, false);
+    double len = datum_distance(tinstant_value_p(inst1),
+      tinstant_value_p(inst2), basetype, inst1->flags, false);
+    result = (len != 0.0 && d <= 1e-9 * len) ? 1 : 0;
+  }
+  DATUM_FREE(value, basetype);
+  return result;
+}
+
+/**
+ * @brief Return a linear sequence without the instants at which a
+ * restriction split one of its segments, around the junctions of a join
+ * @details Two adjacent pieces of a sequence meet at a junction, the instant
+ * they share, which their join keeps or removes (#tsequence_join_test). A
+ * restriction splits a
+ * segment at an instant whose value it computes on the ends of that segment
+ * (#tsegment_value_at_timestamptz), and splitting it again keeps those ends,
+ * so each split instant holds the value the segment takes there, a double a
+ * recomputation states bit for bit (#tinstant_on_segment). The instants a
+ * join may make redundant are its junction, or the two instants beside it
+ * where the join removed it, and those around them that lie near the segment
+ * of their neighbours, split instants kept by an earlier join whose other end
+ * had not yet arrived. From the last instant kept, such an instant and
+ * those after it up to an instant on its right are dropped where each of
+ * them is that value on the segment to that instant, or is collinear with
+ * its ends (#tsequence_norm_test), so that the segment that replaces them
+ * passes through every one; the instants on its right are read while it
+ * lies near their segment (#tinstant_segment_test). Every instant dropped is
+ * decided by a comparison of doubles, with no tolerance; the filter only
+ * bounds the search
+ * @param[in] seq Sequence
+ * @param[in] junctions Timestamps of the junctions, in increasing order
+ * @param[in] njunctions Number of junctions
+ * @return The sequence, or a new one where an instant is dropped
+ */
+TSequence *
+tsequence_drop_junctions(const TSequence *seq, const TimestampTz *junctions,
+  int njunctions)
+{
+  int count = seq->count;
+  if (njunctions == 0 || count < 3 || MEOS_FLAGS_GET_INTERP(seq->flags) !=
+      LINEAR)
+    return (TSequence *) seq;
+  MeosType basetype = temptype_basetype(seq->temptype);
+  bool *candidate = palloc0(sizeof(bool) * count);
+  bool found = false;
+  for (int k = 0, i = 1; k < njunctions; k++)
+  {
+    /* The junction is the instant i, or falls between the instants i - 1
+     * and i where the join removed it */
+    while (i < count - 1 && TSEQUENCE_INST_N(seq, i)->t < junctions[k])
+      i++;
+    int lo = (TSEQUENCE_INST_N(seq, i)->t == junctions[k]) ? i : i - 1;
+    int hi = i;
+    if (lo < 1)
+      lo = 1;
+    if (hi > count - 2)
+      hi = count - 2;
+    if (lo > hi)
+      continue;
+    for (int j = lo; j <= hi; j++)
+      candidate[j] = found = true;
+    /* The split instants an earlier join kept beside this junction */
+    for (int j = lo - 1; j > 0 && ! candidate[j] && tinstant_segment_test(
+        TSEQUENCE_INST_N(seq, j - 1), TSEQUENCE_INST_N(seq, j),
+        TSEQUENCE_INST_N(seq, j + 1)) > 0; j--)
+      candidate[j] = true;
+    for (int j = hi + 1; j < count - 1 && ! candidate[j] &&
+        tinstant_segment_test(TSEQUENCE_INST_N(seq, j - 1),
+          TSEQUENCE_INST_N(seq, j), TSEQUENCE_INST_N(seq, j + 1)) > 0; j++)
+      candidate[j] = true;
+  }
+  if (! found)
+  {
+    pfree(candidate);
+    return (TSequence *) seq;
+  }
+  const TInstant **instants = palloc(sizeof(TInstant *) * count);
+  int ninsts = 0;
+  instants[ninsts++] = TSEQUENCE_INST_N(seq, 0);
+  for (int i = 1; i < count - 1; i++)
+  {
+    const TInstant *inst = TSEQUENCE_INST_N(seq, i);
+    /* The instants from i to j - 1 are dropped where each of them is on the
+     * segment from the last instant kept to the instant j, which then
+     * follows it */
+    int next = i;
+    if (candidate[i])
+    {
+      const TInstant *a = instants[ninsts - 1];
+      for (int j = i + 1; j < count && next == i; j++)
+      {
+        const TInstant *r = TSEQUENCE_INST_N(seq, j);
+        int test = tinstant_segment_test(a, inst, r);
+        if (! test)
+          break;
+        bool redundant = true;
+        for (int m = i; m < j && redundant; m++)
+        {
+          const TInstant *mid = TSEQUENCE_INST_N(seq, m);
+          redundant = ((m == i) ? test == 2 : tinstant_on_segment(a, mid, r)) ||
+            tsequence_norm_test(tinstant_value_p(a), tinstant_value_p(mid),
+              tinstant_value_p(r), basetype, LINEAR, a->t, mid->t, r->t);
+        }
+        if (redundant)
+          next = j;
+      }
+    }
+    if (next == i)
+      instants[ninsts++] = inst;
+    else
+      i = next - 1;
+  }
+  instants[ninsts++] = TSEQUENCE_INST_N(seq, count - 1);
+  pfree(candidate);
+  if (ninsts == count)
+  {
+    pfree(instants);
+    return (TSequence *) seq;
+  }
+  TSequence *result = tsequence_make((TInstant **) instants, ninsts,
+    seq->period.lower_inc, seq->period.upper_inc, LINEAR, NORMALIZE_NO);
+  pfree(instants);
   return result;
 }
 
@@ -553,13 +1039,16 @@ tsequence_join_test(const TSequence *seq1, const TSequence *seq2,
        collinear, e.g., ..., 1@t1, 2@t2] (2@t2, 3@t3, ... which would wrongly
        remove the shared instant 2@t2. For step interpolation, the value at
        the shared boundary timestamp is the inclusive side's value and must
-       always survive the join. The shared instant is the one at which a
-       restriction splits a segment, a value the engine constructs, so its
-       collinearity is that of a constructed middle value.
+       always survive the join. The shared instant is redundant where its
+       value is collinear with those around it, an input value decided
+       exactly (#datum_collinear), or where it is the value the segment takes
+       at its timestamp as the engine constructs it, the value at which a
+       restriction splits a segment (#tinstant_on_segment)
     */
     (interp == LINEAR && eq_last1_first1 &&
-      datum_collinear(last2value, first1value, first2value, basetype,
-        last2->t, first1->t, first2->t, true))
+      (tinstant_on_segment(last2, first1, first2) ||
+       datum_collinear(last2value, first1value, first2value, basetype,
+        last2->t, first1->t, first2->t)))
     ))
   {
     /* Remove the last and first instants of the sequences */
@@ -950,11 +1439,15 @@ tsequence_make_exp1(TInstant **instants, int count, int maxcount,
   else
     maxcount = newcount;
   /* Total size of the struct */
-  size_t memsize = DOUBLE_PAD(sizeof(TSequence)) + bboxsize_extra +
-    sizeof(size_t) * maxcount + insts_size;
+  size_t pdata = DOUBLE_PAD(sizeof(TSequence)) + bboxsize_extra +
+    sizeof(size_t) * maxcount;
+  size_t memsize = pdata + insts_size;
 
-  /* Create the temporal sequence */
-  TSequence *result = palloc0(memsize);
+  /* Create the temporal sequence. The instants are copied over their part of
+   * it, so only the struct, the bounding box, the offsets and the bytes no
+   * instant covers are zeroed, the bytes `palloc0` would zero */
+  TSequence *result = palloc(memsize);
+  memset(result, 0, pdata);
   SET_VARSIZE(result, memsize);
   result->count = newcount;
   result->maxcount = maxcount;
@@ -980,19 +1473,54 @@ tsequence_make_exp1(TInstant **instants, int count, int maxcount,
     tinstarr_set_bbox(norminsts, newcount, lower_inc, upper_inc, interp,
       TSEQUENCE_BBOX_PTR(result));
   /* Store the composing instants */
-  size_t pdata = DOUBLE_PAD(sizeof(TSequence)) + bboxsize_extra +
-    sizeof(size_t) * maxcount;
   size_t pos = 0;
   for (int i = 0; i < newcount; i++)
   {
-    memcpy(((char *) result) + pdata + pos, norminsts[i],
-      VARSIZE(norminsts[i]));
+    size_t size = VARSIZE(norminsts[i]);
+    memcpy(((char *) result) + pdata + pos, norminsts[i], size);
+    /* The padding after the piece, when its size is not a multiple of 8 */
+    if (DOUBLE_PAD(size) != size)
+      memset(((char *) result) + pdata + pos + size, 0,
+        DOUBLE_PAD(size) - size);
     (TSEQUENCE_OFFSETS_PTR(result))[i] = pos;
-    pos += DOUBLE_PAD(VARSIZE(norminsts[i]));
+    pos += DOUBLE_PAD(size);
   }
+  /* The room reserved for the pieces an expandable value may add */
+  if (memsize > pdata + pos)
+    memset(((char *) result) + pdata + pos, 0, memsize - pdata - pos);
   if (interp != DISCRETE && normalize && count > 1)
     pfree(norminsts);
   return result;
+}
+
+/**
+ * @brief Return the place of a new instant at the end of an expandable
+ * temporal sequence and count the instant, or NULL when the sequence has no
+ * room for it
+ * @details The place where #tsequence_append_tinstant writes an instant it
+ * appends in place: after the last instant of the sequence, at the offset of
+ * the last instant plus its size, within the bytes the sequence reserved when
+ * it was made expandable (#tsequence_make_exp). The caller writes the
+ * instant there, in increasing time, and sets the bounding box of the
+ * sequence once its instants are written.
+ * @param[in,out] seq Temporal sequence
+ * @param[in] size Size of the instant
+ */
+TInstant *
+tsequence_append_slot(TSequence *seq, size_t size)
+{
+  assert(seq); assert(seq->count > 0);
+  if (seq->count >= seq->maxcount)
+    return NULL;
+  const TInstant *last = TSEQUENCE_INST_N(seq, seq->count - 1);
+  size_t size_last = DOUBLE_PAD(VARSIZE(last));
+  char *result = (char *) last + size_last;
+  if (DOUBLE_PAD(size) > (size_t) ((char *) seq + VARSIZE(seq) - result))
+    return NULL;
+  (TSEQUENCE_OFFSETS_PTR(seq))[seq->count] =
+    (TSEQUENCE_OFFSETS_PTR(seq))[seq->count - 1] + size_last;
+  seq->count++;
+  return (TInstant *) result;
 }
 
 /**
@@ -1123,7 +1651,7 @@ ensure_valid_tinstarr(TInstant **instants, int count, bool merge,
   {
     if (instants[i]->subtype != TINSTANT)
     {
-      meos_error(ERROR, MEOS_ERR_INVALID_ARG_TYPE,
+      meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
         "Input values must be temporal instants");
       return false;
     }
@@ -1298,13 +1826,22 @@ tpointseq_make_coords(const double *xcoords, const double *ycoords,
   if (geodetic && srid != SRID_UNKNOWN && ! ensure_srid_is_latlong(srid))
     return NULL;
   /* The coordinates are finite and the SRID of a geography is geodetic, so
-   * the instants are made from the coordinates without testing them again */
+   * the instants are made from the coordinates without testing them again,
+   * written in one block, each in a slot of the size of a point instant */
+  size_t slot = DOUBLE_PAD(tpointinst_coords_size(hasz));
+  char *block = palloc(slot * count);
   TInstant **instants = palloc(sizeof(TInstant *) * count);
   for (int i = 0; i < count; i ++)
-    instants[i] = tpointinst_make_coords(xcoords[i], ycoords[i],
-      hasz ? zcoords[i] : 0.0, hasz, geodetic, srid, times[i]);
-  return tsequence_make_free(instants, count, lower_inc, upper_inc, interp,
-    normalize);
+  {
+    instants[i] = (TInstant *) (block + slot * i);
+    /* The first point is written whole, the others with its header */
+    tpointinst_coords_set(instants[i], i ? instants[0] : NULL, xcoords[i],
+      ycoords[i], hasz ? zcoords[i] : 0.0, hasz, geodetic, srid, times[i]);
+  }
+  TSequence *result = tsequence_make(instants, count, lower_inc, upper_inc,
+    interp, normalize);
+  pfree(instants); pfree(block);
+  return result;
 }
 
 /**
@@ -1606,6 +2143,7 @@ ttextseq_from_base_tstzspan(const text *txt, const Span *s)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_TSTZSPAN(s, NULL);
+  VALIDATE_NOT_NULL(txt, NULL);
   return tsequence_from_base_tstzspan(PointerGetDatum(txt), T_TTEXT, s, STEP);
 }
 
@@ -1693,21 +2231,21 @@ tsequence_restart(TSequence *seq, int count)
  * @ingroup meos_internal_temporal_transf
  * @brief Return a subsequence of a temporal sequence specified by two instants
  * @param[in] seq Temporal sequence
- * @param[in] from,to Indexes of the first and the last instant kept
+ * @param[in] origin,to Indexes of the first and the last instant kept
  * @param[in] lower_inc,upper_inc True when the bounds are inclusive
  */
 TSequence *
-tsequence_subseq(const TSequence *seq, int from, int to, bool lower_inc,
+tsequence_subseq(const TSequence *seq, int origin, int to, bool lower_inc,
   bool upper_inc)
 {
   assert(seq);
-  assert (from <= to && from >= 0 && to >= 0 && from < seq->count &&
+  assert (origin <= to && origin >= 0 && to >= 0 && origin < seq->count &&
     to < seq->count);
   /* General case */
-  int count = to - from + 1;
+  int count = to - origin + 1;
   TInstant **instants = palloc(sizeof(TInstant *) * count);
   for (int i = 0; i < count; i++)
-    instants[i] = (TInstant *) TSEQUENCE_INST_N(seq, i + from);
+    instants[i] = (TInstant *) TSEQUENCE_INST_N(seq, i + origin);
   TSequence *result = tsequence_make(instants, count, lower_inc, upper_inc,
     MEOS_FLAGS_GET_INTERP(seq->flags), NORMALIZE_NO);
   pfree(instants);
@@ -1859,7 +2397,7 @@ tstepseq_to_linear_iter(const TSequence *seq, TSequence **result)
     value2 = tinstant_value_p(inst2);
     TInstant *instants[2];
     instants[0] = (TInstant *) inst1;
-    instants[1] = tinstant_make(value1, seq->temptype, inst2->t);
+    instants[1] = tinstant_make_intl(value1, seq->temptype, inst2->t);
     bool upper_inc = (i == seq->count - 1) ? seq->period.upper_inc &&
       datum_eq(value1, value2, basetype) : false;
     result[nseqs++] = tsequence_make(instants, 2, lower_inc, upper_inc, LINEAR,
@@ -2371,7 +2909,7 @@ tsequence_segments_iter(const TSequence *seq, TSequence **result)
     inst2 = (TInstant *) TSEQUENCE_INST_N(seq, i);
     instants[0] = inst1;
     instants[1] = (interp == LINEAR) ? inst2 :
-      tinstant_make(tinstant_value_p(inst1), seq->temptype, inst2->t);
+      tinstant_make_intl(tinstant_value_p(inst1), seq->temptype, inst2->t);
     bool upper_inc;
     if (i == seq->count - 1 && (interp == LINEAR ||
       datum_eq(tinstant_value_p(inst1), tinstant_value_p(inst2), basetype)))
@@ -2755,10 +3293,11 @@ synchronize_tsequence_tsequence(const TSequence *seq1, const TSequence *seq2,
         seq1->temptype, lower, upper, &tpt1, &tpt2);
       if (cross)
       {
-        Datum tpvalue1 = tsegment_value_at_timestamptz(start1, end1, 
+        /* The two sequences take one value at the crossing, which both
+         * instants copy before it is freed */
+        Datum tpvalue1 = tsegment_value_at_timestamptz(start1, end1,
           inst1->temptype, lower, upper, tpt1);
-        // Datum tpvalue2 = tsegment_value_at_timestamptz(inst1, inst2, LINEAR, tpt2);
-        instants1[ninsts] = tofree[nfree++] = tinstant_make_free(tpvalue1,
+        instants1[ninsts] = tofree[nfree++] = tinstant_make_intl(tpvalue1,
           seq1->temptype, tpt1);
         instants2[ninsts++] = tofree[nfree++] = tinstant_make_free(tpvalue1,
           seq2->temptype, tpt1);
@@ -2777,7 +3316,7 @@ synchronize_tsequence_tsequence(const TSequence *seq1, const TSequence *seq2,
       datum_ne(tinstant_value_p(instants1[ninsts - 2]),
         tinstant_value_p(instants1[ninsts - 1]), basetype1))
   {
-    instants1[ninsts - 1] = tinstant_make(tinstant_value_p(instants1[ninsts - 2]),
+    instants1[ninsts - 1] = tinstant_make_intl(tinstant_value_p(instants1[ninsts - 2]),
       instants1[ninsts - 1]->temptype, instants1[ninsts - 1]->t);
     tofree[nfree++] = instants1[ninsts - 1];
   }
@@ -2785,7 +3324,7 @@ synchronize_tsequence_tsequence(const TSequence *seq1, const TSequence *seq2,
       datum_ne(tinstant_value_p(instants2[ninsts - 2]),
         tinstant_value_p(instants2[ninsts - 1]), basetype2))
   {
-    instants2[ninsts - 1] = tinstant_make(tinstant_value_p(instants2[ninsts - 2]),
+    instants2[ninsts - 1] = tinstant_make_intl(tinstant_value_p(instants2[ninsts - 2]),
       instants2[ninsts - 1]->temptype, instants2[ninsts - 1]->t);
     tofree[nfree++] = instants2[ninsts - 1];
   }
@@ -2925,8 +3464,11 @@ intersection_tdiscseq_tcontseq(const TSequence *seq1, const TSequence *seq2,
  *****************************************************************************/
 
 /**
- * @brief Return true if the segment of a temporal number intersects
- * the base value at a timestamptz
+ * @brief Return 1 if the segment of a temporal float crosses a float strictly
+ * inside its period, dated in the output argument by the microsecond nearest
+ * to the crossing, return 0 otherwise
+ * @details The crossing and its instant are decided exactly by
+ * #tfloatsegm_crossing, so the instant is strictly between the bounds
  * @param[in] start,end Values defining the segment
  * @param[in] value Value to locate
  * @param[in] lower,upper Timestamps defining the segment
@@ -2937,20 +3479,8 @@ tfloatsegm_intersection_value(Datum start, Datum end, Datum value,
   TimestampTz lower, TimestampTz upper, TimestampTz *t)
 {
   assert(lower < upper); assert(t);
-  double dstart = DatumGetFloat8(start);
-  double dend = DatumGetFloat8(end);
-  double dvalue = DatumGetFloat8(value);
-  double fraction = floatsegm_locate(dstart, dend, dvalue);
-  if (fraction < 0.0)
-    return 0;
-  if (t)
-  {
-    double duration = (double) (upper - lower);
-    /* Note that due to roundoff errors it may be the case that the
-     * resulting timestamp t may be equal to lower or to upper */
-    *t = lower + (TimestampTz) (duration * fraction);
-  }
-  return 1;
+  return tfloatsegm_crossing(DatumGetFloat8(start), DatumGetFloat8(end),
+    DatumGetFloat8(value), lower, upper, t) ? 1 : 0;
 }
 
 /**
@@ -2960,8 +3490,20 @@ tfloatsegm_intersection_value(Datum start, Datum end, Datum value,
  * @param[in] value Value to locate
  * @param[in] temptype Temporal type
  * @param[in] lower,upper Timestamps defining the segment
- * @param[out] t1,t2 Timestamps defining the resulting period, may be equal
- * @return Return 0 if the value is equal to the first or the last instant
+ * @param[out] t1,t2 Timestamps defining the resulting period, equal, strictly
+ * between the bounds
+ * @return Return 0 if the value is equal to the first or the last instant,
+ * or where the instant dating the intersection is a bound
+ * @details A segment meets a value as it meets the segment standing still at
+ * that value. A float crossing and its instant are decided exactly
+ * (#tfloatsegm_crossing), a planar point meeting likewise
+ * (#tgeompointsegm_crossing), and a geography point meets the value where
+ * the doubles of the ends prove it (#tgeogpointsegm_crossing), each dated at
+ * the microsecond nearest to it. The other types locate the value on the
+ * segment (#datumsegm_locate) and date it by the fraction of the period
+ * truncated to the microsecond; an instant that is a bound belongs to the
+ * bound, where the callers compare the values of the segment, as
+ * #tsegment_intersection drops it
  * @note The function is used in the lifting infrastructure for determining
  * whether a temporal segment intersects a value
  */
@@ -2972,21 +3514,75 @@ tsegment_intersection_value(Datum start, Datum end, Datum value,
 {
   assert(lower < upper); assert(t1); assert(t2);
   MeosType basetype = temptype_basetype(temptype);
+  /* A float crossing and its instant are decided exactly, a value at a bound
+   * answering 0 */
+  if (basetype == T_FLOAT8)
+  {
+    if (! tfloatsegm_crossing(DatumGetFloat8(start), DatumGetFloat8(end),
+        DatumGetFloat8(value), lower, upper, t1))
+      return 0;
+    *t2 = *t1;
+    return 1;
+  }
   if (datum_eq(value, start, basetype) || datum_eq(value, end, basetype))
     return 0;
+  /* A point meets the value where the segment standing still at it meets
+   * the segment, decided on the doubles of the ends */
+  if (temptype == T_TGEOMPOINT || temptype == T_TGEOGPOINT)
+  {
+    if (! (temptype == T_TGEOMPOINT ?
+        tgeompointsegm_crossing(start, end, value, value, lower, upper, t1) :
+        tgeogpointsegm_crossing(start, end, value, value, lower, upper, t1)))
+      return 0;
+    *t2 = *t1;
+    return 1;
+  }
+#if CBUFFER
+  /* A circular buffer meets the value as a point with Z of its centre and
+   * radius does */
+  if (temptype == T_TCBUFFER)
+  {
+    if (! tcbuffersegm_crossing(start, end, value, lower, upper, t1))
+      return 0;
+    *t2 = *t1;
+    return 1;
+  }
+#endif /* CBUFFER */
+#if NPOINT
+  /* A network point moves its position linearly along the route of its
+   * segment, so it meets a value of that route where its position crosses
+   * the value's, as a float does */
+  if (temptype == T_TNPOINT)
+  {
+    const Npoint *np1 = DatumGetNpointP(start);
+    const Npoint *np2 = DatumGetNpointP(end);
+    const Npoint *np = DatumGetNpointP(value);
+    if (np->rid != np1->rid || ! tfloatsegm_crossing(np1->pos, np2->pos,
+        np->pos, lower, upper, t1))
+      return 0;
+    *t2 = *t1;
+    return 1;
+  }
+#endif /* NPOINT */
+#if POINTCLOUD
+  /* A point cloud point meets the value where the segment standing still at
+   * it meets the segment, every dimension of the schema at once */
+  if (temptype == T_TPCPOINT)
+  {
+    if (! tpcpointsegm_crossing(start, end, value, value, lower, upper, t1))
+      return 0;
+    *t2 = *t1;
+    return 1;
+  }
+#endif /* POINTCLOUD */
 
   double fraction = datumsegm_locate(start, end, value, basetype);
   if (fraction < 0.0)
     return 0;
-  if (t1)
-  {
-    double duration = (double) (upper - lower);
-    /* Note that due to roundoff errors it may be the case that the
-     * resulting timestamp t may be equal to inst1->t or to inst2->t */
-    *t1 = lower + (TimestampTz) (duration * fraction);
-    if (t2)
-      *t2 = *t1;
-  }
+  *t1 = lower + (TimestampTz) ((double) (upper - lower) * fraction);
+  if (*t1 <= lower || *t1 >= upper)
+    return 0;
+  *t2 = *t1;
   return 1;
 }
 
@@ -3013,14 +3609,17 @@ tsegment_intersection_value(Datum start, Datum end, Datum value,
  */
 
 /**
- * @brief Return 1 or 2 if two temporal number segments intersect during the
- * the period defined by the output timestamps, return 0 otherwise
+ * @brief Return 1 if two temporal number segments cross strictly inside their
+ * period, dated in the output arguments by the microsecond nearest to the
+ * crossing, return 0 otherwise
+ * @details The crossing and its instant are decided exactly as
+ * #tnumbersegm_crossing decides them, inline, so the instant is strictly
+ * between the bounds
  * @param[in] start1,end1 Values defining the first segment
  * @param[in] start2,end2 Values defining the second segment
  * @param[in] basetype Base type of the values
  * @param[in] lower,upper Timestamps defining the segments
- * @param[out] t1,t2 Timestamps defining the resulting period, may be equal
- * @note Only the intersection inside the segments is considered
+ * @param[out] t1,t2 Timestamps defining the resulting period, equal
  */
 int
 tnumbersegm_intersection(Datum start1, Datum end1, Datum start2, Datum end2,
@@ -3028,53 +3627,11 @@ tnumbersegm_intersection(Datum start1, Datum end1, Datum start2, Datum end2,
   TimestampTz *t2)
 {
   assert(lower < upper); assert(t1); assert(t2);
-  double x1 = datum_double(start1, basetype);
-  double x2 = datum_double(end1, basetype);
-  double x3 = datum_double(start2, basetype);
-  double x4 = datum_double(end2, basetype);
-
-  /* Segments intersecting in the boundaries */
-  if (float8_eq(x1, x3) || float8_eq(x2, x4))
+  if (! floatsegm_crossing(datum_double(start1, basetype),
+      datum_double(end1, basetype), datum_double(start2, basetype),
+      datum_double(end2, basetype), lower, upper, t1))
     return 0;
-
-  /*
-   * Using the parametric form of the segments, compute the instant t at which
-   * the two segments are equal: x1 + (x2 - x1) t = x3 + (x4 -x3) t
-   * that is t = (x3 - x1) / (x2 - x1 - x4 + x3).
-   */
-  long double denom = x2 - x1 - x4 + x3;
-  if (denom == 0)
-    /* Parallel segments */
-    return 0;
-
-  /*
-   * Potentially avoid the division based on
-   * Franklin Antonio, Faster Line Segment Intersection, Graphic Gems III
-   * https://github.com/erich666/GraphicsGems/blob/master/gemsiii/insectc.c
-   */
-  long double num = x3 - x1;
-  if (denom > 0)
-  {
-    if (num < 0 || num > denom)
-      return 0;
-  }
-  else
-  {
-    if (num > 0 || num < denom)
-      return 0;
-  }
-
-  long double fraction = num / denom;
-  if (fraction <= MEOS_EPSILON || fraction >= (1.0 - MEOS_EPSILON))
-    /* Intersection occurs out of the period */
-    return 0;
-
-  double duration = (double) (upper - lower);
-  *t1 = *t2 = lower + (TimestampTz) (duration * fraction);
-  /* Note that due to roundoff errors it may be the case that the
-   * resulting timestamp t may be equal to inst1->t or to inst2->t */
-  if (*t1 <= lower || *t2 >= upper)
-    return 0;
+  *t2 = *t1;
   return 1;
 }
 
@@ -3116,8 +3673,14 @@ tsegment_intersection(Datum start1, Datum end1, Datum start2, Datum end2,
         lower, upper, t1, t2);
       break;
     case T_TGEOMPOINT:
-      result = tgeompointsegm_intersection(start1, end1, start2, end2, lower,
-        upper, t1, t2);
+      /* The points meet only where their meeting is decided exactly, dated
+       * by the microsecond nearest to it (#tgeompointsegm_crossing) */
+      if (tgeompointsegm_crossing(start1, end1, start2, end2, lower, upper,
+          t1))
+      {
+        *t2 = *t1;
+        result = 1;
+      }
       break;
     case T_TGEOGPOINT:
       result = tgeogpointsegm_intersection(start1, end1, start2, end2, lower,
@@ -3133,6 +3696,18 @@ tsegment_intersection(Datum start1, Datum end1, Datum start2, Datum end2,
     case T_TNPOINT:
       result = tnpointsegm_intersection(start1, end1, start2, end2, lower,
         upper, t1, t2);
+      break;
+#endif
+#if POINTCLOUD
+    /* The points meet where every dimension of their schema meets, decided
+     * exactly and dated by the microsecond nearest to it
+     * (#tpcpointsegm_crossing) */
+    case T_TPCPOINT:
+      if (tpcpointsegm_crossing(start1, end1, start2, end2, lower, upper, t1))
+      {
+        *t2 = *t1;
+        result = 1;
+      }
       break;
 #endif
 #if POSE
@@ -3325,9 +3900,13 @@ tsequence_eq(const TSequence *seq1, const TSequence *seq2)
       ! span_eq(&seq1->period, &seq2->period))
     return false;
 
-  /* If bounding boxes are not equal */
-  if (! temporal_bbox_eq(TSEQUENCE_BBOX_PTR(seq1), TSEQUENCE_BBOX_PTR(seq2),
-      seq1->temptype))
+  /* If bounding boxes are not equal. The box of a geography is written in
+   * the longitudes the value spells, and one point of the sphere spelled
+   * twice, at 180 and -180 or at a pole, is one value (#geopoint_eq) with two
+   * boxes, so the boxes reject a pair of other values only */
+  if (temptype_basetype(seq1->temptype) != T_GEOGRAPHY &&
+      ! temporal_bbox_eq(TSEQUENCE_BBOX_PTR(seq1), TSEQUENCE_BBOX_PTR(seq2),
+        seq1->temptype))
     return false;
 
   /* Compare the composing instants */

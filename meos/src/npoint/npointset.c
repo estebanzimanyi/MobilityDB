@@ -185,6 +185,9 @@ npointset_value_n(const Set *s, int n, Npoint **result)
 Npoint **
 npointset_values(const Set *s, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
   VALIDATE_NPOINTSET(s, NULL);
   Npoint **result = palloc(sizeof(Npoint *) * s->count);

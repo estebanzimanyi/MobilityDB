@@ -92,30 +92,47 @@ SELECT pointCloudSchemaNDims(1);
 
 			<itemizedlist>
 				<listitem xml:id="pcpoint_asHexWKB">
+					<indexterm significance="normal"><primary><varname>asBinary</varname></primary></indexterm>
 					<indexterm significance="normal"><primary><varname>asHexWKB</varname></primary></indexterm>
-					<para>Devuelve la representación hexadecimal binaria conocida (HexWKB) de un pcpoint o de un pcpatch</para>
+					<para>Devuelve la representación binaria conocida (WKB) o la representación hexadecimal binaria conocida (HexWKB) de un pcpoint o de un pcpatch</para>
 					<programlisting role="syntax" xml:space="preserve" format="linespecific">
-asHexWKB({pcpoint,pcpatch}) → text
+asBinary({pcpoint,pcpatch},endian text='') → bytea
+asHexWKB({pcpoint,pcpatch},endian text='') → text
 </programlisting>
-					<para>El resultado es el texto que escribe la función de salida del tipo de pgPointCloud, en el orden de bytes de la máquina.</para>
+					<para>El WKB es el de pgPointCloud: el indicador de orden de bytes, el <varname>pcid</varname> y los datos bajo el esquema del <varname>pcid</varname>, que para un pcpatch son la compresión, el número de puntos y los puntos o, con compresión dimensional, los bytes de cada dimensión en su propia compresión. El resultado se codifica usando la codificación little-endian (NDR) o big-endian (XDR). Si no se especifica ninguna codificación, se usa la codificación de la máquina, y el HexWKB es el texto que escribe la función de salida del tipo de pgPointCloud. La codificación big-endian de un pcpatch con compresión dimensional conserva la compresión de cada dimensión. Un conjunto y un valor temporal llevan el WKB de cada uno de sus pcpoints o pcpatches, precedido de su tamaño, en su propia codificación.</para>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT asBinary(pcpoint(1, 1.0, 2.0, 3.0));
+-- \x010100000064000000c80000002c010000
 SELECT asHexWKB(pcpoint(1, 1.0, 2.0, 3.0));
 -- 010100000064000000C80000002C010000
+SELECT asHexWKB(pcpoint(1, 1.0, 2.0, 3.0), 'XDR');
+-- 000000000100000064000000C80000012C
 SELECT asHexWKB(pcpatch(pcpoint(1, 1.0, 1.0, 1.0), pcpoint(1, 2.0, 2.0, 2.0)));
 -- 01010000000000000002000000640000006400000064000000C8000000C8000000C8000000
+SELECT asHexWKB(pcpatch(pcpoint(1, 1.0, 1.0, 1.0), pcpoint(1, 2.0, 2.0, 2.0)), 'XDR');
+-- 00000000010000000000000002000000640000006400000064000000C8000000C8000000C8
 </programlisting>
 				</listitem>
 
 				<listitem xml:id="pcpointFromHexWKB">
+					<indexterm significance="normal"><primary><varname>pcpointFromBinary</varname></primary></indexterm>
+					<indexterm significance="normal"><primary><varname>pcpatchFromBinary</varname></primary></indexterm>
 					<indexterm significance="normal"><primary><varname>pcpointFromHexWKB</varname></primary></indexterm>
 					<indexterm significance="normal"><primary><varname>pcpatchFromHexWKB</varname></primary></indexterm>
-					<para>Entrada de un pcpoint o de un pcpatch a partir de su representación hexadecimal binaria conocida (HexWKB)</para>
+					<para>Entrada de un pcpoint o de un pcpatch a partir de su representación binaria conocida (WKB) o de su representación hexadecimal binaria conocida (HexWKB)</para>
 					<programlisting role="syntax" xml:space="preserve" format="linespecific">
+pcpointFromBinary(bytea) → pcpoint
+pcpatchFromBinary(bytea) → pcpatch
 pcpointFromHexWKB(text) → pcpoint
 pcpatchFromHexWKB(text) → pcpatch
 </programlisting>
 					<para>La entrada se lee como la lee la función de entrada del tipo de pgPointCloud, en cualquier orden de bytes, bajo el esquema de su <varname>pcid</varname>.</para>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT getZ(pcpointFromBinary('\x000000000100000064000000c80000012c'));
+-- 3
+SELECT numPoints(pcpatchFromBinary(
+  '\x00000000010000000000000002000000640000006400000064000000c8000000c8000000c8'));
+-- 2
 SELECT getZ(pcpointFromHexWKB('010100000064000000C80000002C010000'));
 -- 3
 SELECT numPoints(pcpatchFromHexWKB('01010000000000000002000000640000006400000064000000C8000000C8000000C8000000'));
@@ -217,10 +234,11 @@ WITH pt AS (SELECT pcpoint(1, 10.0, 20.0, 30.0) p)
 
 				<listitem xml:id="pcpoint_getDim">
 					<indexterm significance="normal"><primary><varname>getDim</varname></primary></indexterm>
-					<para>Devuelve cualquier dimensión con nombre de un pcpoint, NULL si el nombre es desconocido para el esquema</para>
+					<para>Devuelve cualquier dimensión con nombre de un pcpoint</para>
 					<programlisting role="syntax" xml:space="preserve" format="linespecific">
 getDim(pcpoint,text) → float
 </programlisting>
+					<para>El nombre se lee sin distinguir mayúsculas de minúsculas, y un nombre que el esquema del punto no declara produce un error, como lo produce <varname>PC_Get</varname> de pgPointCloud.</para>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT getDim(pcpoint(1, 10.0, 20.0, 30.0), 'X');
 -- 10
@@ -238,6 +256,28 @@ SELECT SRID(pcpoint(1, 10.0, 20.0, 30.0));
 -- 0
 SELECT SRID(pcpatch(pcpoint(1, 10.0, 20.0, 30.0), pcpoint(1, 11.0, 21.0, 31.0)));
 -- 0
+</programlisting>
+				</listitem>
+
+				<listitem xml:id="pcpoint_transform">
+					<indexterm significance="normal"><primary><varname>transform</varname></primary></indexterm>
+					<para>Transforma al esquema de otro pcid</para>
+					<programlisting role="syntax" xml:space="preserve" format="linespecific">
+transform({pcpoint,pcpatch,pcpointset,pcpatchset},pcid integer) →
+  {pcpoint,pcpatch,pcpointset,pcpatchset}
+</programlisting>
+					<para>Un valor de nube de puntos toma su SRID del esquema que nombra su pcid, por lo que se transforma al esquema de otro pcid, que establece el SRID de destino y cómo se almacenan las coordenadas transformadas. Las dimensiones X, Y y Z se reproyectan del SRID del esquema de origen al SRID del esquema de destino; las demás dimensiones se emparejan por nombre, y una dimensión del esquema de destino que el esquema de origen no tiene toma el valor 0, como en la función <varname>PC_Transform</varname> de pgPointCloud. Cuando ambos esquemas establecen el mismo SRID, las coordenadas solo se almacenan de nuevo bajo el esquema de destino. Un parche y un conjunto transforman cada uno de sus puntos.</para>
+					<para>Se genera un error cuando el pcid de destino no nombra ningún esquema, cuando alguno de los esquemas no establece ningún SRID, y cuando una coordenada transformada no cabe en su dimensión del esquema de destino con su escala y su desplazamiento, en lugar de recortarla a esa dimensión.</para>
+					<programlisting language="sql" xml:space="preserve" format="linespecific">
+-- pcid 101 names a schema in SRID 4326 with X, Y and Z, and pcid 102 a schema
+-- in SRID 3857 with X, Y, Z and Intensity
+WITH p AS (SELECT transform(pcpoint(101, 4.35, 50.85, 10), 102) AS p)
+SELECT round(getX(p)::numeric, 3), round(getY(p)::numeric, 3), getZ(p),
+  getDim(p, 'Intensity'), pcid(p), SRID(p) FROM p;
+-- 484239.785 | 6594803.227 | 10 | 0 | 102 | 3857
+SELECT ST_AsText(geometry(transform(pcpatch(pcpoint(101, 4.35, 50.85, 10),
+  pcpoint(101, 3.72, 51.05, 5)), 102)), 3);
+-- MULTIPOINT Z ((484239.785 6594803.227 10),(414108.506 6630142.914 5))
 </programlisting>
 				</listitem>
 
@@ -531,38 +571,38 @@ WITH b AS (SELECT tpcboxX(0, 0, 10, 10, 1) AS b)
 				</listitem>
 
 				<listitem xml:id="tpcbox_xmin">
-					<indexterm significance="normal"><primary><varname>xmin</varname></primary></indexterm>
-					<indexterm significance="normal"><primary><varname>xmax</varname></primary></indexterm>
-					<indexterm significance="normal"><primary><varname>ymin</varname></primary></indexterm>
-					<indexterm significance="normal"><primary><varname>ymax</varname></primary></indexterm>
-					<indexterm significance="normal"><primary><varname>zmin</varname></primary></indexterm>
-					<indexterm significance="normal"><primary><varname>zmax</varname></primary></indexterm>
+					<indexterm significance="normal"><primary><varname>xMin</varname></primary></indexterm>
+					<indexterm significance="normal"><primary><varname>xMax</varname></primary></indexterm>
+					<indexterm significance="normal"><primary><varname>yMin</varname></primary></indexterm>
+					<indexterm significance="normal"><primary><varname>yMax</varname></primary></indexterm>
+					<indexterm significance="normal"><primary><varname>zMin</varname></primary></indexterm>
+					<indexterm significance="normal"><primary><varname>zMax</varname></primary></indexterm>
 					<para>Devuelve un límite de coordenada, NULL si la dimensión correspondiente está ausente</para>
 					<programlisting role="syntax" xml:space="preserve" format="linespecific">
-xmin(tpcbox) → float
-xmax(tpcbox) → float
-ymin(tpcbox) → float
-ymax(tpcbox) → float
-zmin(tpcbox) → float
-zmax(tpcbox) → float
+xMin(tpcbox) → float
+xMax(tpcbox) → float
+yMin(tpcbox) → float
+yMax(tpcbox) → float
+zMin(tpcbox) → float
+zMax(tpcbox) → float
 </programlisting>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">
 WITH b AS (SELECT tpcboxX(0, 0, 10, 10, 1) AS b)
-  SELECT xmin(b), xmax(b) FROM b;
+  SELECT xMin(b), xMax(b) FROM b;
 -- 0 | 10
 </programlisting>
 				</listitem>
 
 				<listitem xml:id="tpcbox_tmin">
-					<indexterm significance="normal"><primary><varname>tmin</varname></primary></indexterm>
-					<indexterm significance="normal"><primary><varname>tmax</varname></primary></indexterm>
+					<indexterm significance="normal"><primary><varname>tMin</varname></primary></indexterm>
+					<indexterm significance="normal"><primary><varname>tMax</varname></primary></indexterm>
 					<para>Devuelve un límite temporal, NULL si la caja no tiene dimensión T</para>
 					<programlisting role="syntax" xml:space="preserve" format="linespecific">
-tmin(tpcbox) → timestamptz
-tmax(tpcbox) → timestamptz
+tMin(tpcbox) → timestamptz
+tMax(tpcbox) → timestamptz
 </programlisting>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">
-SELECT tmin(tpcboxT(tstzspan '[2024-01-01, 2024-01-02]', 1));
+SELECT tMin(tpcboxT(tstzspan '[2024-01-01, 2024-01-02]', 1));
 -- 2024-01-01
 </programlisting>
 				</listitem>
@@ -599,18 +639,18 @@ SELECT round(tpcboxX(0.123456, 1.234567, 2.345678, 3.456789, 1), 2);
 </programlisting>
 				</listitem>
 
-				<listitem xml:id="tpcbox_setSRID">
-					<indexterm significance="normal"><primary><varname>setSRID</varname></primary></indexterm>
-					<para>Devuelve un tpcbox que declara un sistema de referencia que su esquema no declara</para>
+				<listitem xml:id="tpcbox_transform">
+					<indexterm significance="normal"><primary><varname>transform</varname></primary></indexterm>
+					<para>Transforma al esquema de otro pcid</para>
 					<programlisting role="syntax" xml:space="preserve" format="linespecific">
-setSRID(tpcbox,integer) → tpcbox
+transform(tpcbox,pcid integer) → tpcbox
 </programlisting>
-					<para>El esquema nombrado por el pcid es el que contiene el sistema de referencia, por lo que cuando ese esquema declara uno la caja se rechaza: un pcid de 0 no nombra ningún esquema, y un esquema puede no declarar ninguno. No reproyecta las coordenadas, para ello, proyecte primero el tpcpoint subyacente y tome la caja delimitadora del resultado</para>
+					<para>La extensión espacial de la caja se transforma del SRID del esquema de su pcid al SRID del esquema del pcid de destino, como la transforma la función <varname>transform</varname> de <varname>stbox</varname>, y la caja toma el pcid de destino. Una caja sin extensión espacial solo toma el pcid de destino. Se genera un error cuando el pcid de destino no nombra ningún esquema o cuando alguno de los esquemas no establece ningún SRID.</para>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">
-SELECT SRID(setSRID(tpcboxX(0, 0, 10, 10), 4326));
--- 4326
-SELECT setSRID(tpcboxX(0, 0, 10, 10, 1), 3857);
--- ERROR: The SRID of a TPCBox is the one its schema states: pcid 1 states SRID 4326
+-- pcid 101 names a schema in SRID 4326 and pcid 102 a schema in SRID 3857
+WITH b AS (SELECT transform(tpcbox(pcpoint(101, 4.35, 50.85, 10)), 102) AS b)
+SELECT round(xMin(b)::numeric, 3), pcid(b), SRID(b) FROM b;
+-- 484239.785 | 102 | 3857
 </programlisting>
 				</listitem>
 			</itemizedlist>
@@ -625,7 +665,7 @@ SELECT setSRID(tpcboxX(0, 0, 10, 10, 1), 3857);
 					<programlisting role="syntax" xml:space="preserve" format="linespecific">
 tpcbox {+, *} tpcbox → tpcbox
 </programlisting>
-					<para>Ambos operandos deben compartir el mismo <varname>pcid</varname>, y la intersección es NULL cuando las dos cajas son disjuntas.</para>
+					<para>Ambos operandos deben compartir el mismo <varname>pcid</varname> y las mismas dimensiones. Como para los otros tipos de caja, la unión genera un error cuando las dos cajas son disjuntas, ya que su unión no es una caja, y la intersección es NULL.</para>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT tpcboxX(0, 0, 5, 5, 1) + tpcboxX(3, 3, 10, 10, 1);
 -- TPCBOX(X((0,0),(10,10)), 1)
@@ -756,7 +796,7 @@ SELECT tpcboxX(0, 0, 2, 2) &lt; tpcboxX(5, 5, 7, 7);
 	<sect1 xml:id="tpcpoint">
 		<title>Puntos de nube de puntos temporales</title>
 
-		<para>Un <varname>tpcpoint</varname> es el levantamiento de <varname>pcpoint</varname> a través de la maquinaria temporal de MobilityDB. Admite los mismos tres subtipos que los demás tipos temporales, instante, secuencia (con interpolación discreta o de pasos) y conjunto de secuencias. Todos los instantes de un único valor <varname>tpcpoint</varname> deben compartir el mismo <varname>pcid</varname>; el constructor impone esta restricción.</para>
+		<para>Un <varname>tpcpoint</varname> es el levantamiento de <varname>pcpoint</varname> a través de la maquinaria temporal de MobilityDB. Admite los mismos tres subtipos que los demás tipos temporales, instante, secuencia (con interpolación discreta, de pasos o lineal, lineal salvo que indique otra, como un punto geométrico temporal) y conjunto de secuencias. Todos los instantes de un único valor <varname>tpcpoint</varname> deben compartir el mismo <varname>pcid</varname>; el constructor impone esta restricción.</para>
 
 		<para>La caja delimitadora de un <varname>tpcpoint</varname> es un <varname>tpcbox</varname>, calculada en el momento de la construcción a partir de las dimensiones X/Y/Z de los valores <varname>pcpoint</varname> subyacentes junto con las marcas temporales de los instantes.</para>
 
@@ -887,10 +927,10 @@ SELECT asText(tpcpoint(pcpoint(1, 1, 1, 1), tstzspan '[2001-01-01, 2001-01-02]')
 					<indexterm significance="normal"><primary><varname>tpcpointSeq</varname></primary></indexterm>
 					<para>Constructor para puntos de nube de puntos temporales de subtipo secuencia</para>
 					<programlisting role="syntax" xml:space="preserve" format="linespecific">
-tpcpointSeq(tpcpointInst[],interp text='step',leftInc boolean=true,
+tpcpointSeq(tpcpointInst[],interp text='linear',leftInc boolean=true,
   rightInc boolean=true) → tpcpointSeq
 </programlisting>
-					<para>La interpolación es <varname>'discrete'</varname> o <varname>'step'</varname>; las dimensiones que lleva un <varname>pcpoint</varname> no interpolan linealmente, por lo que <varname>'linear'</varname> genera <varname>The temporal type cannot have linear interpolation</varname>.</para>
+					<para>La interpolación es <varname>'discrete'</varname>, <varname>'step'</varname> o <varname>'linear'</varname>. Con interpolación lineal, cada dimensión del esquema se desplaza linealmente entre dos instantes, un atributo como lo hace una coordenada, y el valor en un instante se almacena con la precisión que indica la interpretación de cada dimensión.</para>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT tpcpointSeq(ARRAY[tpcpoint(pcpoint(1, 1.0, 2.0, 3.0), '2024-01-01'::timestamptz),
   tpcpoint(pcpoint(1, 4.0, 5.0, 6.0), '2024-01-02'::timestamptz)], 'step');
@@ -926,7 +966,7 @@ SELECT numInstants(tpcpointSeqSet(ARRAY[tpcpointSeq(ARRAY[
 					<programlisting role="syntax" xml:space="preserve" format="linespecific">
 tpcpoint::{tgeompoint,tgeogpoint}
 </programlisting>
-					<para>Las conversiones siguen la regla de <xref linkend="geo_geog_convert"/>.</para>
+					<para>Las conversiones siguen la regla de <link linkend="geo_geog_convert"><varname>geomset::geogset</varname></link>.</para>
 					<para>Toda dimensión no espacial se proyecta y las marcas temporales se preservan. El resultado lleva el SRID que indica el esquema, y es tridimensional cuando el esquema indica una dimensión Z. No se proporciona la conversión inversa, ya que reconstruir un <varname>pcpoint</varname> necesita un esquema destino que el valor temporal por sí solo no lleva.</para>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT ST_AsText(startValue(tpcpoint(pcpoint(1, 10.0, 20.0, 30.0),
@@ -983,6 +1023,22 @@ SELECT SRID(tpcpatch(pcpatch(pcpoint(1, 1, 1, 1)), '2001-01-01'::timestamptz));
 </programlisting>
 				</listitem>
 
+				<listitem xml:id="tpcpoint_transform">
+					<indexterm significance="normal"><primary><varname>transform</varname></primary></indexterm>
+					<para>Transforma al esquema de otro pcid</para>
+					<programlisting role="syntax" xml:space="preserve" format="linespecific">
+transform({tpcpoint,tpcpatch},pcid integer) → {tpcpoint,tpcpatch}
+</programlisting>
+					<para>El valor de cada instante se transforma al esquema del pcid de destino como lo transforma la función <varname>transform</varname> de <varname>pcpoint</varname> y <varname>pcpatch</varname>, por lo que los errores son los mismos.</para>
+					<programlisting language="sql" xml:space="preserve" format="linespecific">
+-- pcid 101 names a schema in SRID 4326 and pcid 102 a schema in SRID 3857
+WITH t AS (SELECT transform(tpcpoint(pcpoint(101, 4.35, 50.85, 10),
+  timestamptz '2024-01-01'), 102) AS t)
+SELECT pcid(t), SRID(t), round(getX(startValue(t))::numeric, 3) FROM t;
+-- 102 | 3857 | 484239.785
+</programlisting>
+				</listitem>
+
 				<listitem xml:id="tpcpoint_getX">
 					<indexterm significance="normal"><primary><varname>getX</varname></primary></indexterm>
 					<indexterm significance="normal"><primary><varname>getY</varname></primary></indexterm>
@@ -1006,6 +1062,7 @@ SELECT startValue(getX(tpcpoint(pcpoint(1, 10.0, 20.0, 30.0),
 					<programlisting role="syntax" xml:space="preserve" format="linespecific">
 getDim(tpcpoint,text) → tfloat
 </programlisting>
+					<para>El nombre se lee como <link linkend="pcpoint_getDim"><varname>getDim</varname></link> lo lee para un pcpoint, de modo que un nombre que el esquema no declara produce un error.</para>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT getDim(tpcpointSeq(ARRAY[tpcpoint(pcpoint(1, 1, 1, 1), '2001-01-01'::timestamptz),
   tpcpoint(pcpoint(1, 2, 2, 2), '2001-01-02'::timestamptz)]), 'X');
@@ -1025,7 +1082,8 @@ SELECT getDim(tpcpointSeq(ARRAY[tpcpoint(pcpoint(1, 1, 1, 1), '2001-01-01'::time
 					<para>Transforma un tpcpoint en otro subtipo</para>
 					<programlisting role="syntax" xml:space="preserve" format="linespecific">
 tpcpointInst(tpcpoint) → tpcpoint
-tpcpointSeq(tpcpoint,interp text='step') → tpcpoint
+tpcpointSeq(tpcpoint) → tpcpoint
+tpcpointSeq(tpcpoint,interp text) → tpcpoint
 tpcpointSeqSet(tpcpoint) → tpcpoint
 </programlisting>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">
@@ -1045,10 +1103,10 @@ SELECT numInstants(tpcpointSeq(tpcpointSeq(ARRAY[
 setInterp(tpcpoint,interp text) → tpcpoint
 </programlisting>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">
--- A tpcpoint carries step interpolation.
+-- A tpcpoint sequence is linear unless it states another interpolation.
 SELECT interp(tpcpointSeq(ARRAY[tpcpoint(pcpoint(1, 1, 1, 1), '2001-01-01'::timestamptz),
   tpcpoint(pcpoint(1, 2, 2, 2), '2001-01-02'::timestamptz)]));
--- Step
+-- Linear
 SELECT interp(setInterp(tpcpointSeq(ARRAY[
   tpcpoint(pcpoint(1, 1, 1, 1), '2001-01-01'::timestamptz),
   tpcpoint(pcpoint(1, 2, 2, 2), '2001-01-02'::timestamptz)], 'discrete'), 'step'));
@@ -1190,7 +1248,7 @@ SELECT numInstants(atTime(tpcpointSeq(ARRAY[ tpcpoint(pcpoint(1, 1, 1, 1),
 atTpcbox(tpcpoint,tpcbox,border_inc boolean=true) → tpcpoint
 minusTpcbox(tpcpoint,tpcbox,border_inc boolean=true) → tpcpoint
 </programlisting>
-					<para>Devuelve NULL cuando el pcid del tpcbox no coincide con el del tpcpoint. Internamente proyecta a un tgeompoint a través de la caché de esquemas, restringe la proyección mediante el stbox equivalente y devuelve el span temporal del resultado al tpcpoint original para preservar los valores pcpoint completos</para>
+					<para>Un tpcbox de otro esquema, sistema de referencia o tipo de coordenada provoca un error, como lo hacen los operadores de las cajas. Internamente proyecta a un tgeompoint a través de la caché de esquemas, restringe la proyección mediante el stbox equivalente y devuelve el span temporal del resultado al tpcpoint original para preservar los valores pcpoint completos</para>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT numInstants(atTpcbox(tpcpointSeq(ARRAY[ tpcpoint(pcpoint(1, 1, 1, 1),
   '2001-01-01'::timestamptz), tpcpoint(pcpoint(1, 2, 2, 2), '2001-01-02'::timestamptz),
@@ -1281,6 +1339,20 @@ SELECT spans(tpcpointSeq(ARRAY[tpcpoint(pcpoint(1, 1, 1, 1), '2024-01-01'::times
 </programlisting>
 				</listitem>
 
+				<listitem xml:id="tpcpoint_tpcboxes">
+					<indexterm significance="normal"><primary><varname>tpcboxes</varname></primary></indexterm>
+					<para>Devuelve el arreglo de cajas de nube de puntos de los instantes o segmentos de un tpcpoint</para>
+					<programlisting role="syntax" xml:space="preserve" format="linespecific">
+tpcboxes(tpcpoint) → tpcbox[]
+</programlisting>
+					<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT tpcboxes(tpcpointSeq(ARRAY[tpcpoint(pcpoint(1, 1, 1, 1), '2024-01-01'::timestamptz),
+  tpcpoint(pcpoint(1, 2, 2, 2), '2024-01-02'::timestamptz),
+  tpcpoint(pcpoint(1, 3, 3, 3), '2024-01-03'::timestamptz)]));
+-- {"TPCBOX(ZT(((1,1,1),(2,2,2)),[2024-01-01, 2024-01-02]), 1)","TPCBOX(ZT(((2,2,2),(3,3,3)),[2024-01-02, 2024-01-03]), 1)"}
+</programlisting>
+				</listitem>
+
 				<listitem xml:id="tpcpoint_splitNSpans">
 					<indexterm significance="normal"><primary><varname>splitNSpans</varname></primary></indexterm>
 					<indexterm significance="normal"><primary><varname>splitEachNSpans</varname></primary></indexterm>
@@ -1294,6 +1366,86 @@ SELECT splitNSpans(tpcpointSeq(ARRAY[ tpcpoint(pcpoint(1, 1, 1, 1),
   '2024-01-01'::timestamptz), tpcpoint(pcpoint(1, 2, 2, 2), '2024-01-02'::timestamptz),
   tpcpoint(pcpoint(1, 3, 3, 3), '2024-01-03'::timestamptz)]), 2);
 -- {"[2024-01-01, 2024-01-02]","[2024-01-02, 2024-01-03]"}
+</programlisting>
+				</listitem>
+
+				<listitem xml:id="tpcpoint_mergeNSpans">
+					<indexterm significance="normal"><primary><varname>mergeNSpans</varname></primary></indexterm>
+					<indexterm significance="normal"><primary><varname>mergeEachNSpans</varname></primary></indexterm>
+					<para>Devuelve los lapsos de tiempo de un tpcpoint fusionados en un número dado de lapsos, o hasta que un lapso contenga en promedio un número dado de segmentos, cada vez el par consecutivo cuya unión añade el menor tamaño a los suyos</para>
+					<programlisting role="syntax" xml:space="preserve" format="linespecific">
+mergeNSpans(tpcpoint,integer) → tstzspan[]
+mergeEachNSpans(tpcpoint,integer) → tstzspan[]
+</programlisting>
+					<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT mergeNSpans(tpcpointSeq(ARRAY[ tpcpoint(pcpoint(1, 1, 1, 1),
+  '2024-01-01'::timestamptz), tpcpoint(pcpoint(1, 2, 2, 2), '2024-01-02'::timestamptz),
+  tpcpoint(pcpoint(1, 3, 3, 3), '2024-01-03'::timestamptz)]), 2);
+-- {"[2024-01-01, 2024-01-02]","[2024-01-02, 2024-01-03]"}
+</programlisting>
+				</listitem>
+
+				<listitem xml:id="tpcpoint_splitNTpcboxes">
+					<indexterm significance="normal"><primary><varname>splitNTpcboxes</varname></primary></indexterm>
+					<indexterm significance="normal"><primary><varname>splitEachNTpcboxes</varname></primary></indexterm>
+					<para>Devuelve las cajas de nube de puntos de un tpcpoint dividido en un número dado de contenedores, o con un número dado de instantes o segmentos por contenedor</para>
+					<programlisting role="syntax" xml:space="preserve" format="linespecific">
+splitNTpcboxes(tpcpoint,integer) → tpcbox[]
+splitEachNTpcboxes(tpcpoint,integer) → tpcbox[]
+</programlisting>
+					<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT splitNTpcboxes(tpcpointSeq(ARRAY[tpcpoint(pcpoint(1, 1, 1, 1), '2024-01-01'::timestamptz),
+  tpcpoint(pcpoint(1, 2, 2, 2), '2024-01-02'::timestamptz),
+  tpcpoint(pcpoint(1, 3, 3, 3), '2024-01-03'::timestamptz)]), 2);
+-- {"TPCBOX(ZT(((1,1,1),(2,2,2)),[2024-01-01, 2024-01-02]), 1)","TPCBOX(ZT(((2,2,2),(3,3,3)),[2024-01-02, 2024-01-03]), 1)"}
+SELECT splitEachNTpcboxes(tpcpointSeq(ARRAY[tpcpoint(pcpoint(1, 1, 1, 1), '2024-01-01'::timestamptz),
+  tpcpoint(pcpoint(1, 2, 2, 2), '2024-01-02'::timestamptz),
+  tpcpoint(pcpoint(1, 3, 3, 3), '2024-01-03'::timestamptz)]), 2);
+-- {"TPCBOX(ZT(((1,1,1),(3,3,3)),[2024-01-01, 2024-01-03]), 1)"}
+</programlisting>
+				</listitem>
+
+				<listitem xml:id="tpcpoint_mergeNTpcboxes">
+					<indexterm significance="normal"><primary><varname>mergeNTpcboxes</varname></primary></indexterm>
+					<indexterm significance="normal"><primary><varname>mergeEachNTpcboxes</varname></primary></indexterm>
+					<para>Devuelve las cajas de nube de puntos de un tpcpoint fusionadas en un número dado de cajas, o hasta que una caja contenga en promedio un número dado de instantes o segmentos, cada vez el par consecutivo cuya unión añade el menor tamaño a los suyos</para>
+					<programlisting role="syntax" xml:space="preserve" format="linespecific">
+mergeNTpcboxes(tpcpoint,integer) → tpcbox[]
+mergeEachNTpcboxes(tpcpoint,integer) → tpcbox[]
+</programlisting>
+					<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT mergeNTpcboxes(tpcpointSeq(ARRAY[tpcpoint(pcpoint(1, 1, 1, 1), '2024-01-01'::timestamptz),
+  tpcpoint(pcpoint(1, 2, 2, 2), '2024-01-02'::timestamptz),
+  tpcpoint(pcpoint(1, 3, 3, 3), '2024-01-03'::timestamptz)]), 2);
+/* {"TPCBOX(ZT(((1,1,1),(2,2,2)),[2024-01-01, 2024-01-02]), 1)",
+   "TPCBOX(ZT(((2,2,2),(3,3,3)),[2024-01-02, 2024-01-03]), 1)"} */
+SELECT mergeEachNTpcboxes(tpcpointSeq(ARRAY[tpcpoint(pcpoint(1, 1, 1, 1), '2024-01-01'::timestamptz),
+  tpcpoint(pcpoint(1, 2, 2, 2), '2024-01-02'::timestamptz),
+  tpcpoint(pcpoint(1, 3, 3, 3), '2024-01-03'::timestamptz)]), 2);
+-- {"TPCBOX(ZT(((1,1,1),(3,3,3)),[2024-01-01, 2024-01-03]), 1)"}
+</programlisting>
+				</listitem>
+
+				<listitem xml:id="tpcpoint_mergeQueryTpcboxes">
+					<indexterm significance="normal"><primary><varname>mergeQueryTpcboxes</varname></primary></indexterm>
+					<indexterm significance="normal"><primary><varname>mergeQuerySpans</varname></primary></indexterm>
+					<para>Devuelve las cajas de nube de puntos o los lapsos de tiempo de un tpcpoint fusionados en aquellos que una consulta de las extensiones de una caja de consulta debe leer en menor número esperado: los anchos de la caja de consulta son las extensiones de una consulta, su posición no se lee y una dimensión que le falta no restringe ninguna consulta</para>
+					<programlisting role="syntax" xml:space="preserve" format="linespecific">
+mergeQueryTpcboxes(tpcpoint,tpcbox) → tpcbox[]
+mergeQuerySpans(tpcpoint,tstzspan) → tstzspan[]
+</programlisting>
+					<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT mergeQueryTpcboxes(tpcpointSeq(ARRAY[tpcpoint(pcpoint(1, 1, 1, 1),
+  '2024-01-01'::timestamptz), tpcpoint(pcpoint(1, 2, 2, 2), '2024-01-02'::timestamptz),
+  tpcpoint(pcpoint(1, 9, 9, 9), '2024-01-03'::timestamptz)]),
+  tpcbox(tpcpointSeq(ARRAY[tpcpoint(pcpoint(1, 1, 1, 1), '2024-01-01'::timestamptz),
+  tpcpoint(pcpoint(1, 2, 2, 2), '2024-01-02'::timestamptz)])));
+/* {"TPCBOX(ZT(((1,1,1),(2,2,2)),[2024-01-01, 2024-01-02]), 1)",
+   "TPCBOX(ZT(((2,2,2),(9,9,9)),[2024-01-02, 2024-01-03]), 1)"} */
+SELECT mergeQuerySpans(tpcpointSeq(ARRAY[tpcpoint(pcpoint(1, 1, 1, 1),
+  '2024-01-01'::timestamptz), tpcpoint(pcpoint(1, 2, 2, 2), '2024-01-02'::timestamptz),
+  tpcpoint(pcpoint(1, 3, 3, 3), '2024-01-03'::timestamptz)]), tstzspan '[2024-01-01, 2024-01-08]');
+-- {"[2024-01-01, 2024-01-03]"}
 </programlisting>
 				</listitem>
 			</itemizedlist>
@@ -1596,6 +1748,39 @@ SELECT tpcpointSeq(ARRAY[tpcpoint(pcpoint(1, 1, 1, 1), '2001-01-01'::timestamptz
 </programlisting>
 				</listitem>
 
+				<listitem xml:id="tpcpoint_ever_always_overlaps">
+					<indexterm significance="normal"><primary><varname>?&amp;&amp;</varname></primary></indexterm>
+					<indexterm significance="normal"><primary><varname>%&amp;&amp;</varname></primary></indexterm>
+					<para>Superposición alguna vez y siempre</para>
+					<programlisting role="syntax" xml:space="preserve" format="linespecific">
+tpcpoint {?&amp;&amp;, %&amp;&amp;} tpcbox → boolean
+tpcbox {?&amp;&amp;, %&amp;&amp;} tpcpoint → boolean
+</programlisting>
+					<para>Si el valor está en un cuadro de nube de puntos en algún instante, o en todo instante en que está definido, tal como lo establecen <link linkend="ttype_ever_always_overlaps"><varname>?&amp;&amp;</varname> y <varname>%&amp;&amp;</varname></link> para las geometrías temporales, su restricción al cuadro por <varname>atTpcbox</varname> no vacía o su restricción al complemento por <varname>minusTpcbox</varname> vacía. Un cuadro de otro esquema o sistema de referencia provoca un error, como lo hacen los operadores de las cajas.</para>
+					<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT tpcpointSeq(ARRAY[
+  tpcpoint(PC_MakePoint(1, ARRAY[0.0, 0.0, 0.0]::float[]), '2024-01-01 00:00'::timestamptz),
+  tpcpoint(PC_MakePoint(1, ARRAY[10.0, 10.0, 10.0]::float[]), '2024-01-01 10:00'::timestamptz)]) ?&amp;&amp;
+  tpcbox 'TPCBOX(XT(((8,0),(10,2)),[2024-01-01 00:00, 2024-01-01 10:00]), 1)';
+-- f
+SELECT tpcpointSeq(ARRAY[
+  tpcpoint(PC_MakePoint(1, ARRAY[0.0, 0.0, 0.0]::float[]), '2024-01-01 00:00'::timestamptz),
+  tpcpoint(PC_MakePoint(1, ARRAY[10.0, 10.0, 10.0]::float[]), '2024-01-01 10:00'::timestamptz)]) &amp;&amp;
+  tpcbox 'TPCBOX(XT(((8,0),(10,2)),[2024-01-01 00:00, 2024-01-01 10:00]), 1)';
+-- t
+SELECT tpcpointSeq(ARRAY[
+  tpcpoint(PC_MakePoint(1, ARRAY[0.0, 0.0, 0.0]::float[]), '2024-01-01 00:00'::timestamptz),
+  tpcpoint(PC_MakePoint(1, ARRAY[10.0, 10.0, 10.0]::float[]), '2024-01-01 10:00'::timestamptz)]) ?&amp;&amp;
+  tpcbox 'TPCBOX(XT(((4,4),(6,6)),[2024-01-01 04:00, 2024-01-01 06:00]), 1)';
+-- t
+SELECT tpcpointSeq(ARRAY[
+  tpcpoint(PC_MakePoint(1, ARRAY[0.0, 0.0, 0.0]::float[]), '2024-01-01 00:00'::timestamptz),
+  tpcpoint(PC_MakePoint(1, ARRAY[10.0, 10.0, 10.0]::float[]), '2024-01-01 10:00'::timestamptz)]) %&amp;&amp;
+  tpcbox 'TPCBOX(X((0,0),(9,9)), 1)';
+-- f
+</programlisting>
+				</listitem>
+
 				<listitem xml:id="tpcpoint_temporal_eq">
 					<indexterm significance="normal"><primary><varname>#=</varname></primary></indexterm>
 					<para>Comparaciones temporales</para>
@@ -1627,7 +1812,7 @@ minTimeDeltaSimplify(tpcpoint,mint interval) → tpcpoint
 maxDistSimplify(tpcpoint,maxdist float,syncdist boolean=true) → tpcpoint
 douglasPeuckerSimplify(tpcpoint,maxdist float,syncdist boolean=true) → tpcpoint
 </programlisting>
-					<para>La simplificación se aplica únicamente a secuencias temporales o conjuntos de secuencias con interpolación lineal, y un tpcpoint tiene interpolación escalonada o discreta, por lo que cada función devuelve una copia del valor dado.</para>
+					<para>La simplificación se aplica a secuencias temporales o conjuntos de secuencias con interpolación lineal. Un tpcpoint lineal se simplifica a través de su posición, como lo hace su punto geométrico temporal, y conserva cada dimensión de los instantes que conserva; un tpcpoint con interpolación escalonada o discreta se devuelve como una copia.</para>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT minDistSimplify(tpcpointSeq(ARRAY[tpcpoint(pcpoint(1, 1, 1, 1),
   '2001-01-01'::timestamptz), tpcpoint(pcpoint(1, 2, 2, 2), '2001-01-02'::timestamptz),
@@ -1904,7 +2089,8 @@ SELECT t,
 					<para>Transforma un tpcpatch en otro subtipo</para>
 					<programlisting role="syntax" xml:space="preserve" format="linespecific">
 tpcpatchInst(tpcpatch) → tpcpatch
-tpcpatchSeq(tpcpatch,interp text='step') → tpcpatch
+tpcpatchSeq(tpcpatch) → tpcpatch
+tpcpatchSeq(tpcpatch,interp text) → tpcpatch
 tpcpatchSeqSet(tpcpatch) → tpcpatch
 </programlisting>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">
@@ -2049,7 +2235,7 @@ SELECT numInstants(minusValue(tpcpatchSeq(ARRAY[ tpcpatch(pcpatch(pcpoint(1, 1, 
 atTpcbox(tpcpatch,tpcbox,border_inc boolean=true) → tpcpatch
 minusTpcbox(tpcpatch,tpcbox,border_inc boolean=true) → tpcpatch
 </programlisting>
-					<para>La granularidad es a nivel de parche: cada instante superviviente conserva su payload pcpatch textualmente. La extensión en X y en Y de un parche es el <varname>PCBOUNDS</varname> 2D de pgPointCloud; cuando la caja tiene Z, la extensión en Z del parche es la que indican sus puntos, y un parche de un esquema sin Z no supera la caja. Devuelve NULL cuando el pcid del tpcbox no coincide.</para>
+					<para>La granularidad es a nivel de parche: cada instante superviviente conserva su payload pcpatch textualmente. La extensión en X y en Y de un parche es el <varname>PCBOUNDS</varname> 2D de pgPointCloud; cuando la caja tiene Z, la extensión en Z del parche es la que indican sus puntos, y un parche de un esquema sin Z no supera la caja. Un tpcbox de otro esquema, sistema de referencia o tipo de coordenada provoca un error, como lo hacen los operadores de las cajas.</para>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT numInstants(atTpcbox(tpcpatchSeq(ARRAY[ tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
   pcpoint(1, 2, 2, 2)), '2001-01-01'::timestamptz),
@@ -2075,7 +2261,7 @@ SELECT numInstants(minusTpcbox(tpcpatchSeq(ARRAY[ tpcpatch(pcpatch(pcpoint(1, 1,
 atTpcboxFine(tpcpatch,tpcbox,border_inc boolean=true) → tpcpatch
 minusTpcboxFine(tpcpatch,tpcbox,border_inc boolean=true) → tpcpatch
 </programlisting>
-					<para>Cada instante superviviente contiene un pcpatch recién construido que incluye solo los puntos dentro, o fuera en la forma minus, del tpcbox en dos dimensiones, y en tres cuando la caja tiene dimensión Z. Los instantes cuyo parche filtra hasta cero puntos se descartan. Más lenta que la variante aproximada porque cada parche se descomprime y reconstruye; úsela cuando se necesite fidelidad a nivel de punto.</para>
+					<para>Cada instante superviviente contiene un pcpatch recién construido que incluye solo los puntos dentro, o fuera en la forma minus, del tpcbox en dos dimensiones, y en tres cuando la caja tiene dimensión Z. Los instantes cuyo parche filtra hasta cero puntos se descartan, un instante fuera del período de la caja no teniendo ningún punto en ella, y una caja sin dimensión X contiene todos los puntos de un instante en su período. Un tpcbox de otro esquema, sistema de referencia o tipo de coordenada provoca un error, como lo hacen los operadores de las cajas. Más lenta que la variante aproximada porque cada parche se descomprime y reconstruye; úsela cuando se necesite fidelidad a nivel de punto.</para>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT numInstants(atTpcboxFine(tpcpatchSeq(ARRAY[ tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
   pcpoint(1, 2, 2, 2)), '2001-01-01'::timestamptz),
@@ -2194,6 +2380,22 @@ SELECT spans(tpcpatchSeq(ARRAY[tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
 </programlisting>
 				</listitem>
 
+				<listitem xml:id="tpcpatch_tpcboxes">
+					<indexterm significance="normal"><primary><varname>tpcboxes</varname></primary></indexterm>
+					<para>Devuelve el arreglo de cajas de nube de puntos de los instantes o segmentos de un tpcpatch</para>
+					<programlisting role="syntax" xml:space="preserve" format="linespecific">
+tpcboxes(tpcpatch) → tpcbox[]
+</programlisting>
+					<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT tpcboxes(tpcpatchSeq(ARRAY[tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
+  pcpoint(1, 2, 2, 2)), '2024-01-01'::timestamptz),
+  tpcpatch(pcpatch(pcpoint(1, 5, 5, 5), pcpoint(1, 6, 6, 6)), '2024-01-02'::timestamptz),
+  tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
+  pcpoint(1, 2, 2, 2)), '2024-01-03'::timestamptz)]));
+-- {"TPCBOX(ZT(((1,1,1),(6,6,6)),[2024-01-01, 2024-01-02]), 1)","TPCBOX(ZT(((1,1,1),(6,6,6)),[2024-01-02, 2024-01-03]), 1)"}
+</programlisting>
+				</listitem>
+
 				<listitem xml:id="tpcpatch_splitNSpans">
 					<indexterm significance="normal"><primary><varname>splitNSpans</varname></primary></indexterm>
 					<indexterm significance="normal"><primary><varname>splitEachNSpans</varname></primary></indexterm>
@@ -2209,6 +2411,92 @@ SELECT splitNSpans(tpcpatchSeq(ARRAY[ tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
   tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
   pcpoint(1, 2, 2, 2)), '2024-01-03'::timestamptz)]), 2);
 -- {"[2024-01-01, 2024-01-02]","[2024-01-02, 2024-01-03]"}
+</programlisting>
+				</listitem>
+
+				<listitem xml:id="tpcpatch_mergeNSpans">
+					<indexterm significance="normal"><primary><varname>mergeNSpans</varname></primary></indexterm>
+					<indexterm significance="normal"><primary><varname>mergeEachNSpans</varname></primary></indexterm>
+					<para>Devuelve los lapsos de tiempo de un tpcpatch fusionados en un número dado de lapsos, o hasta que un lapso contenga en promedio un número dado de segmentos, cada vez el par consecutivo cuya unión añade el menor tamaño a los suyos</para>
+					<programlisting role="syntax" xml:space="preserve" format="linespecific">
+mergeNSpans(tpcpatch,integer) → tstzspan[]
+mergeEachNSpans(tpcpatch,integer) → tstzspan[]
+</programlisting>
+					<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT mergeNSpans(tpcpatchSeq(ARRAY[ tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
+  pcpoint(1, 2, 2, 2)), '2024-01-01'::timestamptz),
+  tpcpatch(pcpatch(pcpoint(1, 5, 5, 5), pcpoint(1, 6, 6, 6)), '2024-01-02'::timestamptz),
+  tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
+  pcpoint(1, 2, 2, 2)), '2024-01-03'::timestamptz)]), 2);
+-- {"[2024-01-01, 2024-01-02]","[2024-01-02, 2024-01-03]"}
+</programlisting>
+				</listitem>
+
+				<listitem xml:id="tpcpatch_splitNTpcboxes">
+					<indexterm significance="normal"><primary><varname>splitNTpcboxes</varname></primary></indexterm>
+					<indexterm significance="normal"><primary><varname>splitEachNTpcboxes</varname></primary></indexterm>
+					<para>Devuelve las cajas de nube de puntos de un tpcpatch dividido en un número dado de contenedores, o con un número dado de instantes o segmentos por contenedor</para>
+					<programlisting role="syntax" xml:space="preserve" format="linespecific">
+splitNTpcboxes(tpcpatch,integer) → tpcbox[]
+splitEachNTpcboxes(tpcpatch,integer) → tpcbox[]
+</programlisting>
+					<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT splitNTpcboxes(tpcpatchSeq(ARRAY[tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
+  pcpoint(1, 2, 2, 2)), '2024-01-01'::timestamptz),
+  tpcpatch(pcpatch(pcpoint(1, 5, 5, 5), pcpoint(1, 6, 6, 6)), '2024-01-02'::timestamptz),
+  tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
+  pcpoint(1, 2, 2, 2)), '2024-01-03'::timestamptz)]), 2);
+-- {"TPCBOX(ZT(((1,1,1),(6,6,6)),[2024-01-01, 2024-01-02]), 1)","TPCBOX(ZT(((1,1,1),(6,6,6)),[2024-01-02, 2024-01-03]), 1)"}
+SELECT splitEachNTpcboxes(tpcpatchSeq(ARRAY[tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
+  pcpoint(1, 2, 2, 2)), '2024-01-01'::timestamptz),
+  tpcpatch(pcpatch(pcpoint(1, 5, 5, 5), pcpoint(1, 6, 6, 6)), '2024-01-02'::timestamptz),
+  tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
+  pcpoint(1, 2, 2, 2)), '2024-01-03'::timestamptz)]), 2);
+-- {"TPCBOX(ZT(((1,1,1),(6,6,6)),[2024-01-01, 2024-01-03]), 1)"}
+</programlisting>
+				</listitem>
+
+				<listitem xml:id="tpcpatch_mergeNTpcboxes">
+					<indexterm significance="normal"><primary><varname>mergeNTpcboxes</varname></primary></indexterm>
+					<indexterm significance="normal"><primary><varname>mergeEachNTpcboxes</varname></primary></indexterm>
+					<para>Devuelve las cajas de nube de puntos de un tpcpatch fusionadas en un número dado de cajas, o hasta que una caja contenga en promedio un número dado de instantes o segmentos, cada vez el par consecutivo cuya unión añade el menor tamaño a los suyos</para>
+					<programlisting role="syntax" xml:space="preserve" format="linespecific">
+mergeNTpcboxes(tpcpatch,integer) → tpcbox[]
+mergeEachNTpcboxes(tpcpatch,integer) → tpcbox[]
+</programlisting>
+					<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT mergeNTpcboxes(tpcpatchSeq(ARRAY[tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
+  pcpoint(1, 2, 2, 2)), '2024-01-01'::timestamptz),
+  tpcpatch(pcpatch(pcpoint(1, 5, 5, 5), pcpoint(1, 6, 6, 6)), '2024-01-02'::timestamptz),
+  tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
+  pcpoint(1, 2, 2, 2)), '2024-01-03'::timestamptz)]), 2);
+/* {"TPCBOX(ZT(((1,1,1),(6,6,6)),[2024-01-01, 2024-01-02]), 1)",
+   "TPCBOX(ZT(((1,1,1),(6,6,6)),[2024-01-02, 2024-01-03]), 1)"} */
+SELECT mergeEachNTpcboxes(tpcpatchSeq(ARRAY[tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
+  pcpoint(1, 2, 2, 2)), '2024-01-01'::timestamptz),
+  tpcpatch(pcpatch(pcpoint(1, 5, 5, 5), pcpoint(1, 6, 6, 6)), '2024-01-02'::timestamptz),
+  tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
+  pcpoint(1, 2, 2, 2)), '2024-01-03'::timestamptz)]), 2);
+-- {"TPCBOX(ZT(((1,1,1),(6,6,6)),[2024-01-01, 2024-01-03]), 1)"}
+</programlisting>
+				</listitem>
+
+				<listitem xml:id="tpcpatch_mergeQueryTpcboxes">
+					<indexterm significance="normal"><primary><varname>mergeQueryTpcboxes</varname></primary></indexterm>
+					<indexterm significance="normal"><primary><varname>mergeQuerySpans</varname></primary></indexterm>
+					<para>Devuelve las cajas de nube de puntos o los lapsos de tiempo de un tpcpatch fusionados en aquellos que una consulta de las extensiones de una caja de consulta debe leer en menor número esperado: los anchos de la caja de consulta son las extensiones de una consulta, su posición no se lee y una dimensión que le falta no restringe ninguna consulta</para>
+					<programlisting role="syntax" xml:space="preserve" format="linespecific">
+mergeQueryTpcboxes(tpcpatch,tpcbox) → tpcbox[]
+mergeQuerySpans(tpcpatch,tstzspan) → tstzspan[]
+</programlisting>
+					<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT mergeQueryTpcboxes(tpcpatchSeq(ARRAY[tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
+  pcpoint(1, 2, 2, 2)), '2024-01-01'::timestamptz),
+  tpcpatch(pcpatch(pcpoint(1, 2, 2, 2), pcpoint(1, 3, 3, 3)), '2024-01-02'::timestamptz),
+  tpcpatch(pcpatch(pcpoint(1, 9, 9, 9), pcpoint(1, 10, 10, 10)), '2024-01-03'::timestamptz)]),
+  tpcbox(pcpatch(pcpoint(1, 1, 1, 1), pcpoint(1, 2, 2, 2))));
+/* {"TPCBOX(ZT(((1,1,1),(3,3,3)),[2024-01-01, 2024-01-02]), 1)",
+   "TPCBOX(ZT(((2,2,2),(10,10,10)),[2024-01-02, 2024-01-03]), 1)"} */
 </programlisting>
 				</listitem>
 			</itemizedlist>
@@ -2405,6 +2693,27 @@ SELECT tpcpatchSeq(ARRAY[tpcpatch(pcpatch(pcpoint(1, 1, 1, 1), pcpoint(1, 2, 2, 
 </programlisting>
 				</listitem>
 
+				<listitem xml:id="tpcpatch_ever_always_overlaps">
+					<indexterm significance="normal"><primary><varname>?&amp;&amp;</varname></primary></indexterm>
+					<indexterm significance="normal"><primary><varname>%&amp;&amp;</varname></primary></indexterm>
+					<para>Superposición alguna vez y siempre</para>
+					<programlisting role="syntax" xml:space="preserve" format="linespecific">
+tpcpatch {?&amp;&amp;, %&amp;&amp;} tpcbox → boolean
+tpcbox {?&amp;&amp;, %&amp;&amp;} tpcpatch → boolean
+</programlisting>
+					<para>Si el parche del valor está en un cuadro de nube de puntos en algún instante, o en todo instante en que está definido, a la granularidad de <varname>atTpcbox</varname>: la extensión de un parche se compara con el cuadro. Un cuadro de otro esquema o sistema de referencia provoca un error, como lo hacen los operadores de las cajas.</para>
+					<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT tpcpatch(PC_Patch(ARRAY[PC_MakePoint(1, ARRAY[1.0, 1.0, 1.0]::float[]),
+  PC_MakePoint(1, ARRAY[2.0, 2.0, 2.0]::float[])]), '2024-01-01'::timestamptz) ?&amp;&amp;
+  tpcbox 'TPCBOX(XT(((0,0),(5,5)),[2024-01-01, 2024-01-02]), 1)';
+-- t
+SELECT tpcbox 'TPCBOX(XT(((3,3),(5,5)),[2024-01-01, 2024-01-02]), 1)' ?&amp;&amp;
+  tpcpatch(PC_Patch(ARRAY[PC_MakePoint(1, ARRAY[1.0, 1.0, 1.0]::float[]),
+  PC_MakePoint(1, ARRAY[2.0, 2.0, 2.0]::float[])]), '2024-01-01'::timestamptz);
+-- f
+</programlisting>
+				</listitem>
+
 				<listitem xml:id="tpcpatch_temporal_eq">
 					<indexterm significance="normal"><primary><varname>#=</varname></primary></indexterm>
 					<para>Comparaciones temporales</para>
@@ -2477,15 +2786,15 @@ SELECT wCount(v, interval '1 day') FROM (VALUES
 </programlisting>
 			</listitem>
 
-			<listitem xml:id="tpcpatch_tnpoints">
-				<indexterm significance="normal"><primary><varname>tnpoints</varname></primary></indexterm>
+			<listitem xml:id="tpcpatch_tNumPoints">
+				<indexterm significance="normal"><primary><varname>tNumPoints</varname></primary></indexterm>
 				<para>Conteo de puntos de pcpatch por instante, sumado a través de las filas</para>
 				<programlisting role="syntax" xml:space="preserve" format="linespecific">
-tnpoints(tpcpatch) → tint
+tNumPoints(tpcpatch) → tint
 </programlisting>
-				<para>Distinto de <varname>tCount(tpcpatch)</varname>, que cuenta el número de parches (siempre 1 por instante). <varname>tnpoints</varname> se lee como «cuántos puntos había en la nube en el tiempo t», la primitiva natural para el control de calidad de la ingesta y los paneles de densidad a lo largo del tiempo.</para>
+				<para>Distinto de <varname>tCount(tpcpatch)</varname>, que cuenta el número de parches (siempre 1 por instante). <varname>tNumPoints</varname> se lee como «cuántos puntos había en la nube en el tiempo t», la primitiva natural para el control de calidad de la ingesta y los paneles de densidad a lo largo del tiempo.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
-SELECT tnpoints(v) FROM (VALUES (tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
+SELECT tNumPoints(v) FROM (VALUES (tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
   pcpoint(1, 2, 2, 2)), '2001-01-01'::timestamptz)),
   (tpcpatch(pcpatch(pcpoint(1, 3, 3, 3),
   pcpoint(1, 4, 4, 4)), '2001-01-02'::timestamptz))) t(v);
@@ -2493,16 +2802,16 @@ SELECT tnpoints(v) FROM (VALUES (tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
 </programlisting>
 			</listitem>
 
-			<listitem xml:id="tpcpatch_tdensity">
-				<indexterm significance="normal"><primary><varname>tdensity</varname></primary></indexterm>
+			<listitem xml:id="tpcpatch_tDensity">
+				<indexterm significance="normal"><primary><varname>tDensity</varname></primary></indexterm>
 				<para>Densidad de puntos por instante (<varname>numPoints / área-bbox-xy</varname>) sumada a través de las filas</para>
 				<programlisting role="syntax" xml:space="preserve" format="linespecific">
-tdensity(tpcpatch) → tfloat
+tDensity(tpcpatch) → tfloat
 </programlisting>
 				<para>Cada pcpatch lleva el <varname>PCBOUNDS</varname> en línea (xmin / xmax / ymin / ymax) por lo que el término de área de la caja delimitadora se lee directamente, sin recálculo. Un parche cuyos límites XY no tienen área, un solo punto o puntos sobre una línea, no tiene densidad: la división por cero genera un error. Una consulta sobre parches que pueden no tener área lee aquellos cuya caja tiene un área, <varname>area(stbox(tpcbox(patch))) &gt; 0</varname>.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 -- Each patch holds 2 points over a 1x1 xy-bbox.
-SELECT tdensity(v) FROM (VALUES (tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
+SELECT tDensity(v) FROM (VALUES (tpcpatch(pcpatch(pcpoint(1, 1, 1, 1),
   pcpoint(1, 2, 2, 2)), '2001-01-01'::timestamptz)),
   (tpcpatch(pcpatch(pcpoint(1, 3, 3, 3),
   pcpoint(1, 4, 4, 4)), '2001-01-02'::timestamptz))) t(v);

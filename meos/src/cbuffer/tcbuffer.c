@@ -46,6 +46,7 @@
 #include "temporal/span.h"
 #include "temporal/spanset.h"
 #include "temporal/tnumber_mathfuncs.h"
+#include "temporal/tsequence.h"
 #include "temporal/type_util.h"
 #include "geo/geo_funcs.h"
 #include "geo/tgeo_distance.h"
@@ -53,6 +54,7 @@
 #include "geo/tgeo_tempspatialrels.h"
 #include "geo/tspatial_parser.h"
 #include "cbuffer/cbuffer.h"
+#include "cbuffer/tcbuffer.h"
 #include "cbuffer/tcbuffer_boxops.h"
 #include "cbuffer/tcbuffer_tempspatialrels.h"
 
@@ -148,7 +150,9 @@ ensure_valid_tcbuffer_tcbuffer(const Temporal *temp1, const Temporal *temp2)
  * @param[in] sv2,ev2 Circular buffers defining the second segment
  * @param[in] l0,l1 Length at the start and at the end of the segment
  * @param[out] roots Fractions found, in increasing order
- * @return Number of fractions found, from 0 to 2
+ * @return Number of fractions found, from 0 to 2, or -1 when the quadratic
+ * vanishes at every fraction, the distance of the centres equalling |L|
+ * throughout the segment
  */
 static int
 tcbuffersegm_length_roots(const Cbuffer *sv1, const Cbuffer *ev1,
@@ -159,10 +163,30 @@ tcbuffersegm_length_roots(const Cbuffer *sv1, const Cbuffer *ev1,
   const POINT2D *ept1 = cbuffer_point2d_p(ev1);
   const POINT2D *spt2 = cbuffer_point2d_p(sv2);
   const POINT2D *ept2 = cbuffer_point2d_p(ev2);
-  double dx0 = spt1->x - spt2->x;
-  double dy0 = spt1->y - spt2->y;
-  double dx = (ept1->x - spt1->x) - (ept2->x - spt2->x);
-  double dy = (ept1->y - spt1->y) - (ept2->y - spt2->y);
+  return tcbuffersegm_length_roots_xy(spt1->x - spt2->x, spt1->y - spt2->y,
+    (ept1->x - spt1->x) - (ept2->x - spt2->x),
+    (ept1->y - spt1->y) - (ept2->y - spt2->y), l0, l1, roots);
+}
+
+/**
+ * @brief Return the fractions of a segment at which a vector that varies
+ * linearly over the segment has a length that varies linearly over it
+ * @details The vector reads (dx0 + dx f, dy0 + dy f) over the fraction f in
+ * [0, 1] of the segment, and the length L(f) = (1 - f) l0 + f l1. This is
+ * the arithmetic of #tcbuffersegm_length_roots, whose vector is the
+ * difference of the centres of two circular buffer segments, given the
+ * coordinates of the vector.
+ * @param[in] dx0,dy0 Vector at the start of the segment
+ * @param[in] dx,dy Change of the vector over the segment
+ * @param[in] l0,l1 Length at the start and at the end of the segment
+ * @param[out] roots Fractions found, in increasing order
+ * @return Number of fractions found, from 0 to 2, or -1 when the length of
+ * the vector equals |L| throughout the segment
+ */
+int
+tcbuffersegm_length_roots_xy(double dx0, double dy0, double dx, double dy,
+  double l0, double l1, long double roots[2])
+{
   double dl = l1 - l0;
   /* The products are summed and the roots taken in extended precision, as
    * #tpointsegm_tdwithin_turnpt takes them */
@@ -175,9 +199,12 @@ tcbuffersegm_length_roots(const Cbuffer *sv1, const Cbuffer *ev1,
   if (a == 0.0)
   {
     /* A distance changing at the rate of the length leaves a linear equation,
-     * and a gap that does not change at all leaves no isolated root */
+     * and a gap that does not change at all leaves no isolated root: none
+     * where it is not zero, and every fraction where it is */
     if (b != 0.0)
       cand[ncand++] = -c / b;
+    else if (c == 0.0)
+      return -1;
   }
   else
   {
@@ -226,15 +253,19 @@ tcbuffersegm_length_roots(const Cbuffer *sv1, const Cbuffer *ev1,
  * @param[in] start2,end2 Circular buffers the second segment
  * @param[in] dist Distance
  * @param[in] lower,upper Timestamps defining the segments
- * @param[out] t1,t2 Timestamps defining the resulting period, may be equal
+ * @param[out] tps Array of the instants found
+ * @param[out] values Values of the function at the instants, which this
+ * function does not write, NULL
+ * @param[in] cap Number of instants @p tps holds
  * @pre The segments are not constant.
  */
 int
 tcbuffersegm_dwithin_turnpt(Datum start1, Datum end1, Datum start2, Datum end2,
-  Datum dist, TimestampTz lower, TimestampTz upper, TimestampTz *t1,
-  TimestampTz *t2)
+  Datum dist, TimestampTz lower, TimestampTz upper, TimestampTz *tps,
+  Datum *values UNUSED, int cap UNUSED)
 {
-  assert(t1); assert(t2); assert(lower < upper);
+  assert(! values);
+  assert(tps); assert(cap >= 2); assert(lower < upper);
   const Cbuffer *sv1 = DatumGetCbufferP(start1);
   const Cbuffer *ev1 = DatumGetCbufferP(end1);
   const Cbuffer *sv2 = DatumGetCbufferP(start2);
@@ -249,23 +280,16 @@ tcbuffersegm_dwithin_turnpt(Datum start1, Datum end1, Datum start2, Datum end2,
 
   /* Keep the strictly internal instants: those at the bounds are no crossings
    * the caller splices, being handled by the surrounding sequence construction,
-   * and returning them duplicates a timestamp */
+   * and returning them duplicates a timestamp. Buffers standing at the
+   * distance throughout the segment (-1 roots) cross it nowhere */
   double duration = (double) (upper - lower);
-  TimestampTz ts[2];
   int nts = 0;
   for (int i = 0; i < nroots; i++)
   {
     TimestampTz t = lower + (TimestampTz) (roots[i] * duration);
-    if (t > lower && t < upper && (nts == 0 || t != ts[nts - 1]))
-      ts[nts++] = t;
+    if (t > lower && t < upper && (nts == 0 || t != tps[nts - 1]))
+      tps[nts++] = t;
   }
-  if (nts == 0)
-  {
-    *t1 = *t2 = (TimestampTz) 0;
-    return 0;
-  }
-  *t1 = ts[0];
-  *t2 = ts[nts - 1];
   return nts;
 }
 
@@ -285,15 +309,19 @@ tcbuffersegm_dwithin_turnpt(Datum start1, Datum end1, Datum start2, Datum end2,
  * @param[in] start2,end2 Circular buffers defining the second segment
  * @param[in] dist Distance
  * @param[in] lower,upper Timestamps defining the segments
- * @param[out] t1,t2 Timestamps defining the resulting within-distance period
+ * @param[out] tps Array of the instants found
+ * @param[out] values Values of the function at the instants, which this
+ * function does not write, NULL
+ * @param[in] cap Number of instants @p tps holds
  * @pre The segments are not constant.
  */
 int
 tcbuffersegm_tdwithin_turnpt(Datum start1, Datum end1, Datum start2,
   Datum end2, Datum dist, TimestampTz lower, TimestampTz upper,
-  TimestampTz *t1, TimestampTz *t2)
+  TimestampTz *tps, Datum *values UNUSED, int cap UNUSED)
 {
-  assert(t1); assert(t2); assert(lower < upper);
+  assert(! values);
+  assert(tps); assert(cap >= 2); assert(lower < upper);
   const Cbuffer *sv1 = DatumGetCbufferP(start1);
   const Cbuffer *ev1 = DatumGetCbufferP(end1);
   const Cbuffer *sv2 = DatumGetCbufferP(start2);
@@ -309,13 +337,11 @@ tcbuffersegm_tdwithin_turnpt(Datum start1, Datum end1, Datum start2,
   int result = point_motion_dwithin_period_exact(a0, a1, b0, b1, 2,
     sv1->radius, ev1->radius, sv2->radius, ev2->radius, d, upper - lower,
     &n1, &n2);
-  if (result == 0)
-  {
-    *t1 = *t2 = (TimestampTz) 0;
+  /* Within at no whole microsecond: no instant dates it */
+  if (result == 0 || n1 > n2)
     return 0;
-  }
-  *t1 = lower + n1;
-  *t2 = lower + n2;
+  tps[0] = lower + n1;
+  tps[1] = lower + n2;
   return result;
 }
 
@@ -356,103 +382,78 @@ tcbuffersegm_tdwithin_at(Datum start1, Datum end1, Datum start2, Datum end2,
  * @brief Return 1 or 2 if a temporal circular buffer segment contains or
  * covers another one during a sub-period of the segment, 0 otherwise
  * @details The first segment contains the second one when @p strict is true
- * and covers it otherwise. A moving disk (P1, R1) contains a moving disk
- * (P2, R2) when dist(P1, P2) + R2 <= R1, that is when the clearance
- * g(t) = dist(P1(t), P2(t)) - (R1(t) - R2(t)) is non-positive; g is the
- * distance of the centres minus the radius DIFFERENCE, so this mirrors
- * #tcbuffersegm_tdwithin_turnpt with the difference of the radii in the place
- * of their sum and a zero distance. The difference may be negative, and the
- * roots at which it is are those the squaring introduces, which
- * #tcbuffersegm_length_roots discards by that sign. It returns the
- * sub-interval [t1, t2] of [lower, upper] during which the relation holds, so
- * the temporal contains and covers Boolean is true on a continuous interval
- * rather than only at the clearance minimum. As #cbuffer_contains states it,
- * contains is covers except for a point on the boundary of a disk of a
- * strictly positive radius, so with @p strict true the isolated tangency
- * (g = 0 at a single instant) of such a point does not count.
+ * and covers it otherwise. A moving disk (P1, R1) covers a moving disk
+ * (P2, R2) where the gap g(t) = dist(P1(t), P2(t)) - (R1(t) - R2(t)) is not
+ * positive, which mirrors #tcbuffersegm_tdwithin_turnpt with the difference
+ * of the radii in the place of their sum and a zero distance. As
+ * #cbuffer_contains states it, it contains it there too, save at an instant
+ * at which the second disk is a point on the boundary of the first one, a
+ * gap of zero, unless both are the same point. The gap is convex, so the
+ * relation holds on one sub-interval [t1, t2] of [lower, upper], which holds
+ * exactly the whole microseconds at which the relation holds, each decided by
+ * the exact sign of the gap there (#point_motion_contains_period_exact), the
+ * rule of a within period, the ends of the segment included; a period
+ * holding no whole microsecond gives none.
  * @param[in] start1,end1 Circular buffers defining the first segment
  * @param[in] start2,end2 Circular buffers defining the second segment
  * @param[in] strict Passed as a float, non-zero for contains, zero for covers
  * @param[in] lower,upper Timestamps defining the segments
- * @param[out] t1,t2 Timestamps defining the resulting period
+ * @param[out] tps Array of the instants found
+ * @param[out] values Values of the function at the instants, which this
+ * function does not write, NULL
+ * @param[in] cap Number of instants @p tps holds
  * @pre The segments are not constant.
  */
 int
 tcbuffersegm_contains_turnpt(Datum start1, Datum end1, Datum start2,
   Datum end2, Datum strict, TimestampTz lower, TimestampTz upper,
-  TimestampTz *t1, TimestampTz *t2)
+  TimestampTz *tps, Datum *values UNUSED, int cap UNUSED)
 {
-  assert(t1); assert(t2); assert(lower < upper);
+  assert(! values);
+  assert(tps); assert(cap >= 2); assert(lower < upper);
   const Cbuffer *sv1 = DatumGetCbufferP(start1);
   const Cbuffer *ev1 = DatumGetCbufferP(end1);
   const Cbuffer *sv2 = DatumGetCbufferP(start2);
   const Cbuffer *ev2 = DatumGetCbufferP(end2);
-  bool contains = (DatumGetFloat8(strict) != 0);
-  /* Contains differs from covers only for a disk of a zero radius, a point,
-   * on the boundary of a disk of a strictly positive radius, as
-   * #cbuffer_contains states it. The radius of the second disk is affine and
-   * non-negative, so it is zero inside the segment only when it is zero at
-   * both ends; otherwise contains is covers there */
-  bool is_strict = contains && sv2->radius == 0.0 && ev2->radius == 0.0;
-  /* Radius DIFFERENCE R1 - R2 (contains threshold), not the sum */
-  long double roots[2];
-  int nroots = tcbuffersegm_length_roots(sv1, ev1, sv2, ev2,
-    sv1->radius - sv2->radius, ev1->radius - ev2->radius, roots);
-  /* Status at the two segment endpoints, read by the base predicates the
-   * instants of the result are read with */
-  bool in_lower = contains ? cbuffer_contains(sv1, sv2) :
-    cbuffer_covers(sv1, sv2);
-  bool in_upper = contains ? cbuffer_contains(ev1, ev2) :
-    cbuffer_covers(ev1, ev2);
-  long double fstart, fend;
-  if (nroots == 0)
-  {
-    if (! in_lower)
-    {
-      *t1 = *t2 = (TimestampTz) 0;
-      return 0;
-    }
-    fstart = 0.0; fend = 1.0;
-  }
-  else if (nroots == 1)
-  {
-    if (in_lower && ! in_upper)
-    {
-      fstart = 0.0; fend = roots[0];
-    }
-    else if (! in_lower && in_upper)
-    {
-      fstart = roots[0]; fend = 1.0;
-    }
-    else if (in_lower)
-    {
-      /* The clearance is convex over the segment, so a segment in at both
-       * ends is in throughout: the crossing is a tangency at one of its ends,
-       * as #tcbuffersegm_tdwithin_turnpt reads it */
-      fstart = 0.0; fend = 1.0;
-    }
-    else
-    {
-      /* Isolated tangency: the disks graze from inside at a single instant.
-       * Covers holds there; contains does not when a point touches the
-       * boundary of a disk of a strictly positive radius */
-      long double r1 = sv1->radius + roots[0] * (ev1->radius - sv1->radius);
-      if (is_strict && r1 > 0)
-      {
-        *t1 = *t2 = (TimestampTz) 0;
-        return 0;
-      }
-      fstart = fend = roots[0];
-    }
-  }
-  else
-  {
-    fstart = roots[0]; fend = roots[1];
-  }
-  double duration = (double) (upper - lower);
-  *t1 = lower + (TimestampTz) (fstart * duration);
-  *t2 = lower + (TimestampTz) (fend * duration);
-  return (*t1 == *t2) ? 1 : 2;
+  const double a0[2] = {sv1->x, sv1->y}, a1[2] = {ev1->x, ev1->y};
+  const double b0[2] = {sv2->x, sv2->y}, b1[2] = {ev2->x, ev2->y};
+  int64 n1, n2;
+  int result = point_motion_contains_period_exact(a0, a1, b0, b1, 2,
+    sv1->radius, ev1->radius, sv2->radius, ev2->radius,
+    DatumGetFloat8(strict) != 0, upper - lower, &n1, &n2);
+  if (result == 0)
+    return 0;
+  tps[0] = lower + n1;
+  tps[1] = lower + n2;
+  return (n1 == n2) ? 1 : 2;
+}
+
+/**
+ * @brief Return true if a circular buffer segment contains another inside it
+ * @details The relation is contains or covers (@p strict) between two
+ * segments of temporal circular buffers. The answer is decided exactly over
+ * continuous time (#point_motion_contains_inside_exact): whether the relation
+ * holds at some instant strictly inside the segment (@p ever) or at every one,
+ * the ends being read as instants by the ever and always walk of the lifting
+ * (#eafunc_tcontseq_tcontseq_discfn), which reads it through the field
+ * `tpfn_inside` of its lifted function
+ * @param[in] start1,end1 Circular buffers defining the first segment
+ * @param[in] start2,end2 Circular buffers defining the second segment
+ * @param[in] strict Passed as a float, non-zero for contains, zero for covers
+ * @param[in] ever True for the ever semantics, false for the always one
+ */
+bool
+tcbuffersegm_contains_inside(Datum start1, Datum end1, Datum start2,
+  Datum end2, Datum strict, bool ever)
+{
+  const Cbuffer *sv1 = DatumGetCbufferP(start1);
+  const Cbuffer *ev1 = DatumGetCbufferP(end1);
+  const Cbuffer *sv2 = DatumGetCbufferP(start2);
+  const Cbuffer *ev2 = DatumGetCbufferP(end2);
+  const double a0[2] = {sv1->x, sv1->y}, a1[2] = {ev1->x, ev1->y};
+  const double b0[2] = {sv2->x, sv2->y}, b1[2] = {ev2->x, ev2->y};
+  return point_motion_contains_inside_exact(a0, a1, b0, b1, 2, sv1->radius,
+    ev1->radius, sv2->radius, ev2->radius, DatumGetFloat8(strict) != 0, ever);
 }
 
 /**
@@ -464,15 +465,19 @@ tcbuffersegm_contains_turnpt(Datum start1, Datum end1, Datum start2,
  * @param[in] start2,end2 Circular buffers the second segment
  * @param[in] dist Distance, unused parameter
  * @param[in] lower,upper Timestamps defining the segments
- * @param[out] t1,t2 Timestamps defining the resulting period, may be equal
+ * @param[out] tps Array of the instants found
+ * @param[out] values Values of the function at the instants, which this
+ * function does not write, NULL
+ * @param[in] cap Number of instants @p tps holds
  * @pre The segments are not constant.
  */
 int
 tcbuffersegm_distance_turnpt(Datum start1, Datum end1, Datum start2,
  Datum end2, Datum dist UNUSED, TimestampTz lower, TimestampTz upper,
- TimestampTz *t1, TimestampTz *t2)
+ TimestampTz *tps, Datum *values UNUSED, int cap)
 {
-  assert(lower < upper); assert(t1); assert(t2);
+  assert(! values);
+  assert(lower < upper); assert(tps); assert(cap >= 2);
   const Cbuffer *sv1 = DatumGetCbufferP(start1);
   const Cbuffer *ev1 = DatumGetCbufferP(end1);
   const Cbuffer *sv2 = DatumGetCbufferP(start2);
@@ -491,26 +496,31 @@ tcbuffersegm_distance_turnpt(Datum start1, Datum end1, Datum start2,
   double dy = (ept1->y - spt1->y) - (ept2->y - spt2->y);
   double dr = (ev1->radius - sv1->radius) + (ev2->radius - sv2->radius);
 
-  /* Centres that keep their separation leave an affine gap, whose extrema are
-   * the endpoints the caller already reads */
+  /* The gap at the bounds, which the caller reads */
   double s = dx * dx + dy * dy;
-  if (s == 0.0)
-    return 0;
   double q = dx * dx0 + dy * dy0;
   double e = dx0 * dx0 + dy0 * dy0;
+  double gs = sqrt(e) - r0;
+  double ge = hypot(dx0 + dx, dy0 + dy) - (r0 + dr);
 
   /* g(f) = sqrt(e + 2qf + sf^2) - (r0 + dr f), and g'(f) = 0 reads
-   * q + s f = dr sqrt(e + 2qf + sf^2), which squares to the quadratic below */
+   * q + s f = dr sqrt(e + 2qf + sf^2), which squares to the quadratic below.
+   * The candidates are sought only for a gap that is not negative at either
+   * bound: one that is reaches its breakpoints where it crosses zero, read
+   * below. Centres that keep their separation (s = 0) leave an affine gap,
+   * whose extrema are the bounds */
   double cand[2];
   int ncand = 0;
-  if (dr == 0.0)
-    /* A combined radius that does not change leaves the classic closest
-     * approach of the two centres, which is what the temporal point family
-     * reads and what the quadratic below degenerates to. Taking it directly
-     * keeps the two families bit-compatible and keeps the fourth power s^2 out
-     * of a degeneracy test that a segment of small relative motion trips */
+  bool seek = (gs >= 0.0 && ge >= 0.0 && s > 0.0);
+  if (seek && dr == 0.0)
+    /* A combined radius that does not change leaves the closest approach of
+     * the two centres, -q/s, the vertex the quadratic below degenerates to.
+     * The temporal point family reads the same instant, computed by
+     * #point2d_min_dist from its own coefficients. Taking it directly keeps
+     * the fourth power s^2 out of a degeneracy test that a segment of small
+     * relative motion trips */
     cand[ncand++] = -q / s;
-  else
+  else if (seek)
   {
     double a = s * (s - dr * dr);
     double b = 2 * q * (s - dr * dr);
@@ -526,11 +536,12 @@ tcbuffersegm_distance_turnpt(Datum start1, Datum end1, Datum start2,
     else
     {
       double delta = b * b - 4 * a * c;
-      if (delta < 0.0)
-        return 0;
-      double sq = sqrt(delta);
-      cand[ncand++] = (-b - sq) / (2 * a);
-      cand[ncand++] = (-b + sq) / (2 * a);
+      if (delta >= 0.0)
+      {
+        double sq = sqrt(delta);
+        cand[ncand++] = (-b - sq) / (2 * a);
+        cand[ncand++] = (-b + sq) / (2 * a);
+      }
     }
   }
 
@@ -538,8 +549,6 @@ tcbuffersegm_distance_turnpt(Datum start1, Datum end1, Datum start2,
    * convex, so it holds at most one interior extremum and that extremum is a
    * minimum lying strictly below both endpoints. Requiring that discards the
    * companion root the squaring introduces, on which g' has the wrong sign */
-  double gs = sqrt(e) - r0;
-  double ge = hypot(dx0 + dx, dy0 + dy) - (r0 + dr);
   double best = (gs < ge) ? gs : ge;
   double fbest = -1.0;
   for (int i = 0; i < ncand; i++)
@@ -554,19 +563,20 @@ tcbuffersegm_distance_turnpt(Datum start1, Datum end1, Datum start2,
       fbest = f;
     }
   }
+
+  /* A gap that is negative somewhere, at a bound or at its interior minimum,
+   * is clamped at zero by the distance itself, so the value is flat where the
+   * two disks overlap and its breakpoints are the instants at which they meet.
+   * That is the crossing question the dwithin turning point at a zero distance
+   * answers, and it holds as well where the gap has no interior extremum, the
+   * crossing inside being then the only kink of the distance */
+  if (best < 0.0)
+    return tcbuffersegm_dwithin_turnpt(start1, end1, start2, end2, (Datum) 0.0,
+      lower, upper, tps, NULL, cap);
   if (fbest < 0.0)
     return 0;
 
-  /* A gap that dips below zero is clamped there by the distance itself, so the
-   * value is flat between the two instants at which it reaches zero and the
-   * minimum is no breakpoint of it. Those instants are where the two disks meet,
-   * which is the crossing question, and the dwithin turning point at a zero
-   * distance answers it */
-  if (best < 0.0)
-    return tcbuffersegm_dwithin_turnpt(start1, end1, start2, end2, (Datum) 0.0,
-      lower, upper, t1, t2);
-
-  *t1 = *t2 = lower + (TimestampTz) ((double) (upper - lower) * fbest);
+  tps[0] = lower + (TimestampTz) ((double) (upper - lower) * fbest);
   return 1;
 }
 
@@ -587,9 +597,87 @@ tcbuffersegm_intersection_value(Datum start, Datum end, Datum value,
   TimestampTz lower, TimestampTz upper, TimestampTz *t1, TimestampTz *t2)
 {
   assert(lower < upper); assert(t1); assert(t2);
+  TimestampTz tps[2];
   int result = tcbuffersegm_dwithin_turnpt(start, end, value, value,
-    (Datum) 0.0, lower, upper, t1, t2);
+    (Datum) 0.0, lower, upper, tps, NULL, 2);
+  if (result == 0)
+  {
+    *t1 = *t2 = (TimestampTz) 0;
+    return 0;
+  }
+  *t1 = tps[0];
+  *t2 = tps[result - 1];
   return result;
+}
+
+/**
+ * @brief Return a coordinate of the difference of a temporal circular buffer
+ * segment and a circular buffer that changes sign strictly over the period of
+ * the segment, where the segment takes the buffer strictly inside it, -1
+ * otherwise, and set in the output arrays the coordinates of the ends and of
+ * the buffer
+ * @details A segment interpolates its centre and its radius linearly, so it
+ * moves the point (x, y, radius) along a segment of the space of three
+ * dimensions, and it takes the value where that segment passes through the
+ * point of the value, decided exactly on the doubles of the ends as a
+ * temporal point with Z meets a point standing still (#pointsegm_meet_coord).
+ * Nothing is constructed
+ * @param[in] start,end Values defining the segment
+ * @param[in] value Value to locate
+ * @param[out] s,e,v Coordinates of the ends and of the value
+ */
+static int
+tcbuffersegm_meet_coord(Datum start, Datum end, Datum value, double *s,
+  double *e, double *v)
+{
+  const Cbuffer *cb1 = DatumGetCbufferP(start);
+  const Cbuffer *cb2 = DatumGetCbufferP(end);
+  const Cbuffer *cb = DatumGetCbufferP(value);
+  s[0] = cb1->x; s[1] = cb1->y; s[2] = cb1->radius;
+  e[0] = cb2->x; e[1] = cb2->y; e[2] = cb2->radius;
+  v[0] = cb->x; v[1] = cb->y; v[2] = cb->radius;
+  return pointsegm_meet_coord(s, e, v, v, 3);
+}
+
+/**
+ * @brief Return true if a temporal circular buffer segment takes a circular
+ * buffer strictly inside its period (#tcbuffersegm_meet_coord)
+ * @param[in] start,end Values defining the segment
+ * @param[in] value Value to locate
+ */
+bool
+tcbuffersegm_meet(Datum start, Datum end, Datum value)
+{
+  double s[3], e[3], v[3];
+  return tcbuffersegm_meet_coord(start, end, value, s, e, v) >= 0;
+}
+
+/**
+ * @brief Return true if a temporal circular buffer segment takes a circular
+ * buffer strictly inside its period, dated in the output argument by the
+ * microsecond nearest to that instant
+ * @details The point twin is #tgeompointsegm_crossing: the meeting is decided
+ * exactly (#tcbuffersegm_meet_coord), and every coordinate of the difference
+ * that changes sign crosses zero at its time parameter, so the crossing of
+ * the two segments of one such coordinate dates it (#tnumbersegm_crossing)
+ * @param[in] start,end Values defining the segment
+ * @param[in] value Value to locate
+ * @param[in] lower,upper Timestamps defining the segment
+ * @param[out] t Microsecond nearest to the instant, a tie going to the even
+ * timestamp
+ * @return False where the segment does not take the value inside the period
+ * or where the microsecond nearest to the instant is a bound
+ */
+bool
+tcbuffersegm_crossing(Datum start, Datum end, Datum value, TimestampTz lower,
+  TimestampTz upper, TimestampTz *t)
+{
+  assert(lower < upper); assert(t);
+  double s[3], e[3], v[3];
+  int k = tcbuffersegm_meet_coord(start, end, value, s, e, v);
+  if (k < 0)
+    return false;
+  return tnumbersegm_crossing(s[k], e[k], v[k], v[k], lower, upper, t);
 }
 
 /**
@@ -908,10 +996,12 @@ TInstant *
 tcbufferinst_tgeompointinst(const TInstant *inst)
 {
   assert(inst); assert(inst->temptype == T_TCBUFFER);
-  GSERIALIZED *point = cbuffer_point(DatumGetCbufferP(tinstant_value_p(inst)));
-  TInstant *result = tinstant_make(PointerGetDatum(point), T_TGEOMPOINT,
-    inst->t);
-  pfree(point);
+  /* The point is written from the coordinates of the centre, finite and
+   * planar in every circular buffer */
+  const Cbuffer *cb = DatumGetCbufferP(tinstant_value_p(inst));
+  TInstant *result = palloc(tpointinst_coords_size(false));
+  tpointinst_coords_set(result, NULL, cb->x, cb->y, 0.0, false, false,
+    cb->srid, inst->t);
   return result;
 }
 
@@ -923,11 +1013,27 @@ TSequence *
 tcbufferseq_tgeompointseq(const TSequence *seq)
 {
   assert(seq); assert(seq->temptype == T_TCBUFFER);
+  /* The instants are written in one block, the instants after the first
+   * with its header, as #tpointseq_make_coords writes its points */
+  size_t slot = DOUBLE_PAD(tpointinst_coords_size(false));
+  char *block = palloc(slot * seq->count);
   TInstant **instants = palloc(sizeof(TInstant *) * seq->count);
   for (int i = 0; i < seq->count; i++)
-    instants[i] = tcbufferinst_tgeompointinst(TSEQUENCE_INST_N(seq, i));
-  return tsequence_make_free(instants, seq->count, seq->period.lower_inc,
-    seq->period.upper_inc, MEOS_FLAGS_GET_INTERP(seq->flags), NORMALIZE_NO);
+  {
+    const TInstant *inst = TSEQUENCE_INST_N(seq, i);
+    const Cbuffer *cb = DatumGetCbufferP(tinstant_value_p(inst));
+    instants[i] = (TInstant *) (block + slot * i);
+    tpointinst_coords_set(instants[i], i ? instants[0] : NULL, cb->x, cb->y,
+      0.0, false, false, cb->srid, inst->t);
+  }
+  /* The centres of a temporal circular buffer share its SRID and its
+   * increasing timestamps, and equal circular buffers have equal centres,
+   * so the instants are not tested again */
+  TSequence *result = tsequence_make_exp1(instants, seq->count, seq->count,
+    seq->period.lower_inc, seq->period.upper_inc,
+    MEOS_FLAGS_GET_INTERP(seq->flags), NORMALIZE_NO, NULL);
+  pfree(instants); pfree(block);
+  return result;
 }
 
 /**
@@ -1214,8 +1320,11 @@ tcbuffer_value_n(const Temporal *temp, int n, Cbuffer **result)
 Cbuffer **
 tcbuffer_values(const Temporal *temp, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_TCBUFFER(temp, NULL); VALIDATE_NOT_NULL(count, NULL);
+  VALIDATE_TCBUFFER(temp, NULL);
 
   Datum *datumarr = temporal_values_p(temp, count);
   Cbuffer **result = palloc(sizeof(Cbuffer *) * *count);
@@ -1339,7 +1448,6 @@ tcbufferseqset_members(const TSequenceSet *ss, bool point)
 }
 
 /**
- * @ingroup meos_internal_cbuffer_accessor
  * @brief Return the points or radii or radius of a temporal circular buffer
  * @csqlfn #Tcbuffer_points()
  */
@@ -1719,16 +1827,6 @@ tcbuffer_minus_cbuffer(const Temporal *temp, const Cbuffer *cb)
 /*****************************************************************************/
 
 /**
- * @ingroup meos_internal_cbuffer_restrict
- * @brief Return a temporal circular buffer restricted to a spatiotemporal box
- * @param[in] temp Temporal value
- * @param[in] box Spatiotemporal box
- * @param[in] atfunc True if the restriction is `at`, false for `minus`
- * @param[in] border_inc True when the box contains the upper border, otherwise
- * the upper border is assumed as outside of the box.
- * @csqlfn #Tcbuffer_at_stbox()
- */
-/**
  * @brief Return true when some unit of a temporal circular buffer can reach the
  * space of the box @p box
  * @details A disk meets a box exactly when its centre lies within the radius of
@@ -1792,6 +1890,16 @@ tcbuffer_may_reach_box(const Temporal *temp, const STBox *box)
   return false;
 }
 
+/**
+ * @ingroup meos_internal_cbuffer_restrict
+ * @brief Return a temporal circular buffer restricted to a spatiotemporal box
+ * @param[in] temp Temporal value
+ * @param[in] box Spatiotemporal box
+ * @param[in] atfunc True if the restriction is `at`, false for `minus`
+ * @param[in] border_inc True when the box contains the upper border, otherwise
+ * the upper border is assumed as outside of the box.
+ * @csqlfn #Tcbuffer_at_stbox()
+ */
 Temporal *
 tcbuffer_restrict_stbox(const Temporal *temp, const STBox *box,
   bool border_inc UNUSED, bool atfunc)
@@ -1862,15 +1970,15 @@ tcbuffer_restrict_stbox(const Temporal *temp, const STBox *box,
  * @ingroup meos_cbuffer_restrict
  * @brief Return a temporal circular buffer restricted to a spatiotemporal box
  * @param[in] temp Temporal value
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] border_inc True when the box contains the upper border, otherwise
  * the upper border is assumed as outside of the box.
  * @csqlfn #Tcbuffer_at_stbox()
  */
 Temporal *
-tcbuffer_at_stbox(const Temporal *temp, const STBox *box, bool border_inc)
+tcbuffer_at_stbox(const Temporal *temp, const STBox *bbox, bool border_inc)
 {
-  return tcbuffer_restrict_stbox(temp, box, border_inc, REST_AT);
+  return tcbuffer_restrict_stbox(temp, bbox, border_inc, REST_AT);
 }
 
 /**
@@ -1878,15 +1986,15 @@ tcbuffer_at_stbox(const Temporal *temp, const STBox *box, bool border_inc)
  * @brief Return a temporal circular buffer restricted to the complement of a
  * geometry
  * @param[in] temp Temporal value
- * @param[in] box Value
+ * @param[in] bbox Value
  * @param[in] border_inc True when the box contains the upper border, otherwise
  * the upper border is assumed as outside of the box.
  * @csqlfn #Tcbuffer_minus_stbox()
  */
 Temporal *
-tcbuffer_minus_stbox(const Temporal *temp, const STBox *box, bool border_inc)
+tcbuffer_minus_stbox(const Temporal *temp, const STBox *bbox, bool border_inc)
 {
-  return tcbuffer_restrict_stbox(temp, box, border_inc, REST_MINUS);
+  return tcbuffer_restrict_stbox(temp, bbox, border_inc, REST_MINUS);
 }
 
 /*****************************************************************************/

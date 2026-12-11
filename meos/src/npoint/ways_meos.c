@@ -69,12 +69,16 @@ static char *WAYS_CSV_COPY = NULL;
  * @brief Set the location of the ways CSV file used to resolve npoint route
  * geometries
  * @details The function keeps a copy of the path and frees the copy it kept
- * for an earlier call, as #meos_set_spatial_ref_sys_csv does.
+ * for an earlier call, as #meos_set_spatial_ref_sys_csv does. A null path is
+ * refused and the path kept before stays in use.
  * @param[in] path Full path to the ways CSV file
  */
 void
 meos_set_ways_csv(const char *path)
 {
+  /* Ensure the validity of the arguments */
+  if (! ensure_not_null(path))
+    return;
   char *copy = malloc(strlen(path) + 1);
   if (! copy)
   {
@@ -209,6 +213,12 @@ GetWaysIndex(FILE *file)
     MEOS_WAYS_INDEX = NULL;
   }
   WaysIndex *index = calloc(1, sizeof(WaysIndex));
+  if (! index)
+  {
+    meos_error(ERROR, MEOS_ERR_MEMORY_ALLOC_ERROR,
+      "Cannot allocate the index of the ways file");
+    return NULL;
+  }
   int capacity = 1024;
   index->offsets = malloc(sizeof(WaysOffset) * capacity);
   index->path = malloc(strlen(WAYS_CSV) + 1);
@@ -425,6 +435,49 @@ route_geom(int64 rid)
 }
 
 /**
+ * @brief Return the geometry of a route read as a line, as #route_geom
+ * returns its geometry
+ * @details The line belongs to the ways cache, which reads it once from the
+ * geometry of the route, and is not freed by the caller
+ * @param[in] rid Route identifier
+ * @errval NULL
+ */
+const LWLINE *
+route_line(int64 rid)
+{
+  return route_line_bound(rid, NULL, NULL);
+}
+
+/**
+ * @brief Return the geometry of a route read as a line, as #route_line
+ * returns it, and in the other arguments, when they are not NULL, the bound
+ * of the construction of a point on the route (#route_construction_bound)
+ * and the fractions of the segments of the route (#route_segment_fractions),
+ * read by the ways cache with the line
+ * @param[in] rid Route identifier
+ * @param[out] bound Bound of the construction
+ * @param[out] fracs Fractions of the segments, NULL when the route has no
+ * length
+ * @errval NULL
+ */
+const LWLINE *
+route_line_bound(int64 rid, double *bound, const double **fracs)
+{
+  ways_record rec;
+  if (route_lookup(rid, false, &rec) == LW_FAILURE)
+  {
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "Cannot get the geometry for route %lld", (long long) rid);
+    return NULL;
+  }
+  if (bound)
+    *bound = rec.bound;
+  if (fracs)
+    *fracs = rec.the_fracs;
+  return rec.the_line;
+}
+
+/**
  * @ingroup meos_npoint_base_route
  * @brief Access the edge table to return the route length from the
  * corresponding route identifier
@@ -454,31 +507,23 @@ get_srid_ways(void)
  *****************************************************************************/
 
 /**
- * @ingroup meos_npoint_base_conversion
  * @brief Transform a geometry into a network point located on the route
- * nearest to it within a tolerance
- * @details The route is the nearest one among those whose distance to the
- * point is at most the tolerance, the one with the least identifier among
- * equally near routes, and the position is the one of the point projected on
- * that route. The result is `NULL` when no route is within the tolerance.
+ * nearest to it on which it lies, within a tolerance or as a point the route
+ * constructs
  * @param[in] gs Geometry
- * @param[in] tolerance Maximum distance between the point and the route, in
- * the units of the spatial reference system of the ways network
- * @csqlfn #Geompoint_to_npoint()
+ * @param[in] tolerance Maximum distance between the point and the route,
+ * read where @p constructed is false
+ * @param[in] constructed True for the casts (#route_constructs_point)
+ * @pre The geometry is a non-empty point in the SRID of the ways network
  */
 Npoint *
-geompoint_to_npoint(const GSERIALIZED *gs, double tolerance)
+geompoint_route_npoint(const GSERIALIZED *gs, double tolerance,
+  bool constructed)
 {
-  /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(gs, NULL);
-  if (! ensure_not_empty(gs) || ! ensure_point_type(gs) ||
-      ! ensure_finite(tolerance) ||
-      ! ensure_not_negative_datum(Float8GetDatum(tolerance), T_FLOAT8))
-    return NULL;
-  int32_t srid_geom = gserialized_get_srid(gs);
+  assert(gs); assert(gserialized_get_type(gs) == POINTTYPE);
+  assert(! gserialized_is_empty(gs));
   int32_t srid_ways = get_srid_ways();
-  if (srid_ways == SRID_INVALID || ! ensure_same_srid(srid_geom, srid_ways))
-    return NULL;
+  assert(gserialized_get_srid(gs) == srid_ways);
 
   /* The full file path in the first argument is defined in a global variable*/
   FILE *file = fopen(WAYS_CSV, "r");
@@ -527,8 +572,8 @@ geompoint_to_npoint(const GSERIALIZED *gs, double tolerance)
         fclose(file);
         return NULL;
       }
-      route_nearest_update(gs, rec.gid, rec.the_geom, tolerance, &min_gid,
-        &min_dist, &min_pos);
+      route_nearest_update(gs, rec.gid, rec.the_geom, tolerance, constructed,
+        &min_gid, &min_dist, &min_pos);
       pfree(rec.the_geom);
     }
   } while (! feof(file));
@@ -541,6 +586,53 @@ geompoint_to_npoint(const GSERIALIZED *gs, double tolerance)
     return NULL;
 
   return npoint_make(min_gid, min_pos);
+}
+
+/**
+ * @ingroup meos_npoint_base_conversion
+ * @brief Transform a geometry into a network point located on the route
+ * nearest to it within a tolerance
+ * @details The route is the nearest one among those whose distance to the
+ * point is at most the tolerance, the one with the least identifier among
+ * equally near routes, and the position is the one of the point projected on
+ * that route. The result is `NULL` when no route is within the tolerance.
+ * @param[in] gs Geometry
+ * @param[in] tolerance Maximum distance between the point and the route, in
+ * the units of the spatial reference system of the ways network
+ * @csqlfn #Geompoint_to_npoint_tolerance()
+ */
+Npoint *
+geompoint_to_npoint_tolerance(const GSERIALIZED *gs, double tolerance)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(gs, NULL);
+  if (! ensure_not_empty(gs) || ! ensure_point_type(gs) ||
+      ! ensure_finite(tolerance) ||
+      ! ensure_not_negative_datum(Float8GetDatum(tolerance), T_FLOAT8) ||
+      ! ensure_srid_ways(gserialized_get_srid(gs)))
+    return NULL;
+  return geompoint_route_npoint(gs, tolerance, false);
+}
+
+/**
+ * @ingroup meos_npoint_base_conversion
+ * @brief Transform a geometry into a network point located on the route
+ * that constructs it, the cast of a geometry to a network point
+ * @details The route is the nearest one among those that construct the
+ * point (#route_constructs_point), the one with the least identifier among
+ * equally near routes. The result is `NULL` when no route constructs it.
+ * @param[in] gs Geometry
+ * @csqlfn #Geompoint_to_npoint()
+ */
+Npoint *
+geompoint_to_npoint(const GSERIALIZED *gs)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(gs, NULL);
+  if (! ensure_not_empty(gs) || ! ensure_point_type(gs) ||
+      ! ensure_srid_ways(gserialized_get_srid(gs)))
+    return NULL;
+  return geompoint_route_npoint(gs, 0.0, true);
 }
 
 /*****************************************************************************/

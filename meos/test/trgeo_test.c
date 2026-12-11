@@ -122,8 +122,8 @@ int main(void)
   }
   else
   {
-    /* char *trgeometry_out(const Temporal *temp, size_t *size_out); */
-    char *trgeo1_out = trgeometry_out(trgeo1, &size_out);
+    /* char *trgeometry_out(const Temporal *temp, int maxdd, size_t *size_out); */
+    char *trgeo1_out = trgeometry_out(trgeo1, 15, &size_out);
     printf("trgeometry_in(%s): %s\n", trgeo1_in, trgeo1_out);
 
     /* Round-trip: parse the rendered representation again and check that
@@ -137,7 +137,7 @@ int main(void)
     }
     else
     {
-      char *trgeo2_out = trgeometry_out(trgeo2, &size_out);
+      char *trgeo2_out = trgeometry_out(trgeo2, 15, &size_out);
       if (strcmp(trgeo1_out, trgeo2_out) != 0)
       {
         printf("FAILED: round-trip mismatch: %s != %s\n", trgeo1_out,
@@ -173,10 +173,10 @@ int main(void)
     /* Restricting to a pose the value takes keeps the instant at which it
      * takes it, with the reference geometry back on the result */
     meos_errno_reset();
-    Temporal *at = trgeometry_at_values(trgeo3, poseset1);
+    Temporal *at = temporal_at_values(trgeo3, poseset1);
     if (! at)
     {
-      printf("FAILED: trgeometry_at_values returned NULL, errno %d\n",
+      printf("FAILED: temporal_at_values returned NULL, errno %d\n",
         meos_errno());
       result = 1;
     }
@@ -185,29 +185,29 @@ int main(void)
       char *at_out = trgeometry_as_text(at, 6, &size_out);
       if (strcmp(at_out, at_expected) != 0)
       {
-        printf("FAILED: trgeometry_at_values: %s != %s\n", at_out,
+        printf("FAILED: temporal_at_values: %s != %s\n", at_out,
           at_expected);
         result = 1;
       }
       else
-        printf("OK: trgeometry_at_values(trgeometry, poseset): %s\n", at_out);
+        printf("OK: temporal_at_values(trgeometry, poseset): %s\n", at_out);
       free(at); free(at_out);
     }
 
     /* The complement keeps everything else, and the two together give back the
      * time of the value */
     meos_errno_reset();
-    Temporal *minus = trgeometry_minus_values(trgeo3, poseset1);
+    Temporal *minus = temporal_minus_values(trgeo3, poseset1);
     if (! minus)
     {
-      printf("FAILED: trgeometry_minus_values returned NULL, errno %d\n",
+      printf("FAILED: temporal_minus_values returned NULL, errno %d\n",
         meos_errno());
       result = 1;
     }
     else
     {
       char *minus_out = trgeometry_as_text(minus, 6, &size_out);
-      printf("OK: trgeometry_minus_values(trgeometry, poseset): %s\n",
+      printf("OK: temporal_minus_values(trgeometry, poseset): %s\n",
         minus_out);
       free(minus); free(minus_out);
     }
@@ -216,14 +216,14 @@ int main(void)
      * restriction and being rejected there */
     Set *geomset1 = geomset_in("{\"Point(0 0)\", \"Point(1 1)\"}");
     meos_errno_reset();
-    Temporal *bad = trgeometry_at_values(trgeo3, geomset1);
+    Temporal *bad = temporal_at_values(trgeo3, geomset1);
     if (bad || meos_errno() == 0)
     {
-      printf("FAILED: trgeometry_at_values accepted a geomset\n");
+      printf("FAILED: temporal_at_values accepted a geomset\n");
       result = 1;
     }
     else
-      printf("OK: trgeometry_at_values(trgeometry, geomset) rejected, "
+      printf("OK: temporal_at_values(trgeometry, geomset) rejected, "
         "errno %d\n", meos_errno());
     free(bad); free(geomset1);
     meos_errno_reset();
@@ -301,11 +301,11 @@ int main(void)
 
   Temporal *trgeo4 = trgeometry_in(trgeo4_in);
   Temporal *trgeo5 = trgeometry_in(trgeo5_in);
-  GSERIALIZED *coll = geom_in("GeometryCollection(Point(9 9))", -1);
+  GSERIALIZED *curve = geom_in("CircularString(9 9,10 10,11 9)", -1);
   GSERIALIZED *point3d = geom_in("Point(9 9 9)", -1);
   GSERIALIZED *point2d = geom_in("Point(9 9)", -1);
   STBox *box3d = stbox_in("STBOX ZT(((5,5,5),(6,6,6)),[2001-01-01, 2001-01-02])");
-  if (! trgeo4 || ! trgeo5 || ! coll || ! point3d || ! point2d || ! box3d)
+  if (! trgeo4 || ! trgeo5 || ! curve || ! point3d || ! point2d || ! box3d)
   {
     printf("FAILED: could not build the nearest approach distance arguments\n");
     result = 1;
@@ -313,9 +313,9 @@ int main(void)
   else
   {
     meos_errno_reset();
-    if (nad_trgeometry_geo(trgeo4, coll) != -1.0 || meos_errno() == 0)
+    if (nad_trgeometry_geo(trgeo4, curve) != -1.0 || meos_errno() == 0)
     {
-      printf("FAILED: nad_trgeometry_geo(trgeometry, collection)\n");
+      printf("FAILED: nad_trgeometry_geo(trgeometry, curve)\n");
       result = 1;
     }
     else
@@ -355,7 +355,7 @@ int main(void)
       printf("OK: nad_trgeometry_geo(trgeometry, point): %g\n", nad);
     meos_errno_reset();
   }
-  free(trgeo4); free(trgeo5); free(coll); free(point3d); free(point2d);
+  free(trgeo4); free(trgeo5); free(curve); free(point3d); free(point2d);
   free(box3d);
 
   /* The constructor accepts a polyhedral surface as a reference geometry, but
@@ -616,7 +616,7 @@ int main(void)
     free(gap); free(gbody);
   }
 
-  /* A temporal rigid geometry has two dimensions, so a 3D operand is read in 2D */
+  /* A temporal rigid geometry in 2D reads a 3D operand in 2D */
   {
     Temporal *body = trgeometry_in(trgeo1_in);
     GSERIALIZED *g2 = geom_in("Point(9 9)", -1);
@@ -632,6 +632,373 @@ int main(void)
       result = 1;
     }
     free(body); free(g2); free(g3); free(pt2); free(pt3);
+  }
+
+  /* Two bodies are one where every coordinate is equal: merging bodies a
+   * vertex of which differs by 1e-10, or surfaces of which one has fewer
+   * faces, in either order, is refused, and 0 and -0 are one vertex */
+  {
+    const char *pairs[][2] = {
+      {"Polygon((0 0,1 0,1 1,0 1,0 0));Pose(Point(0 0),0)@2001-01-01",
+       "Polygon((0 0,1.0000000001 0,1 1,0 1,0 0));Pose(Point(0 0),0)@2001-01-02"},
+      {"PolyhedralSurface Z(((0 0 0,1 0 0,1 1 0,0 0 0)),((0 0 0,1 1 0,0 1 0,0 0 0)));"
+         "Pose(Point(0 0 0),1,0,0,0)@2001-01-01",
+       "PolyhedralSurface Z(((0 0 0,1 0 0,1 1 0,0 0 0)));"
+         "Pose(Point(0 0 0),1,0,0,0)@2001-01-02"},
+      {"PolyhedralSurface Z(((0 0 0,1 0 0,1 1 0,0 0 0)));"
+         "Pose(Point(0 0 0),1,0,0,0)@2001-01-01",
+       "PolyhedralSurface Z(((0 0 0,1 0 0,1 1 0,0 0 0)),((0 0 0,1 1 0,0 1 0,0 0 0)));"
+         "Pose(Point(0 0 0),1,0,0,0)@2001-01-02"},
+      {"Polygon((0 0,1 0,1 1,0 1,0 0));Pose(Point(0 0),0)@2001-01-01",
+       "Polygon((-0 0,1 0,1 1,0 1,-0 0));Pose(Point(0 0),0)@2001-01-02"} };
+    const bool merges[] = {false, false, false, true};
+    for (int i = 0; i < 4; i++)
+    {
+      Temporal *a = trgeometry_in(pairs[i][0]);
+      Temporal *b = trgeometry_in(pairs[i][1]);
+      meos_errno_reset();
+      Temporal *m = temporal_merge(a, b);
+      bool merged = m != NULL && meos_errno() == 0;
+      if (merged != merges[i])
+      {
+        printf("FAILED: merging the bodies of pair %d %s\n", i,
+          merged ? "answers" : "is refused");
+        result = 1;
+      }
+      free(a); free(b); free(m);
+      meos_errno_reset();
+    }
+  }
+
+  /* The restriction of a body with holes in linear motion reads its holes:
+   * the small square lies in the hole until 02:24 and leaves the body at
+   * 06:00. The united traversed area of a body with holes that translates is
+   * what its placements and the edges of its rings sweep, the point (2 2) in
+   * the hole of the first placement crossed by a wall; in step interpolation
+   * it answers */
+  {
+    const char *holed = "Polygon((0 0,4 0,4 4,0 4,0 0),(1 1,3 1,3 3,1 3,1 1));"
+      "[Pose(Point(0 0),0)@2001-01-01, Pose(Point(10 0),0)@2001-01-02]";
+    const char *holed_step = "Interp=Step;Polygon((0 0,4 0,4 4,0 4,0 0),"
+      "(1 1,3 1,3 3,1 3,1 1));[Pose(Point(0 0),0)@2001-01-01, "
+      "Pose(Point(10 0),0)@2001-01-02]";
+    Temporal *lin = trgeometry_in(holed), *step = trgeometry_in(holed_step);
+    GSERIALIZED *small = geom_in("Polygon((2 2,2.5 2,2.5 2.5,2 2.5,2 2))", -1);
+    GSERIALIZED *hole = geom_in("Point(2 2)", -1);
+    GSERIALIZED *past = geom_in("Point(15 2)", -1);
+    meos_errno_reset();
+    Temporal *at = trgeometry_at_geom(lin, small);
+    bool read = at && meos_errno() == 0 &&
+      temporal_start_timestamptz(at) ==
+        timestamptz_in("2001-01-01 02:24:00", -1) &&
+      temporal_end_timestamptz(at) == timestamptz_in("2001-01-01 06:00:00", -1);
+    meos_errno_reset();
+    GSERIALIZED *area = trgeometry_traversed_area(lin, true);
+    bool swept = area && meos_errno() == 0 && geom_covers(area, hole) &&
+      ! geom_covers(area, past);
+    meos_errno_reset();
+    GSERIALIZED *area_step = trgeometry_traversed_area(step, true);
+    if (! read || ! swept || ! area_step || meos_errno() != 0)
+    {
+      printf("FAILED: a body with holes in linear motion is restricted by its "
+        "exterior ring alone, or its united traversed area is not its sweep\n");
+      result = 1;
+    }
+    free(lin); free(step); free(small); free(hole); free(past); free(at);
+    free(area); free(area_step);
+    meos_errno_reset();
+  }
+
+  /* The united traversed area of a value with Z is the ground it covers: a
+   * cube translating covers the corridor between its placements, a cube in
+   * step interpolation its placements on the ground, with no Z, and a body
+   * turning in linear motion is refused */
+  {
+#define TRGEO_TEST_CUBE "PolyhedralSurface Z(((0 0 0,0 1 0,1 1 0,1 0 0,0 0 0))," \
+  "((0 0 1,1 0 1,1 1 1,0 1 1,0 0 1)),((0 0 0,1 0 0,1 0 1,0 0 1,0 0 0))," \
+  "((1 0 0,1 1 0,1 1 1,1 0 1,1 0 0)),((1 1 0,0 1 0,0 1 1,1 1 1,1 1 0))," \
+  "((0 1 0,0 0 0,0 0 1,0 1 1,0 1 0)))"
+#define TRGEO_TEST_POSES "[Pose(Point Z(0 0 0),1,0,0,0)@2001-01-01, " \
+  "Pose(Point Z(4 2 1),1,0,0,0)@2001-01-03]"
+    Temporal *lin = trgeometry_in(TRGEO_TEST_CUBE ";" TRGEO_TEST_POSES);
+    Temporal *step = trgeometry_in("Interp=Step;" TRGEO_TEST_CUBE ";"
+      TRGEO_TEST_POSES);
+    Temporal *turn = trgeometry_in("Polygon Z((0 0 0,1 0 0,1 1 0,0 1 0,0 0 0));"
+      "[Pose(Point Z(0 0 0),1,0,0,0)@2001-01-01, "
+      "Pose(Point Z(4 0 0),0,0,0,1)@2001-01-03]");
+#undef TRGEO_TEST_CUBE
+#undef TRGEO_TEST_POSES
+    GSERIALIZED *mid = geom_in("Point(2.5 1.5)", -1);
+    meos_errno_reset();
+    GSERIALIZED *area = trgeometry_traversed_area(lin, true);
+    GSERIALIZED *area_step = trgeometry_traversed_area(step, true);
+    bool corridor = area && geom_covers(area, mid);
+    bool ground = area_step && ! FLAGS_GET_Z(area_step->gflags) &&
+      ! geom_covers(area_step, mid);
+    int err = meos_errno();
+    GSERIALIZED *area_turn = trgeometry_traversed_area(turn, true);
+    if (! corridor || ! ground || err != 0 || area_turn ||
+        meos_errno() == 0)
+    {
+      printf("FAILED: the united traversed area of a value with Z is not the "
+        "ground it covers\n");
+      result = 1;
+    }
+    free(lin); free(step); free(turn); free(mid); free(area); free(area_step);
+    free(area_turn);
+    meos_errno_reset();
+  }
+
+  /* The united traversed area of a sequence set covers what each sequence
+   * sweeps and nothing in the gap between them */
+  {
+    Temporal *set = trgeometry_in("Polygon((0 0,1 0,1 1,0 1,0 0));"
+      "{[Pose(Point(0 0),0)@2001-01-01, Pose(Point(1 0),0)@2001-01-02], "
+      "[Pose(Point(5 0),0)@2001-01-03, Pose(Point(6 0),0)@2001-01-04]}");
+    GSERIALIZED *in1 = geom_in("Point(1.5 0.5)", -1);
+    GSERIALIZED *in2 = geom_in("Point(6.5 0.5)", -1);
+    GSERIALIZED *gap = geom_in("Point(3.5 0.5)", -1);
+    GSERIALIZED *area = trgeometry_traversed_area(set, true);
+    if (! area || ! geom_covers(area, in1) || ! geom_covers(area, in2) ||
+        geom_covers(area, gap))
+    {
+      printf("FAILED: the united traversed area of a sequence set covers a "
+        "gap between its sequences\n");
+      result = 1;
+    }
+    free(set); free(in1); free(in2); free(gap); free(area);
+    meos_errno_reset();
+  }
+
+  /* The relationships of a temporal rigid geometry read a 3D geometry in 2D,
+   * as its distances do, in linear and in step interpolation */
+  {
+    const char *bodies[] = {
+      "Polygon((0 0,1 0,1 1,0 1,0 0));"
+        "[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]",
+      "Interp=Step;Polygon((0 0,1 0,1 1,0 1,0 0));[Pose(Point(0 0),0)@2001-01-01, "
+        "Pose(Point(2 0),0)@2001-01-03, Pose(Point(4 0),0)@2001-01-05]" };
+    const char *geos2[] = { "Point(2.5 0.5)", "Point(9 9)" };
+    const char *geos3[] = { "Point(2.5 0.5 7)", "Point(9 9 7)" };
+    for (int i = 0; i < 2; i++)
+    {
+      Temporal *body = trgeometry_in(bodies[i]);
+      for (int j = 0; j < 2; j++)
+      {
+        GSERIALIZED *g2 = geom_in(geos2[j], -1);
+        GSERIALIZED *g3 = geom_in(geos3[j], -1);
+        Temporal *ti2 = tintersects_trgeometry_geo(body, g2);
+        Temporal *ti3 = tintersects_trgeometry_geo(body, g3);
+        Temporal *td2 = tdisjoint_trgeometry_geo(body, g2);
+        Temporal *td3 = tdisjoint_trgeometry_geo(body, g3);
+        Temporal *tw2 = tdwithin_trgeometry_geo(body, g2, 0.1);
+        Temporal *tw3 = tdwithin_trgeometry_geo(body, g3, 0.1);
+        int ei2 = eintersects_trgeometry_geo(body, g2);
+        if (ei2 != (j == 0 ? 1 : 0) ||
+            eintersects_trgeometry_geo(body, g3) != ei2 ||
+            aintersects_trgeometry_geo(body, g3) !=
+              aintersects_trgeometry_geo(body, g2) ||
+            edisjoint_trgeometry_geo(body, g3) !=
+              edisjoint_trgeometry_geo(body, g2) ||
+            adisjoint_trgeometry_geo(body, g3) !=
+              adisjoint_trgeometry_geo(body, g2) ||
+            edwithin_trgeometry_geo(body, g3, 0.1) !=
+              edwithin_trgeometry_geo(body, g2, 0.1) ||
+            adwithin_trgeometry_geo(body, g3, 20.0) !=
+              adwithin_trgeometry_geo(body, g2, 20.0) ||
+            ! ti2 || ! ti3 || ! temporal_eq(ti2, ti3) ||
+            ! td2 || ! td3 || ! temporal_eq(td2, td3) ||
+            ! tw2 || ! tw3 || ! temporal_eq(tw2, tw3) || meos_errno() != 0)
+        {
+          printf("FAILED: a relationship of a temporal rigid geometry and the "
+            "3D geometry %s\n", geos3[j]);
+          result = 1;
+        }
+        free(g2); free(g3); free(ti2); free(ti3); free(td2); free(td3);
+        free(tw2); free(tw3);
+        meos_errno_reset();
+      }
+      free(body);
+    }
+  }
+
+  /* A region with holes restricts a body in step interpolation by its
+   * placements, the hole read as outside, and is refused for a body in linear
+   * interpolation */
+  {
+    const char *step = "Interp=Step;Polygon((0 0,1 0,1 1,0 1,0 0));"
+      "[Pose(Point(0 0),0)@2001-01-01, Pose(Point(2.5 0),0)@2001-01-03, "
+      "Pose(Point(5 0),0)@2001-01-05]";
+    const char *lin = "Polygon((0 0,1 0,1 1,0 1,0 0));"
+      "[Pose(Point(0 0),0)@2001-01-01, Pose(Point(5 0),0)@2001-01-05]";
+    Temporal *tstep = trgeometry_in(step), *tlin = trgeometry_in(lin);
+    GSERIALIZED *region = geom_in("Polygon((0 -2,6 -2,6 2,0 2,0 -2),"
+      "(2 -1,4 -1,4 1.5,2 1.5,2 -1))", -1);
+    meos_errno_reset();
+    Temporal *at = trgeometry_at_geom(tstep, region);
+    int err_step = meos_errno();
+    meos_errno_reset();
+    Temporal *at_lin = trgeometry_at_geom(tlin, region);
+    int err_lin = meos_errno();
+    SpanSet *ss = at ? temporal_time(at) : NULL;
+    int count = ss ? spanset_num_spans(ss) : -1;
+    if (! at || err_step != 0 || count != 2 || at_lin || err_lin == 0)
+    {
+      printf("FAILED: a region with holes is not read by the restriction of "
+        "a body in step interpolation, or is answered for one in linear "
+        "interpolation\n");
+      result = 1;
+    }
+    free(tstep); free(tlin); free(region); free(at); free(at_lin); free(ss);
+    meos_errno_reset();
+  }
+
+  /* A body in linear motion meets a box where its distance to it is zero: a
+   * box flat in x from the first instant to a quarter of the day, and a box
+   * touched on its border at the first instant alone */
+  {
+    Temporal *flat = trgeometry_in("Polygon((0 0,1 0,1 1,0 1,0 0));"
+      "[Pose(Point(3 0),0)@2001-01-01, Pose(Point(7 2),0)@2001-01-02]");
+    Temporal *touch = trgeometry_in("Polygon((0 0,1 0,1 1,0 1,0 0));"
+      "[Pose(Point(4 1),0)@2001-01-01, Pose(Point(2 -3),0)@2001-01-02]");
+    STBox *b1 = stbox_in("STBOX X((4,0),(4,3))");
+    STBox *b2 = stbox_in("STBOX X((5,1),(8,2))");
+    Temporal *at1 = trgeometry_at_stbox(flat, b1, true);
+    Temporal *at2 = trgeometry_at_stbox(touch, b2, true);
+    /* A quarter of a day in microseconds */
+    TimestampTz quarter = (TimestampTz) 6 * 3600 * 1000000;
+    if (! at1 || temporal_end_timestamptz(at1) -
+          temporal_start_timestamptz(at1) != quarter ||
+        ! at2 || temporal_num_instants(at2) != 1)
+    {
+      printf("FAILED: a body in linear motion meeting a flat box, or touching "
+        "a box at one instant, is not read\n");
+      result = 1;
+    }
+    free(flat); free(touch); free(b1); free(b2); free(at1); free(at2);
+  }
+
+  /* A box is read on the dimensions it shares with a value with Z: a step
+   * value against a box without Z on the plane, and a value translating at
+   * z = 1 against a box flat in x as its projection to the ground, from the
+   * first instant to a quarter of the day */
+  {
+    Temporal *step = trgeometry_in("Interp=Step;Polygon Z((0 0 0,1 0 0,"
+      "1 1 0,0 1 0,0 0 0));[Pose(Point Z(0 0 2),1,0,0,0)@2001-01-01, "
+      "Pose(Point Z(5 0 2),1,0,0,0)@2001-01-02]");
+    Temporal *lin = trgeometry_in("Polygon Z((0 0 0,1 0 0,1 1 0,0 1 0,"
+      "0 0 0));[Pose(Point Z(3 0 1),1,0,0,0)@2001-01-01, "
+      "Pose(Point Z(7 2 1),1,0,0,0)@2001-01-02]");
+    STBox *b1 = stbox_in("STBOX X((0,0),(2,2))");
+    STBox *b2 = stbox_in("STBOX X((4,0),(4,3))");
+    meos_errno_reset();
+    Temporal *at1 = trgeometry_at_stbox(step, b1, true);
+    Temporal *at2 = trgeometry_at_stbox(lin, b2, true);
+    TimestampTz quarter = (TimestampTz) 6 * 3600 * 1000000;
+    if (meos_errno() != 0 || ! at1 || ! at2 ||
+        temporal_end_timestamptz(at2) - temporal_start_timestamptz(at2) !=
+          quarter)
+    {
+      printf("FAILED: a value with Z is not read on the plane against a box "
+        "without Z\n");
+      result = 1;
+    }
+    free(step); free(lin); free(b1); free(b2); free(at1); free(at2);
+    meos_errno_reset();
+  }
+
+  /* A value in step interpolation reads back from what each writer writes,
+   * the interpolation, and the SRID before it, preceding the reference
+   * geometry as the parser reads them; the values are compared, not their
+   * text, whose timestamps the session time zone writes */
+  {
+    static const char *step_in[] = {
+      "Interp=Step;Polygon((0 0,1 0,1 1,0 1,0 0));"
+        "[Pose(Point(0 0),0)@2001-01-01, Pose(Point(2 0),0.5)@2001-01-02]",
+      "SRID=3812,Interp=Step;Polygon((0 0,1 0,1 1,0 1,0 0));"
+        "{[Pose(Point(0 0),0)@2001-01-01, Pose(Point(2 0),0.5)@2001-01-02], "
+        "[Pose(Point(3 0),1)@2001-01-03, Pose(Point(4 0),1.5)@2001-01-04]}",
+    };
+    for (int i = 0; i < 2; i++)
+    {
+      Temporal *t = trgeometry_in(step_in[i]);
+      char *written[3];
+      written[0] = t ? trgeometry_out(t, 15, &size_out) : NULL;
+      written[1] = t ? trgeometry_as_ewkt(t, 15, &size_out) : NULL;
+      /* The text writes no SRID, so it reads back the value without one */
+      written[2] = (t && i == 0) ? trgeometry_as_text(t, 15, &size_out) : NULL;
+      for (int k = 0; k < 3; k++)
+      {
+        if (k == 2 && i != 0)
+          continue;
+        meos_errno_reset();
+        Temporal *u = written[k] ? trgeometry_in(written[k]) : NULL;
+        if (! u || ! temporal_eq(t, u))
+        {
+          printf("FAILED: a value in step interpolation does not read back "
+            "from %s\n", written[k] ? written[k] : "NULL");
+          result = 1;
+        }
+        free(u); free(written[k]);
+      }
+      free(t);
+    }
+    meos_errno_reset();
+  }
+
+  /* GeoJSON states no polyhedral surface, so the MF-JSON of a body that is a
+   * surface writes it as the multipolygon of its faces, which is read back as
+   * the surface */
+  {
+    Temporal *tsurf = trgeometry_in("PolyhedralSurface Z(((0 0 0,2 0 0,"
+      "2 2 0,0 0 0)),((0 0 0,2 2 0,0 0 2,0 0 0)));[Pose(Point(1 1 5),1,0,0,0)"
+      "@2001-01-01, Pose(Point(2 2 5),0.96,0,0,0.28)@2001-01-02]");
+    size_t size;
+    char *mfjson = tsurf ? temporal_as_mfjson(tsurf, 0, 0, 15, NULL, &size) :
+      NULL;
+    Temporal *back = mfjson ? trgeometry_from_mfjson(mfjson) : NULL;
+    if (! back || ! strstr(mfjson, "\"MultiPolygon\"") ||
+        ! temporal_eq(tsurf, back))
+    {
+      printf("FAILED: the MF-JSON of a body that is a polyhedral surface is "
+        "not read back as the value\n");
+      result = 1;
+    }
+    else
+      printf("OK: the MF-JSON of a body that is a polyhedral surface is read "
+        "back as the value\n");
+    free(tsurf); free(mfjson); free(back);
+    meos_errno_reset();
+  }
+
+  /* A closed polyhedral surface bounds a solid: a point inside the body meets
+   * it, through the text of the value as well, while an open surface is its
+   * faces */
+  {
+    const char *closed = "PolyhedralSurface Z(((0 0 0,0 1 0,1 0 0,0 0 0)),"
+      "((0 0 0,0 0 1,0 1 0,0 0 0)),((0 0 0,1 0 0,0 0 1,0 0 0)),"
+      "((1 0 0,0 1 0,0 0 1,1 0 0)));Pose(Point(0 0 0),1,0,0,0)@2001-01-01";
+    const char *open = "PolyhedralSurface Z(((0 0 0,0 1 0,1 0 0,0 0 0)),"
+      "((0 0 0,0 0 1,0 1 0,0 0 0)));Pose(Point(0 0 0),1,0,0,0)@2001-01-01";
+    Temporal *solid = trgeometry_in(closed);
+    Temporal *faces = trgeometry_in(open);
+    GSERIALIZED *inside = geom_in("Point(0.1 0.1 0.1)", -1);
+    GSERIALIZED *outside = geom_in("Point(1 1 1)", -1);
+    size_t len;
+    char *text = trgeometry_out(solid, 15, &len);
+    Temporal *back = text ? trgeometry_in(text) : NULL;
+    if (eintersects_trgeometry_geo(solid, inside) != 1 ||
+        eintersects_trgeometry_geo(solid, outside) != 0 ||
+        eintersects_trgeometry_geo(faces, inside) != 0 ||
+        ! back || eintersects_trgeometry_geo(back, inside) != 1 ||
+        meos_errno() != 0)
+    {
+      printf("FAILED: a point inside the solid a closed surface bounds\n");
+      result = 1;
+    }
+    free(solid); free(faces); free(inside); free(outside); free(text);
+    free(back);
+    meos_errno_reset();
   }
 
   /* Finalize MEOS */

@@ -145,6 +145,9 @@ s2cellset_make(const S2CellId *values, int count)
 S2CellId *
 s2cellset_values(const Set *s, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
   VALIDATE_S2CELLSET(s, NULL);
   S2CellId *result = palloc(sizeof(S2CellId) * s->count);
@@ -233,14 +236,15 @@ s2cell_edge_neighbors_set(S2CellId cell)
  * @ingroup meos_s2cell_accessor
  * @brief Return the set of children of an S2 cell at a finer level
  * @param[in] cell S2 cell
- * @param[in] children_level Level of the children, finer than the cell's own
+ * @param[in] resolution Resolution of the children, the S2 level, finer than
+ * the cell's own
  * @csqlfn #S2cell_cell_to_children()
  */
 Set *
-s2cell_cell_to_children_set(S2CellId cell, int children_level)
+s2cell_cell_to_children_set(S2CellId cell, int resolution)
 {
   int count;
-  S2CellId *cells = s2cell_cell_to_children(cell, (uint32_t) children_level,
+  S2CellId *cells = s2cell_cell_to_children(cell, (uint32_t) resolution,
     &count);
   if (! cells)
   {

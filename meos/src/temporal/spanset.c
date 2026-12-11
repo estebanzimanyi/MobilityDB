@@ -51,6 +51,8 @@
 #include "temporal/type_parser.h"
 #include "temporal/type_inout.h"
 #include "temporal/type_util.h"
+#include "temporal/bbox_index.h"
+#include "temporal/span_index.h"
 
 #include <utils/jsonb.h>
 #include <utils/numeric.h>
@@ -485,6 +487,8 @@ SpanSet *
 value_spanset(Datum value, MeosType basetype)
 {
   assert(span_basetype(basetype));
+  if (! ensure_finite_span_value(value, basetype))
+    return NULL;
   MeosType spantype = basetype_spantype(basetype);
   Span s;
   span_set(value, value, true, true, basetype, spantype, &s);
@@ -1201,8 +1205,11 @@ spanset_sps(const SpanSet *ss, int *count)
 Span **
 spanset_spanarr(const SpanSet *ss, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(ss, NULL); VALIDATE_NOT_NULL(count, NULL);
+  VALIDATE_NOT_NULL(ss, NULL);
   Span **spans = palloc(sizeof(Span *) * ss->count);
   for (int i = 0; i < ss->count; i++)
     spans[i] = span_copy(SPANSET_SP_N(ss, i));
@@ -1688,84 +1695,198 @@ tstzspanset_shift_scale(const SpanSet *ss, const Interval *shift,
 
 /**
  * @ingroup meos_setspan_transf
- * @brief Return an integer span shifted and/or scaled by two values
+ * @brief Return an integer span set shifted by a value
+ * @param[in] ss Span set
+ * @param[in] shift Value for shifting the span set
+ * @csqlfn #Numspanset_shift()
+ */
+SpanSet *
+intspanset_shift(const SpanSet *ss, int shift)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_INTSPANSET(ss, NULL);
+  return numspanset_shift_scale(ss, Int32GetDatum(shift), 0, true, false);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return an integer span set scaled to a width
+ * @param[in] ss Span set
+ * @param[in] width Width of the result
+ * @csqlfn #Numspanset_scale()
+ */
+SpanSet *
+intspanset_scale(const SpanSet *ss, int width)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_INTSPANSET(ss, NULL);
+  return numspanset_shift_scale(ss, 0, Int32GetDatum(width), false, true);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return an integer span set shifted by a value and scaled to a width
  * @param[in] ss Span set
  * @param[in] shift Value for shifting the span set
  * @param[in] width Width of the result
- * @param[in] hasshift True when the shift argument is given
- * @param[in] haswidth True when the width argument is given
- * @csqlfn #Numspanset_shift(), #Numspanset_scale(), #Numspanset_shift_scale()
+ * @csqlfn #Numspanset_shift_scale()
  */
 SpanSet *
-intspanset_shift_scale(const SpanSet *ss, int shift, int width, bool hasshift,
-  bool haswidth)
+intspanset_shift_scale(const SpanSet *ss, int shift, int width)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_INTSPANSET(ss, NULL);
   return numspanset_shift_scale(ss, Int32GetDatum(shift), Int32GetDatum(width),
-    hasshift, haswidth);
+    true, true);
 }
 
 /**
  * @ingroup meos_setspan_transf
- * @brief Return a big integer span shifted and/or scaled by two values
+ * @brief Return a big integer span set shifted by a value
+ * @param[in] ss Span set
+ * @param[in] shift Value for shifting the span set
+ * @csqlfn #Numspanset_shift()
+ */
+SpanSet *
+bigintspanset_shift(const SpanSet *ss, int64 shift)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_BIGINTSPANSET(ss, NULL);
+  return numspanset_shift_scale(ss, Int64GetDatum(shift), 0, true, false);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return a big integer span set scaled to a width
+ * @param[in] ss Span set
+ * @param[in] width Width of the result
+ * @csqlfn #Numspanset_scale()
+ */
+SpanSet *
+bigintspanset_scale(const SpanSet *ss, int64 width)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_BIGINTSPANSET(ss, NULL);
+  return numspanset_shift_scale(ss, 0, Int64GetDatum(width), false, true);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return a big integer span set shifted by a value and scaled to a
+ * width
  * @param[in] ss Span set
  * @param[in] shift Value for shifting the span set
  * @param[in] width Width of the result
- * @param[in] hasshift True when the shift argument is given
- * @param[in] haswidth True when the width argument is given
- * @csqlfn #Numspanset_shift(), #Numspanset_scale(), #Numspanset_shift_scale()
+ * @csqlfn #Numspanset_shift_scale()
  */
 SpanSet *
-bigintspanset_shift_scale(const SpanSet *ss, int64 shift, int64 width,
-  bool hasshift, bool haswidth)
+bigintspanset_shift_scale(const SpanSet *ss, int64 shift, int64 width)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_BIGINTSPANSET(ss, NULL);
   return numspanset_shift_scale(ss, Int64GetDatum(shift), Int64GetDatum(width),
-    hasshift, haswidth);
+    true, true);
 }
 
 /**
  * @ingroup meos_setspan_transf
- * @brief Return a float span shifted and/or scaled by two values
+ * @brief Return a float span set shifted by a value
+ * @param[in] ss Span set
+ * @param[in] shift Value for shifting the span set
+ * @csqlfn #Numspanset_shift()
+ */
+SpanSet *
+floatspanset_shift(const SpanSet *ss, double shift)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_FLOATSPANSET(ss, NULL);
+  if (! ensure_finite(shift))
+    return NULL;
+  return numspanset_shift_scale(ss, Float8GetDatum(shift), 0, true, false);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return a float span set scaled to a width
+ * @param[in] ss Span set
+ * @param[in] width Width of the result
+ * @csqlfn #Numspanset_scale()
+ */
+SpanSet *
+floatspanset_scale(const SpanSet *ss, double width)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_FLOATSPANSET(ss, NULL);
+  if (! ensure_finite(width))
+    return NULL;
+  return numspanset_shift_scale(ss, 0, Float8GetDatum(width), false, true);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return a float span set shifted by a value and scaled to a width
  * @param[in] ss Span set
  * @param[in] shift Value for shifting the span set
  * @param[in] width Width of the result
- * @param[in] hasshift True when the shift argument is given
- * @param[in] haswidth True when the width argument is given
- * @csqlfn #Numspanset_shift(), #Numspanset_scale(), #Numspanset_shift_scale()
+ * @csqlfn #Numspanset_shift_scale()
  */
 SpanSet *
-floatspanset_shift_scale(const SpanSet *ss, double shift, double width,
-  bool hasshift, bool haswidth)
+floatspanset_shift_scale(const SpanSet *ss, double shift, double width)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_FLOATSPANSET(ss, NULL);
   if (! ensure_finite(shift) || ! ensure_finite(width))
     return NULL;
   return numspanset_shift_scale(ss, Float8GetDatum(shift),
-    Float8GetDatum(width), hasshift, haswidth);
+    Float8GetDatum(width), true, true);
 }
 
 /**
  * @ingroup meos_setspan_transf
- * @brief Return a date span shifted and/or scaled by two values
+ * @brief Return a date span set shifted by a number of days
  * @param[in] ss Span set
- * @param[in] shift Value for shifting the span set
- * @param[in] width Width of the result
- * @param[in] hasshift True when the shift argument is given
- * @param[in] haswidth True when the width argument is given
- * @csqlfn #Numspanset_shift(), #Numspanset_scale(), #Numspanset_shift_scale()
+ * @param[in] shift Number of days for shifting the span set
+ * @csqlfn #Numspanset_shift()
  */
 SpanSet *
-datespanset_shift_scale(const SpanSet *ss, int shift, int width, bool hasshift,
-  bool haswidth)
+datespanset_shift(const SpanSet *ss, int shift)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_DATESPANSET(ss, NULL);
+  return numspanset_shift_scale(ss, Int32GetDatum(shift), 0, true, false);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return a date span set scaled to a width in days
+ * @param[in] ss Span set
+ * @param[in] width Width of the result in days
+ * @csqlfn #Numspanset_scale()
+ */
+SpanSet *
+datespanset_scale(const SpanSet *ss, int width)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_DATESPANSET(ss, NULL);
+  return numspanset_shift_scale(ss, 0, Int32GetDatum(width), false, true);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return a date span set shifted by a number of days and scaled to a
+ * width in days
+ * @param[in] ss Span set
+ * @param[in] shift Number of days for shifting the span set
+ * @param[in] width Width of the result in days
+ * @csqlfn #Numspanset_shift_scale()
+ */
+SpanSet *
+datespanset_shift_scale(const SpanSet *ss, int shift, int width)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_DATESPANSET(ss, NULL);
   return numspanset_shift_scale(ss, Int32GetDatum(shift), Int32GetDatum(width),
-    hasshift, haswidth);
+    true, true);
 }
 
 /*****************************************************************************
@@ -1783,8 +1904,11 @@ datespanset_shift_scale(const SpanSet *ss, int shift, int width, bool hasshift,
 Span *
 spanset_spans(const SpanSet *ss, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(ss, NULL); VALIDATE_NOT_NULL(count, NULL);
+  VALIDATE_NOT_NULL(ss, NULL);
 
   Span *result = palloc(sizeof(Span) * ss->count);
   /* Output the composing spans */
@@ -1886,6 +2010,101 @@ spanset_split_n_spans(const SpanSet *ss, int span_count, int *count)
   *count = span_count;
   return result;
 }
+
+/**
+ * @ingroup meos_setspan_bbox_split
+ * @brief Return an array of N spans obtained by merging the boxes of the
+ * consecutive elements of a span set, each time the consecutive pair whose union
+ * adds the least size to theirs
+ * @details The merge twin of #spanset_split_n_spans, by #bbox_merge_n
+ * @param[in] ss Span set
+ * @param[in] span_count Number of boxes
+ * @param[out] count Number of values of the output array
+ * @errval NULL
+ * @csqlfn #Spanset_merge_n_spans()
+ */
+Span *
+spanset_merge_n_spans(const SpanSet *ss, int span_count, int *count)
+{
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ss, NULL);
+  if (! ensure_positive(span_count))
+    return NULL;
+
+  Span *result = spanset_spans(ss, count);
+  if (result)
+    *count = bbox_merge_n(ss->spantype, result, *count, span_count, &span_adjust,
+      &span_size);
+  return result;
+}
+
+/**
+ * @ingroup meos_setspan_bbox_split
+ * @brief Return an array of spans obtained by merging the boxes of the
+ * consecutive elements of a span set, each time the consecutive pair whose union
+ * adds the least size to theirs, until a box holds on average a number of
+ * them
+ * @details The merge twin of the function splitting each N elements, by
+ * #bbox_merge_each_n
+ * @param[in] ss Span set
+ * @param[in] elems_per_span Number of input elements merged into an output box
+ * on average
+ * @param[out] count Number of values of the output array
+ * @errval NULL
+ * @csqlfn #Spanset_merge_each_n_spans()
+ */
+Span *
+spanset_merge_each_n_spans(const SpanSet *ss, int elems_per_span, int *count)
+{
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ss, NULL);
+  if (! ensure_positive(elems_per_span))
+    return NULL;
+
+  Span *result = spanset_spans(ss, count);
+  if (result)
+    *count = bbox_merge_each_n(ss->spantype, result, *count, elems_per_span,
+      &span_adjust, &span_size);
+  return result;
+}
+
+/**
+ * @ingroup meos_setspan_bbox_split
+ * @brief Return an array of spans obtained by merging the boxes of the
+ * consecutive elements of a span set into those a query of the width of a
+ * query span is expected to read least
+ * @details The query twin of #spanset_merge_n_spans, by #bbox_merge_query:
+ * the width of the query span is the extent of the query, its position is not
+ * read
+ * @param[in] ss Span set
+ * @param[in] query Query span, of the span type of the span set
+ * @param[out] count Number of values of the output array
+ * @errval NULL
+ * @csqlfn #Spanset_merge_query_spans()
+ */
+Span *
+spanset_merge_query_spans(const SpanSet *ss, const Span *query, int *count)
+{
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  if (! ensure_valid_spanset_span(ss, query))
+    return NULL;
+
+  Span *result = spanset_spans(ss, count);
+  if (result)
+    *count = bbox_merge_query(ss->spantype, result, *count, query,
+      &span_adjust, &span_query_size);
+  return result;
+}
+
 
 /**
  * @ingroup meos_setspan_bbox_split

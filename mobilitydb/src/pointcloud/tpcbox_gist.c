@@ -83,6 +83,8 @@ tpc_gist_get_tpcbox(FunctionCallInfo fcinfo, TPCBox *result, MeosType type)
     Span *s = PG_GETARG_SPAN_P(1);
     tstzspan_set_tpcbox(s, result);
   }
+  else if (type == T_TSTZSPANSET)
+    tstzspanset_set_tpcbox(PG_GETARG_SPANSET_P(1), result);
   else if (type == T_TPCBOX)
   {
     TPCBox *box = PG_GETARG_TPCBOX_P(1);
@@ -201,7 +203,7 @@ Tpcbox_gist_consistent(PG_FUNCTION_ARGS)
 {
   GISTENTRY *entry = (GISTENTRY *) PG_GETARG_POINTER(0);
   StrategyNumber strategy = (StrategyNumber) PG_GETARG_UINT16(2);
-  Oid typid = PG_GETARG_OID(3);
+  Oid typid = gist_query_type(fcinfo);
   bool *recheck = (bool *) PG_GETARG_POINTER(4);
   TPCBox *key = DatumGetTpcboxP(entry->key), query;
   if (! key)

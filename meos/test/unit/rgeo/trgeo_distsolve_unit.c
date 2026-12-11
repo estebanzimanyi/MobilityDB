@@ -57,6 +57,16 @@
  *    not reported, and distfun_sign_after() gives the correct side.
  * 8. A touch of a function with terms gives a few roots and no crossing,
  *    and a dip just past the level gives two crossings.
+ * 9. distfun_square() and distfun_add_fun() give the values of the product
+ *    and the difference that they build.
+ * 10. An interval one double wide gives its roots without spending the
+ *    budget of cells.
+ * 11. A function much smaller than its terms, the difference of the
+ *    distances to two parts, gives its roots without spending the budget of
+ *    cells.
+ *
+ * Every other random function of checks 1 to 6 has quadratic coefficients,
+ * the terms of distfun_square().
  *
  * Check 4 is the most important.  A method that samples the function and
  * guesses the roots from the samples passes the other tests of the
@@ -93,20 +103,28 @@ rnd(double lo, double hi)
 typedef struct
 {
   double w[DISTFUN_MAXTERMS], g[DISTFUN_MAXTERMS];
-  double A1[DISTFUN_MAXTERMS], A0[DISTFUN_MAXTERMS];
-  double B1[DISTFUN_MAXTERMS], B0[DISTFUN_MAXTERMS];
+  double A2[DISTFUN_MAXTERMS], A1[DISTFUN_MAXTERMS], A0[DISTFUN_MAXTERMS];
+  double B2[DISTFUN_MAXTERMS], B1[DISTFUN_MAXTERMS], B0[DISTFUN_MAXTERMS];
   int n;
   double c2, c1, c0;
 } Recipe;
 
+/**
+ * @brief A random recipe; every other one has quadratic coefficients, the
+ * terms of #distfun_square()
+ */
 static void
 recipe_random(Recipe *r, int nterm, double wmax)
 {
+  static int calls = 0;
+  bool quad = (calls++ % 2 == 1);
   r->n = nterm;
   for (int i = 0; i < nterm; i++)
   {
     r->w[i] = rnd(-wmax, wmax);
     r->g[i] = rnd(-M_PI, M_PI);
+    r->A2[i] = quad ? rnd(-5, 5) : 0.0;
+    r->B2[i] = quad ? rnd(-5, 5) : 0.0;
     r->A1[i] = rnd(-5, 5); r->A0[i] = rnd(-5, 5);
     r->B1[i] = rnd(-5, 5); r->B0[i] = rnd(-5, 5);
   }
@@ -118,7 +136,8 @@ recipe_build(const Recipe *r, DistFun *f)
 {
   distfun_init(f);
   for (int i = 0; i < r->n; i++)
-    distfun_add(f, r->w[i], r->g[i], r->A1[i], r->A0[i], r->B1[i], r->B0[i]);
+    distfun_add_cs2(f, r->w[i], cos(r->g[i]), sin(r->g[i]), r->A2[i],
+      r->A1[i], r->A0[i], r->B2[i], r->B1[i], r->B0[i]);
   distfun_add_poly(f, r->c2, r->c1, r->c0);
 }
 
@@ -130,8 +149,8 @@ recipe_eval(const Recipe *r, double t)
   for (int i = 0; i < r->n; i++)
   {
     double u = r->w[i] * t + r->g[i];
-    v += (r->A1[i] * t + r->A0[i]) * cos(u) +
-      (r->B1[i] * t + r->B0[i]) * sin(u);
+    v += ((r->A2[i] * t + r->A1[i]) * t + r->A0[i]) * cos(u) +
+      ((r->B2[i] * t + r->B1[i]) * t + r->B0[i]) * sin(u);
   }
   return v;
 }
@@ -460,6 +479,188 @@ main(int argc, char **argv)
         bad++;
     }
     printf("8. touches that the cells find           failures %d %s\n", bad,
+      bad ? "FAIL" : "ok");
+    if (bad)
+      fail++;
+  }
+
+  /* 9. The square of a function of one frequency, or of the three
+   * frequencies wA, wB and wA - wB of two turning bodies, and a difference
+   * of two functions, against their direct values: L^2 * V - G^2, the
+   * equation of the distances to a vertex and to an edge */
+  {
+    double worst = 0.0;
+    int refused = 0;
+    for (int k = 0; k < trials; k++)
+    {
+      double w = (k % 5 == 0) ? 0.0 : rnd(-M_PI, M_PI);
+      double wb = rnd(-M_PI, M_PI);
+      const double ws[3] = {w, wb, w - wb};
+      int nw = (k % 2 == 1) ? 3 : 1;
+      DistFun g, v, sq, h;
+      distfun_init(&g);
+      distfun_init(&v);
+      for (int i = 0; i < nw; i++)
+      {
+        distfun_add(&g, ws[i], rnd(-M_PI, M_PI), rnd(-5, 5), rnd(-5, 5),
+          rnd(-5, 5), rnd(-5, 5));
+        distfun_add(&v, ws[i], rnd(-M_PI, M_PI), rnd(-5, 5), rnd(-5, 5),
+          rnd(-5, 5), rnd(-5, 5));
+      }
+      distfun_add_poly(&g, 0.0, rnd(-3, 3), rnd(-3, 3));
+      distfun_add_poly(&v, rnd(-3, 3), rnd(-3, 3), rnd(-3, 3));
+      double L = rnd(0.1, 4.0);
+      if (! distfun_square(&g, &sq))
+      {
+        refused++;
+        continue;
+      }
+      distfun_init(&h);
+      if (! distfun_add_fun(&h, &v, L * L) || ! distfun_add_fun(&h, &sq, -1.0))
+      {
+        refused++;
+        continue;
+      }
+      for (int j = 0; j <= 20; j++)
+      {
+        double t = j / 20.0, gv = distfun_eval(&g, t);
+        double direct = L * L * distfun_eval(&v, t) - gv * gv;
+        double d = fabs(distfun_eval(&h, t) - direct) / (1.0 + fabs(direct));
+        if (d > worst)
+          worst = d;
+      }
+    }
+    /* A quadratic polynomial part has no square in the family */
+    DistFun q, qs;
+    distfun_init(&q);
+    distfun_add_poly(&q, 1.0, 0.0, 0.0);
+    if (distfun_square(&q, &qs))
+      refused++;
+    printf("9. square and difference vs direct values   max rel err %.3e, "
+      "refusals %d %s\n", worst, refused, (worst < 1e-12 && ! refused) ?
+      "ok" : "FAIL");
+    if (! (worst < 1e-12) || refused)
+      fail++;
+  }
+
+  /* 10. An interval one double wide, which no cell can split, at a touch of
+   * the level, where neither test of a cell decides it: the roots come
+   * without spending the budget */
+  {
+    int bad = 0;
+    for (int k = 0; k < trials; k++)
+    {
+      /* f = c*(t - r)^2 + A*(1 - cos(w*(t - r))) touches zero at r, as in
+       * check 8 */
+      double r0 = rnd(0.05, 0.95), c = rnd(0.1, 5.0), A = rnd(0.1, 5.0);
+      double w = rnd(0.5, 20.0);
+      DistFun f;
+      distfun_init(&f);
+      distfun_add(&f, w, -w * r0, 0.0, -A, 0.0, 0.0);
+      distfun_add_poly(&f, c, -2.0 * c * r0, c * r0 * r0 + A);
+      double lo = r0, hi = nextafter(r0, 2.0);
+      double roots[DISTFUN_MAXROOTS];
+      int n = distfun_roots(&f, 0.0, lo, hi, 1e-12, roots, DISTFUN_MAXROOTS);
+      if (n == DISTFUN_BUDGET || n == DISTFUN_OVERFLOW || n == DISTFUN_NONFINITE)
+        bad++;
+    }
+    printf("10. intervals one double wide              failures %d %s\n", bad,
+      bad ? "FAIL" : "ok");
+    if (bad)
+      fail++;
+  }
+
+  /* 11. The difference of the distances to a vertex and to an edge of two
+   * parts of a line, L^2 V - G^2, from a turning pentagon: its terms reach
+   * 299 in the interval, its values stay between 1.6e-3 and 0.095.  The
+   * functions h - d have no root for d below the minimum of h and two roots
+   * above it.  Each sign change of a dense scan has a root, and no function
+   * spends the budget of cells */
+  {
+    DistFun h;
+    distfun_init(&h);
+    distfun_add_cs2(&h, 0x1.6fbe8ff327aa6p+1, 1.0, 0.0, 0.0,
+      0x1.1a48bd6335d2p+1, -0x1.99e8df79f819p+2, 0.0, 0x1.f717aa339586ap+5,
+      -0x1.6d464c0cd56e3p+7);
+    distfun_add_cs2(&h, 0x1.6fbe8ff327aa6p+2, 1.0, 0.0, 0.0, 0.0,
+      -0x1.24d6a0b2e1243p+5, 0.0, 0.0, 0x1.4906d4b11e3f7p+1);
+    distfun_add_poly(&h, 0x1.af9f1fe64f54ep+3, -0x1.3961efbefb641p+6,
+      0x1.2cec8af9be0e6p+7);
+    double lo = 0x1.0eb829c299dacp-1, hi = 0x1.5989d30fc9ad8p-1;
+    int budget = 0, missed = 0;
+    const int nscan = 20000;
+    for (int k = 0; k < trials; k++)
+    {
+      double d = (k == 0) ? 0.0 : rnd(0.0, 3e-3);
+      double roots[DISTFUN_MAXROOTS];
+      int n = distfun_roots(&h, d, lo, hi, 1e-14, roots, DISTFUN_MAXROOTS);
+      if (n < 0)
+      {
+        budget++;
+        continue;
+      }
+      double prev = distfun_eval(&h, lo) - d;
+      for (int i = 1; i <= nscan; i++)
+      {
+        double t = lo + (hi - lo) * i / nscan;
+        double v = distfun_eval(&h, t) - d;
+        if (prev * v < 0.0)
+        {
+          double t0 = lo + (hi - lo) * (i - 1) / nscan;
+          bool found = false;
+          for (int j = 0; j < n; j++)
+            found |= (roots[j] >= t0 - 1e-12 && roots[j] <= t + 1e-12);
+          if (! found)
+            missed++;
+        }
+        prev = v;
+      }
+    }
+    printf("11. terms that cancel                      budget %d, missed %d "
+      "%s\n", budget, missed, (budget || missed) ? "FAIL" : "ok");
+    if (budget || missed)
+      fail++;
+  }
+
+  /* 12. A root of multiplicity three whose terms cancel: f = A*w*(t - r) -
+   * A*sin(w*(t - r)) is about A*w^3*(t - r)^3 / 6 near r, the function of the
+   * walk where an edge of a body that does not turn and a vertex of a body
+   * that turns start on one line.  Near r, f and f' round to zero in doubles,
+   * as 1 - cos(x) is zero for |x| below 1.1e-8.  The first trial is the
+   * function 5t - 5 sin(t) of that walk on its interval, with r at the lower
+   * end, which is no crossing.  The others put r inside: the roots come
+   * without spending the budget, and the one crossing goes up within the
+   * width of the group of roots where |f| <= ftol */
+  {
+    int bad = 0;
+    for (int k = 0; k < trials; k++)
+    {
+      double r0 = (k == 0) ? 0.0 : rnd(0.05, 0.95);
+      double A = (k == 0) ? 5.0 : rnd(0.1, 5.0);
+      double w = (k == 0) ? 1.0 : rnd(0.5, 20.0);
+      double lo = 0.0, hi = (k == 0) ? 0.51253950810593418 : 1.0;
+      double ftol = 1.69e-12;
+      DistFun f;
+      distfun_init(&f);
+      distfun_add(&f, w, -w * r0, 0.0, 0.0, 0.0, -A);
+      distfun_add_poly(&f, 0.0, A * w, -A * w * r0);
+      double roots[DISTFUN_MAXROOTS];
+      int dirs[DISTFUN_MAXROOTS];
+      int n = distfun_roots(&f, 0.0, lo, hi, ftol, roots, DISTFUN_MAXROOTS);
+      if (n < 1)
+      {
+        bad++;
+        continue;
+      }
+      n = distfun_crossings(&f, 0.0, lo, hi, ftol, roots, dirs,
+        DISTFUN_MAXROOTS);
+      /* The group of roots: |f| <= ftol for |t - r| <= (6 ftol / (A w^3))^(1/3) */
+      double width = 2.0 * cbrt(6.0 * ftol / (A * w * w * w));
+      if (k == 0 ? n != 0 :
+          (n != 1 || dirs[0] != 1 || fabs(roots[0] - r0) > width))
+        bad++;
+    }
+    printf("12. roots of multiplicity three          failures %d %s\n", bad,
       bad ? "FAIL" : "ok");
     if (bad)
       fail++;

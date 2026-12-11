@@ -178,6 +178,9 @@ posechainset_value_n(const Set *s, int n, PoseChain **result)
 PoseChain **
 posechainset_values(const Set *s, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
   VALIDATE_POSECHAINSET(s, NULL);
   PoseChain **result = palloc(sizeof(PoseChain *) * s->count);

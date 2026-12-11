@@ -78,6 +78,8 @@ tbox_index_leaf_consistent(const TBox *key, const TBox *query,
   switch (strategy)
   {
     case RTOverlapStrategyNumber:
+    case RTEverOverlapStrategyNumber:
+    case RTAlwaysOverlapStrategyNumber:
       retval = overlaps_tbox_tbox(key, query);
       break;
     case RTContainsStrategyNumber:
@@ -144,6 +146,8 @@ tbox_gist_inner_consistent(const TBox *key, const TBox *query,
   switch (strategy)
   {
     case RTOverlapStrategyNumber:
+    case RTEverOverlapStrategyNumber:
+    case RTAlwaysOverlapStrategyNumber:
     case RTContainedByStrategyNumber:
       retval = overlaps_tbox_tbox(key, query);
       break;
@@ -243,9 +247,10 @@ tbox_adjust(void *bbox1, void *bbox2)
  * @brief Return the size of a temporal box for penalty calculation
  * @note The result can be +Infinity, but not NaN
  */
-static double
-tbox_size(const TBox *box)
+double
+tbox_size(const void *bbox)
 {
+  const TBox *box = (const TBox *) bbox;
   double result_size = 1;
   bool hasx = MEOS_FLAGS_GET_X(box->flags),
        hast = MEOS_FLAGS_GET_T(box->flags);
@@ -279,6 +284,40 @@ tbox_size(const TBox *box)
     result_size *= (double) (DatumGetTimestampTz(box->period.upper) -
       DatumGetTimestampTz(box->period.lower));
   return result_size;
+}
+
+/**
+ * @brief Return the size of a temporal box for a query box: the product over
+ * the dimensions of both of the width of the box plus the width of the query
+ * box, to which a query of those widths placed at random reads it in
+ * proportion
+ * @details The query twin of #tbox_size, the widths read as it reads them; a
+ * dimension the query box lacks restricts no query and is not read
+ * @param[in] bbox Temporal box
+ * @param[in] query Query box, whose value span, if any, has the base type of
+ * the value span of the box
+ */
+double
+tbox_query_size(const void *bbox, const void *query)
+{
+  assert(bbox); assert(query);
+  const TBox *box = (const TBox *) bbox;
+  const TBox *q = (const TBox *) query;
+  double result = 1.0;
+  if (MEOS_FLAGS_GET_X(box->flags) && MEOS_FLAGS_GET_X(q->flags))
+  {
+    assert(box->span.basetype == q->span.basetype);
+    result *= distance_value_value_double(box->span.lower, box->span.upper,
+        box->span.basetype) +
+      distance_value_value_double(q->span.lower, q->span.upper,
+        q->span.basetype);
+  }
+  if (MEOS_FLAGS_GET_T(box->flags) && MEOS_FLAGS_GET_T(q->flags))
+    result *= (double) (DatumGetTimestampTz(box->period.upper) -
+        DatumGetTimestampTz(box->period.lower)) +
+      (double) (DatumGetTimestampTz(q->period.upper) -
+        DatumGetTimestampTz(q->period.lower));
+  return result;
 }
 
 /**

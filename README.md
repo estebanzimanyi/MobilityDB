@@ -112,6 +112,7 @@ Requirements
 
 *   Linux (other UNIX-like systems may work, but remain untested)
 *   CMake >= 3.12
+*   A C compiler with 128-bit integers: GCC or Clang on a 64-bit target (the build stops with an explicit error on a 32-bit target or with MSVC's cl.exe)
 *   PostgreSQL 16 to 19 (the build stops with an explicit error outside that range)
 *   PostGIS >= 3.0
 *   PROJ >= 7.1
@@ -128,7 +129,7 @@ On Fedora and other RPM-based distributions, the same dependencies are installed
 dnf install gcc gcc-c++ cmake make postgresql-server-devel postgis proj-devel json-c-devel
 ```
 
-The optional families that `-DALL=ON` enables need two more packages, `gdal-devel` for the raster operators and `h3-devel` for the H3 index type.
+The optional families that `-DALL=ON` enables need GDAL (`gdal-devel`) for the raster operators and H3 for the H3 index type. The raster writers and readers use GDAL's standard raster drivers: GTiff, with the Cloud-Optimized GeoTIFF (COG), PNG, JPEG and GIF, beside the MEM and VRT drivers of its core. A distribution's GDAL package carries them; a GDAL built from its source enables them with `-DGDAL_ENABLE_DRIVER_GTIFF=ON -DGDAL_ENABLE_DRIVER_PNG=ON -DGDAL_ENABLE_DRIVER_JPEG=ON -DGDAL_ENABLE_DRIVER_GIF=ON`, as the GDAL the bindings' continuous integration builds without GEOS does. MobilityDB supports one H3 release, 4.6.0, since the box of a cell is read on the vertices the library states and releases state different ones: build it from its tag, as `.github/scripts/install-h3.sh /usr/local` does, rather than installing a distribution package, which may carry another release. The configure step refuses any other release.
 
 Building & Installation
 -----------------------

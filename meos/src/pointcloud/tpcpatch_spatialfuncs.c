@@ -60,8 +60,12 @@
 #include "temporal/meos_catalog.h"  /* T_TGEOMETRY */
 #include "geo/geo_funcs.h"  /* geo_serialize */
 #include "pointcloud/pcpatch.h" /* struct Pcpatch body (.pcid field) */
+#include "pointcloud/pcpatch_decompose.h"  /* pcpatch_filter_per_point */
+#include "temporal/type_util.h"  /* pfree_array */
 #include "pointcloud/pgsql_compat.h"  /* MEOS_PC_PATCH_DESERIALIZE */
 #include "pointcloud/meos_schema_hook.h"  /* meos_pc_schema */
+#include "pointcloud/tpc_boxops.h"  /* tpcpatch_restrict_tpcbox */
+#include "pointcloud/tpcbox.h"  /* pcpatch_srid_to_tpcbox */
 
 /*****************************************************************************
  * Conversion of a patch into its geometry
@@ -383,6 +387,403 @@ tpcpatch_swath(const Temporal *temp, const Interval *maxt)
   }
   pfree(pieces);
   return result;
+}
+
+/*****************************************************************************
+ * TPCBox-based restriction (patch-level / coarse)
+ *
+ * Each pcpatch instant is kept-or-dropped based on whether its extent
+ * overlaps the box's spatial extent and its timestamp falls in the box's
+ * period. The X and Y extent is the one the PCBOUNDS header of the patch
+ * states. When the box has Z, the Z extent is the one the points of the
+ * patch state, read by @c pcpatch_srid_to_tpcbox, so a patch of a schema
+ * without Z fails a box with Z, as each of its points fails it in
+ * @c pcpoint_in_tpcbox. The patch payload is preserved verbatim.
+ *
+ * The @p border_inc flag toggles inclusive (touching counts) vs.
+ * strict overlap; the default is inclusive.
+ *****************************************************************************/
+
+/**
+ * @brief Return true if two extents along one dimension overlap
+ * @param min1,max1 First extent
+ * @param min2,max2 Second extent
+ * @param border_inc Inclusive (@c true) or strict (@c false) overlap
+ */
+static bool
+extent_overlaps(double min1, double max1, double min2, double max2,
+  bool border_inc)
+{
+  if (border_inc)
+    return ! (min1 > max2 || max1 < min2);
+  return ! (min1 >= max2 || max1 <= min2);
+}
+
+/**
+ * @brief Per-instant predicate: pcpatch's pcid, spatial extent and timestamp
+ * all overlap the supplied @c TPCBox
+ * @param pa          Source pcpatch.
+ * @param t           Instant timestamp.
+ * @param box         Filtering @c TPCBox.
+ * @param border_inc  Inclusive (@c true) or strict (@c false) overlap.
+ * @return @c true if the instant should be kept under at-semantics.
+ */
+static bool
+pcpatch_passes_tpcbox(const Pcpatch *pa, TimestampTz t, const TPCBox *box,
+  bool border_inc)
+{
+  assert(pa->pcid == box->pcid);
+  if (MEOS_FLAGS_GET_T(box->flags) &&
+      ! contains_span_timestamptz(&box->period, t))
+    return false;
+  if (! MEOS_FLAGS_GET_X(box->flags))
+    return true;
+  /* PCBOUNDS layout: {xmin, xmax, ymin, ymax} — see pc_api.h. */
+  if (! extent_overlaps(pa->bounds[0], pa->bounds[1], box->xmin, box->xmax,
+        border_inc) ||
+      ! extent_overlaps(pa->bounds[2], pa->bounds[3], box->ymin, box->ymax,
+        border_inc))
+    return false;
+  if (! MEOS_FLAGS_GET_Z(box->flags))
+    return true;
+  /* PCBOUNDS states no Z extent: the one of the points is the one the box
+   * of the patch carries */
+  TPCBox *pbox = pcpatch_srid_to_tpcbox(pa, box->srid);
+  if (! pbox)
+    return false;
+  bool result = MEOS_FLAGS_GET_Z(pbox->flags) &&
+    extent_overlaps(pbox->zmin, pbox->zmax, box->zmin, box->zmax, border_inc);
+  pfree(pbox);
+  return result;
+}
+
+/**
+ * @brief Patch-level @c at / @c minus restriction by @c TPCBox
+ * @details Walks every instant of @p temp, collects the timestamps whose patch
+ * passes the extent-overlap + timestamp-in-period predicate, then defers
+ * to @c temporal_restrict_tstzset for the actual restriction. Granularity is
+ * patch-level — surviving instants keep their pcpatch payload verbatim.
+ *
+ * @param temp        Source tpcpatch.
+ * @param box         Filtering @c TPCBox.
+ * @param border_inc  Inclusive (@c true) or strict (@c false) overlap.
+ * @param atfunc      @c REST_AT keeps passing instants; @c REST_MINUS
+ *                    keeps the complement.
+ * @return Newly allocated @c Temporal of the same subtype as @p temp,
+ *   or @c NULL when every instant is dropped (or every instant
+ *   survives in @c REST_MINUS).
+ */
+Temporal *
+tpcpatch_restrict_tpcbox(const Temporal *temp, const TPCBox *box,
+  bool border_inc, bool atfunc)
+{
+  /* Ensure the validity of the arguments: a box of another schema or
+   * reference system raises, as the overlaps of their boxes raises */
+  VALIDATE_TPCPATCH(temp, NULL);
+  if (! ensure_valid_tpointcloud_tpcbox(temp, box))
+    return NULL;
+
+  /* Upper bound on the number of surviving timestamps. */
+  int ninst = 0;
+  switch (temp->subtype)
+  {
+    case TINSTANT:
+      ninst = 1;
+      break;
+    case TSEQUENCE:
+      ninst = ((const TSequence *) temp)->count;
+      break;
+    default: /* TSEQUENCESET */
+    {
+      const TSequenceSet *ss = (const TSequenceSet *) temp;
+      for (int i = 0; i < ss->count; i++)
+        ninst += TSEQUENCESET_SEQ_N(ss, i)->count;
+    }
+  }
+
+  Datum *kept = palloc(sizeof(Datum) * ninst);
+  int nkept = 0;
+
+  if (temp->subtype == TINSTANT)
+  {
+    const TInstant *inst = (const TInstant *) temp;
+    const Pcpatch *pa = (const Pcpatch *) DatumGetPointer(tinstant_value_p(inst));
+    if (pcpatch_passes_tpcbox(pa, inst->t, box, border_inc))
+      kept[nkept++] = TimestampTzGetDatum(inst->t);
+  }
+  else if (temp->subtype == TSEQUENCE)
+  {
+    const TSequence *seq = (const TSequence *) temp;
+    for (int i = 0; i < seq->count; i++)
+    {
+      const TInstant *inst = TSEQUENCE_INST_N(seq, i);
+      const Pcpatch *pa = (const Pcpatch *) DatumGetPointer(tinstant_value_p(inst));
+      if (pcpatch_passes_tpcbox(pa, inst->t, box, border_inc))
+        kept[nkept++] = TimestampTzGetDatum(inst->t);
+    }
+  }
+  else /* TSEQUENCESET */
+  {
+    const TSequenceSet *ss = (const TSequenceSet *) temp;
+    for (int i = 0; i < ss->count; i++)
+    {
+      const TSequence *seq = TSEQUENCESET_SEQ_N(ss, i);
+      for (int j = 0; j < seq->count; j++)
+      {
+        const TInstant *inst = TSEQUENCE_INST_N(seq, j);
+        const Pcpatch *pa = (const Pcpatch *) DatumGetPointer(tinstant_value_p(inst));
+        if (pcpatch_passes_tpcbox(pa, inst->t, box, border_inc))
+          kept[nkept++] = TimestampTzGetDatum(inst->t);
+      }
+    }
+  }
+
+  /* Edge cases: no survivors / all survivors. */
+  if (nkept == 0)
+  {
+    pfree(kept);
+    return atfunc ? NULL : temporal_copy(temp);
+  }
+  if (nkept == ninst)
+  {
+    pfree(kept);
+    return atfunc ? temporal_copy(temp) : NULL;
+  }
+
+  Set *tset = set_make(kept, nkept, T_TIMESTAMPTZ, ORDER);
+  pfree(kept);
+  Temporal *result = temporal_restrict_tstzset(temp, tset, atfunc);
+  pfree(tset);
+  return result;
+}
+
+/**
+ * @ingroup meos_pointcloud_restrict
+ * @brief Return a temporal point cloud patch restricted to a point cloud box
+ * @param[in] temp Temporal point cloud patch
+ * @param[in] bbox Point cloud box
+ * @param[in] border_inc True when the box contains the upper border
+ * @csqlfn #Tpcpatch_at_tpcbox()
+ */
+Temporal *
+tpcpatch_at_tpcbox(const Temporal *temp, const TPCBox *bbox, bool border_inc)
+{
+  return tpcpatch_restrict_tpcbox(temp, bbox, border_inc, REST_AT);
+}
+
+/**
+ * @ingroup meos_pointcloud_restrict
+ * @brief Return a temporal point cloud patch restricted to the complement of a point cloud box
+ * @param[in] temp Temporal point cloud patch
+ * @param[in] bbox Point cloud box
+ * @param[in] border_inc True when the box contains the upper border
+ * @csqlfn #Tpcpatch_minus_tpcbox()
+ */
+Temporal *
+tpcpatch_minus_tpcbox(const Temporal *temp, const TPCBox *bbox, bool border_inc)
+{
+  return tpcpatch_restrict_tpcbox(temp, bbox, border_inc, REST_MINUS);
+}
+
+/*****************************************************************************
+ * Point-level restriction
+ *
+ * Each point of each patch is kept or dropped by a predicate, a patch keeps
+ * the points that survive, and an instant whose patch keeps none is dropped.
+ * A period, when given, holds the instants the predicate reads: an instant
+ * outside it has no point the predicate selects.
+ *****************************************************************************/
+
+/**
+ * @brief Return an instant of a temporal point cloud patch keeping the points
+ * a predicate selects, or NULL when it keeps none
+ * @param[in] inst Instant
+ * @param[in] period Period of the instants the predicate reads, NULL for all
+ * @param[in] pred Predicate on a point, NULL when it selects every point
+ * @param[in] extra Argument of the predicate
+ * @param[in] atfunc True when the points the predicate selects are kept,
+ * false when the other ones are
+ */
+static TInstant *
+tpcpatchinst_restrict_points(const TInstant *inst, const Span *period,
+  pcpatch_pointpred_fn pred, void *extra, bool atfunc)
+{
+  bool inperiod = ! period || contains_span_timestamptz(period, inst->t);
+  /* The points of the instant are all selected or none is */
+  if (! inperiod || ! pred)
+    return (inperiod == atfunc) ? tinstant_copy(inst) : NULL;
+  const Pcpatch *pa = (const Pcpatch *) DatumGetPointer(tinstant_value_p(inst));
+  Pcpatch *filtered = pcpatch_filter_per_point(pa, pred, extra, atfunc);
+  if (! filtered)
+    return NULL;
+  TInstant *result = tinstant_make(PointerGetDatum(filtered), T_TPCPATCH,
+    inst->t);
+  pfree(filtered);
+  return result;
+}
+
+/**
+ * @brief Restrict the instants of a sequence of a temporal point cloud patch
+ * to the points a predicate selects, adding a sequence to an array for each
+ * run of instants keeping a point
+ * @param[in] seq Sequence
+ * @param[in] period Period of the instants the predicate reads, NULL for all
+ * @param[in] pred Predicate on a point, NULL when it selects every point
+ * @param[in] extra Argument of the predicate
+ * @param[in] atfunc True when the points the predicate selects are kept,
+ * false when the other ones are
+ * @param[out] result Array of sequences, with room for one per instant
+ * @return Number of sequences added to the array
+ */
+static int
+tpcpatchseq_restrict_points(const TSequence *seq, const Span *period,
+  pcpatch_pointpred_fn pred, void *extra, bool atfunc, TSequence **result)
+{
+  interpType interp = MEOS_FLAGS_GET_INTERP(seq->flags);
+  TInstant **run = palloc(sizeof(TInstant *) * seq->count);
+  int nrun = 0, nseqs = 0;
+  bool lower_inc = seq->period.lower_inc;
+  for (int i = 0; i < seq->count; i++)
+  {
+    TInstant *inst = tpcpatchinst_restrict_points(TSEQUENCE_INST_N(seq, i),
+      period, pred, extra, atfunc);
+    if (inst)
+      run[nrun++] = inst;
+    else if (nrun > 0)
+    {
+      result[nseqs++] = tsequence_make(run, nrun,
+        lower_inc, true, interp, NORMALIZE);
+      pfree_array((void **) run, nrun);
+      run = palloc(sizeof(TInstant *) * seq->count);
+      nrun = 0;
+      lower_inc = true;
+    }
+  }
+  if (nrun > 0)
+  {
+    result[nseqs++] = tsequence_make(run, nrun,
+      lower_inc, seq->period.upper_inc, interp, NORMALIZE);
+    pfree_array((void **) run, nrun);
+  }
+  else
+    pfree(run);
+  return nseqs;
+}
+
+/**
+ * @brief Return a temporal point cloud patch restricted to the points a
+ * predicate selects, or to the other ones
+ * @details Shared by the restrictions to a point cloud box and to a geometry
+ * that read each point of a patch
+ * @param[in] temp Temporal point cloud patch
+ * @param[in] period Period of the instants the predicate reads, NULL for all
+ * @param[in] pred Predicate on a point, NULL when it selects every point
+ * @param[in] extra Argument of the predicate
+ * @param[in] atfunc True when the points the predicate selects are kept,
+ * false when the other ones are
+ * @return NULL when no instant keeps a point
+ */
+Temporal *
+tpcpatch_restrict_points(const Temporal *temp, const Span *period,
+  pcpatch_pointpred_fn pred, void *extra, bool atfunc)
+{
+  assert(temp); assert(temp->temptype == T_TPCPATCH);
+  if (temp->subtype == TINSTANT)
+    return (Temporal *) tpcpatchinst_restrict_points((const TInstant *) temp,
+      period, pred, extra, atfunc);
+
+  int nseqs;
+  TSequence **seqs;
+  if (temp->subtype == TSEQUENCE)
+  {
+    const TSequence *seq = (const TSequence *) temp;
+    seqs = palloc(sizeof(TSequence *) * seq->count);
+    nseqs = tpcpatchseq_restrict_points(seq, period, pred, extra, atfunc,
+      seqs);
+    if (nseqs == 1)
+    {
+      Temporal *result = (Temporal *) seqs[0];
+      pfree(seqs);
+      return result;
+    }
+  }
+  else /* TSEQUENCESET */
+  {
+    const TSequenceSet *ss = (const TSequenceSet *) temp;
+    /* At most one sequence for each instant */
+    int count = 0;
+    for (int i = 0; i < ss->count; i++)
+      count += TSEQUENCESET_SEQ_N(ss, i)->count;
+    seqs = palloc(sizeof(TSequence *) * count);
+    nseqs = 0;
+    for (int i = 0; i < ss->count; i++)
+      nseqs += tpcpatchseq_restrict_points(TSEQUENCESET_SEQ_N(ss, i), period,
+        pred, extra, atfunc, &seqs[nseqs]);
+  }
+  if (nseqs == 0)
+  {
+    pfree(seqs);
+    return NULL;
+  }
+  return (Temporal *) tsequenceset_make_free(seqs, nseqs, NORMALIZE);
+}
+
+/**
+ * @brief Return a temporal point cloud patch restricted to the points in a
+ * point cloud box or to the other ones
+ * @details An instant outside the period of the box has no point in it, and
+ * when the box has no X dimension every point of an instant in its period is
+ * in it
+ * @param[in] temp Temporal point cloud patch
+ * @param[in] box Point cloud box
+ * @param[in] border_inc True when the box contains the upper border
+ * @param[in] atfunc True if the restriction is at, false for minus
+ */
+Temporal *
+tpcpatch_restrict_tpcbox_fine(const Temporal *temp, const TPCBox *box,
+  bool border_inc, bool atfunc)
+{
+  /* Ensure the validity of the arguments: a box of another schema or
+   * reference system raises, as the overlaps of their boxes raises */
+  VALIDATE_TPCPATCH(temp, NULL);
+  if (! ensure_valid_tpointcloud_tpcbox(temp, box))
+    return NULL;
+  PcpointInTpcboxArgs args = { .box = box, .border_inc = border_inc };
+  return tpcpatch_restrict_points(temp,
+    MEOS_FLAGS_GET_T(box->flags) ? &box->period : NULL,
+    MEOS_FLAGS_GET_X(box->flags) ? pcpoint_in_tpcbox : NULL, &args, atfunc);
+}
+
+/**
+ * @ingroup meos_pointcloud_restrict
+ * @brief Return a temporal point cloud patch restricted to the points in a
+ * point cloud box
+ * @param[in] temp Temporal point cloud patch
+ * @param[in] bbox Point cloud box
+ * @param[in] border_inc True when the box contains the upper border
+ * @csqlfn #Tpcpatch_at_tpcbox_fine()
+ */
+Temporal *
+tpcpatch_at_tpcbox_fine(const Temporal *temp, const TPCBox *bbox,
+  bool border_inc)
+{
+  return tpcpatch_restrict_tpcbox_fine(temp, bbox, border_inc, REST_AT);
+}
+
+/**
+ * @ingroup meos_pointcloud_restrict
+ * @brief Return a temporal point cloud patch restricted to the points outside
+ * a point cloud box
+ * @param[in] temp Temporal point cloud patch
+ * @param[in] bbox Point cloud box
+ * @param[in] border_inc True when the box contains the upper border
+ * @csqlfn #Tpcpatch_minus_tpcbox_fine()
+ */
+Temporal *
+tpcpatch_minus_tpcbox_fine(const Temporal *temp, const TPCBox *bbox,
+  bool border_inc)
+{
+  return tpcpatch_restrict_tpcbox_fine(temp, bbox, border_inc, REST_MINUS);
 }
 
 /*****************************************************************************/

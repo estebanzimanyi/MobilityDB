@@ -1,0 +1,64 @@
+-- MF-JSON output: every row returns a non-empty JSON string with the
+-- expected "type" key.
+SELECT bool_and(asMFJSON(temp) LIKE '%"type":"MovingPCPoint"%')
+FROM tbl_tpcpoint;
+ bool_and 
+----------
+ t
+(1 row)
+
+SELECT bool_and(asMFJSON(temp) LIKE '%"type":"MovingPCPatch"%')
+FROM tbl_tpcpatch;
+ bool_and 
+----------
+ t
+(1 row)
+
+-- Bbox embedding: with options=1 the output includes a "bbox" key and
+-- the matching pcid (= 1 for our datagen schema).
+SELECT bool_and(asMFJSON(temp, 1) LIKE '%"pcid":1%' AND
+                asMFJSON(temp, 1) LIKE '%"bbox":%')
+FROM tbl_tpcpoint;
+ bool_and 
+----------
+ t
+(1 row)
+
+-- Hand-roll a JSON parse via regex extraction: pull the first
+-- coordinate triple out and verify it's three numbers.
+SELECT bool_and(
+  substring(asMFJSON(temp) FROM '"coordinates":\[\[[^\]]+\]') ~
+    '^"coordinates":\[\[-?[0-9.]+,-?[0-9.]+(,-?[0-9.]+)?\]$')
+FROM tbl_tpcpoint_inst;
+ bool_and 
+----------
+ t
+(1 row)
+
+-- tpcpatch instants emit pcid + npoints + bounds.
+SELECT bool_and(asMFJSON(temp) LIKE '%"pcid":1%' AND
+                asMFJSON(temp) LIKE '%"npoints":%' AND
+                asMFJSON(temp) LIKE '%"bounds":[%')
+FROM tbl_tpcpatch_inst;
+ bool_and 
+----------
+ t
+(1 row)
+
+-------------------------------------------------------------------------------
+-- MF-JSON round trip: every row reads back equal to itself
+SELECT COUNT(*), COUNT(*) FILTER (WHERE tpcpointFromMFJSON(asMFJSON(temp)) = temp)
+FROM tbl_tpcpoint;
+ count | count 
+-------+-------
+   100 |   100
+(1 row)
+
+SELECT COUNT(*), COUNT(*) FILTER (WHERE tpcpatchFromMFJSON(asMFJSON(temp)) = temp)
+FROM tbl_tpcpatch;
+ count | count 
+-------+-------
+   100 |   100
+(1 row)
+
+-------------------------------------------------------------------------------

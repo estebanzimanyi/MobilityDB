@@ -192,6 +192,28 @@ int main(void)
     rel_phs, errno_phs);
   assert(rel_phs == true);
   assert(errno_phs == 0);
+  /* A pattern is read in any case and left as the caller wrote it, so a
+   * string constant is a pattern like any other */
+  meos_errno_reset();
+  bool rel_lower = geom_relate_pattern(through, coll, "t********");
+  int errno_lower = meos_errno();
+  printf("geom_relate_pattern(through, collection, lower case): %d, errno %d\n",
+    rel_lower, errno_lower);
+  assert(rel_lower == true);
+  assert(errno_lower == 0);
+  /* A pattern of any length but nine, or with a symbol outside the DE-9IM
+   * alphabet, is refused */
+  const char *badpatts[] = {"T*F", "T********F", "T*******X", ""};
+  for (size_t i = 0; i < sizeof(badpatts) / sizeof(badpatts[0]); i++)
+  {
+    meos_errno_reset();
+    bool rel_bad = geom_relate_pattern(through, coll, badpatts[i]);
+    int errno_bad = meos_errno();
+    printf("geom_relate_pattern(through, collection, \"%s\"): %d, errno %d\n",
+      badpatts[i], rel_bad, errno_bad);
+    assert(rel_bad == false);
+    assert(errno_bad == MEOS_ERR_INVALID_ARG_VALUE);
+  }
   free(coll); free(away); free(through); free(tin); free(phs);
   meos_errno_reset();
 
@@ -472,6 +494,96 @@ int main(void)
   }
   meos_errno_reset();
 
+  /* The first line crosses the slanted edge of the triangle at a point the
+   * doubles cannot hold, and the second line ends at (3.05 0.95), the double
+   * nearest that crossing, which lies off the edge, inside the triangle. The
+   * crossing is in the interior of the lines and the end is not on the
+   * boundary of the triangle: the interior meets the boundary at a point, and
+   * no boundary meets a boundary. In the second pair the second line ends at
+   * the crossing itself, (3 1), which is then in the boundary of the lines,
+   * on the boundary of the triangle. CGAL's exact kernel answers both */
+  struct { const char *a, *b, *matrix; } crossends[] = {
+    { "MULTILINESTRING((1.1 0.3,5.3 1.7),(3.05 0.95,2.68 0.44))",
+      "POLYGON((0 0,4 0,1 3,0 0))", "1010F0212" },
+    { "MULTILINESTRING((1 0.5,5 1.5),(3 1,2.5 0.5))",
+      "POLYGON((0 0,4 0,1 3,0 0))", "1F1000212" },
+  };
+  for (size_t i = 0; i < sizeof(crossends) / sizeof(crossends[0]); i++)
+  {
+    GSERIALIZED *ga = geom_in(crossends[i].a, -1);
+    GSERIALIZED *gb = geom_in(crossends[i].b, -1);
+    assert(ga != NULL);
+    assert(gb != NULL);
+    meos_errno_reset();
+    char *gm = geom_relate(ga, gb, &size_out);
+    printf("geom_relate(a line end near a crossing, %zu): %s, errno %d\n",
+      i, gm ? gm : "(NULL)", meos_errno());
+    assert(gm != NULL);
+    assert(strcmp(gm, crossends[i].matrix) == 0);
+    assert(meos_errno() == 0);
+    free(gm); free(ga); free(gb);
+  }
+  meos_errno_reset();
+
+  /* A line starting four units in the last place outside the slanted edge of
+   * the triangle and running inwards, and one starting four units inside and
+   * running outwards: each has a stretch of positive length on the side of
+   * its start, however short, so its interior meets both the interior and the
+   * exterior of the triangle. CGAL's exact kernel answers both */
+  struct { const char *a, *b, *matrix; } nearstarts[] = {
+    { "LINESTRING(3.0500000000000016 0.95,2.68 0.44)",
+      "POLYGON((0 0,4 0,1 3,0 0))", "1010F0212" },
+    { "LINESTRING(3.049999999999998 0.95,3.46 1.24)",
+      "POLYGON((0 0,4 0,1 3,0 0))", "1010F0212" },
+  };
+  for (size_t i = 0; i < sizeof(nearstarts) / sizeof(nearstarts[0]); i++)
+  {
+    GSERIALIZED *ga = geom_in(nearstarts[i].a, -1);
+    GSERIALIZED *gb = geom_in(nearstarts[i].b, -1);
+    assert(ga != NULL);
+    assert(gb != NULL);
+    meos_errno_reset();
+    char *gm = geom_relate(ga, gb, &size_out);
+    printf("geom_relate(a line starting near an edge, %zu): %s, errno %d\n",
+      i, gm ? gm : "(NULL)", meos_errno());
+    assert(gm != NULL);
+    assert(strcmp(gm, nearstarts[i].matrix) == 0);
+    assert(meos_errno() == 0);
+    free(gm); free(ga); free(gb);
+  }
+  meos_errno_reset();
+
+  /* A line runs along the boundary of an area only where it lies on the line
+   * of a boundary edge. Traced one unit in the last place outside the slanted
+   * edge of the triangle, the line lies outside it; traced one unit inside,
+   * it lies inside and ends on the bottom edge; traced exactly, the whole ring
+   * lies on the boundary, which it covers. CGAL's exact kernel answers the
+   * first two */
+  struct { const char *a, *b, *matrix; } alongs[] = {
+    { "LINESTRING(4.000000000000001 0,1.0000000000000002 3)",
+      "POLYGON((0 0,4 0,1 3,0 0))", "FF1FF0212" },
+    { "LINESTRING(3.9999999999999996 0,0.9999999999999999 3)",
+      "POLYGON((0 0,4 0,1 3,0 0))", "101F00212" },
+    { "LINESTRING(0 0,4 0,1 3,0 0)",
+      "POLYGON((0 0,4 0,1 3,0 0))", "F1FFFF2F2" },
+  };
+  for (size_t i = 0; i < sizeof(alongs) / sizeof(alongs[0]); i++)
+  {
+    GSERIALIZED *ga = geom_in(alongs[i].a, -1);
+    GSERIALIZED *gb = geom_in(alongs[i].b, -1);
+    assert(ga != NULL);
+    assert(gb != NULL);
+    meos_errno_reset();
+    char *gm = geom_relate(ga, gb, &size_out);
+    printf("geom_relate(a line along an edge, %zu): %s, errno %d\n",
+      i, gm ? gm : "(NULL)", meos_errno());
+    assert(gm != NULL);
+    assert(strcmp(gm, alongs[i].matrix) == 0);
+    assert(meos_errno() == 0);
+    free(gm); free(ga); free(gb);
+  }
+  meos_errno_reset();
+
   /* Two input points are one point exactly where their coordinates are
    * equal, and an input point lies on a segment exactly where it lies on its
    * line within its span. Points 1e-13 apart are two points: the two are
@@ -706,6 +818,154 @@ int main(void)
   free(pip_res); free(pip_res0);
   free(pip_poly); free(pip_line); free(pip_poly0); free(pip_line0);
   free(pip_wkt);
+  meos_errno_reset();
+
+  /* An arc of radius 1 at magnitude 1e5 sweeping 1e-3 and rising from Z 1 to
+   * 3, crossed by a line along its radius at Z 9. The crossing lies on both,
+   * which determine two elevations there, so the answer carries none: the
+   * arc reads its own crossing within the rounding of the construction */
+  GSERIALIZED *lift_arc = geom_in("CIRCULARSTRING Z ("
+    "100000.92106099401 60000.389418342311 1, "
+    "100000.9208661697 60000.389878824106 2, "
+    "100000.92067111519 60000.390339208439 3)", -1);
+  GSERIALIZED *lift_line = geom_in("LINESTRING Z ("
+    "100000.92004264702 60000.389258946787 9, "
+    "100000.92188457424 60000.390038243982 9)", -1);
+  assert(lift_arc != NULL);
+  assert(lift_line != NULL);
+  GSERIALIZED *lift_res = geom_intersection2d(lift_arc, lift_line);
+  assert(lift_res != NULL);
+  char *lift_wkt = geo_as_text(lift_res, 17, &size_out);
+  printf("geom_intersection2d(a flat arc rising from Z 1 to 3, a line across "
+    "it at Z 9): %s\n", lift_wkt);
+  assert(strncmp(lift_wkt, "POINT(", 6) == 0);
+  free(lift_wkt); free(lift_res); free(lift_arc); free(lift_line);
+  meos_errno_reset();
+
+  /* Two parallel lines 1e-13 apart, at Z 1 and Z 5. Neither passes within the
+   * rounding of a construction, 4 epsilon of 2, of a vertex of the other, so
+   * each vertex of the union takes the elevation of its own line */
+  GSERIALIZED *lift_low = geom_in("LINESTRING Z (0 0 1, 1 0 1)", -1);
+  GSERIALIZED *lift_high = geom_in("LINESTRING Z (0.5 1e-13 5, 2 1e-13 5)",
+    -1);
+  assert(lift_low != NULL);
+  assert(lift_high != NULL);
+  GSERIALIZED *lift_un = geom_union2d(lift_low, lift_high);
+  assert(lift_un != NULL);
+  char *lift_un_wkt = geo_as_text(lift_un, 17, &size_out);
+  printf("geom_union2d(a line at Z 1, a parallel one 1e-13 away at Z 5): %s\n",
+    lift_un_wkt);
+  assert(strcmp(lift_un_wkt,
+    "MULTILINESTRING Z ((0 0 1,1 0 1),(0.5 1e-13 5,2 1e-13 5))") == 0);
+  free(lift_un_wkt); free(lift_un); free(lift_low); free(lift_high);
+  meos_errno_reset();
+
+  /* Two triangles whose edges cross at a point no double holds: each vertex
+   * of the intersection is an input vertex or the double nearest the exact
+   * crossing of two edges, here (0.7071216151430605 0.46451628906371) */
+  GSERIALIZED *near_a = geom_in("POLYGON((0.7955903636001161 "
+    "0.5727817318599232,-0.43175203819581276 0.8491234530557167,"
+    "-0.09442255849364178 -0.516389809338109,0.7955903636001161 "
+    "0.5727817318599232))", -1);
+  GSERIALIZED *near_b = geom_in("POLYGON((0.6340843022934508 "
+    "1.0853538143171477,0.4817653623610816 0.4088454218578439,"
+    "1.23443322478657 0.5947806781551266,0.6340843022934508 "
+    "1.0853538143171477))", -1);
+  assert(near_a != NULL);
+  assert(near_b != NULL);
+  GSERIALIZED *near_res = geom_intersection2d(near_a, near_b);
+  assert(near_res != NULL);
+  char *near_wkt = geo_as_text(near_res, 17, &size_out);
+  printf("geom_intersection2d(two triangles whose edges cross at a point no "
+    "double holds): %s\n", near_wkt);
+  assert(strcmp(near_wkt, "POLYGON((0.7955903636001161 0.5727817318599232,"
+    "0.5320370876822902 0.6321219500316013,0.4817653623610816 "
+    "0.4088454218578439,0.7071216151430605 0.46451628906371,"
+    "0.7955903636001161 0.5727817318599232))") == 0);
+  free(near_wkt); free(near_res); free(near_a); free(near_b);
+  meos_errno_reset();
+
+  /* Two lines meet where their segments do: at the crossing, written in each
+   * coordinate as the double nearest the exact point, and at a shared end, as
+   * that end. The first pair crosses at an angle near 1e-8, where the first
+   * line read back at a rounded parameter stands 1.2e8 doubles from the
+   * crossing; the second meets at an end, which the first line read back at
+   * the parameter 1 misses by 256 doubles */
+  const char *clip_lines[2][2] = {
+    { "LINESTRING(0.45751931334057844 -0.181372601208388,"
+        "1.0898390479539732 0.521430542749709)",
+      "LINESTRING(0.10419740748424167 -0.5740786073692647,"
+        "1.1377233477071886 0.5746524142926592)" },
+    { "LINESTRING(-1124630.0372259333 -1825166.1680862259,"
+        "3444.073664133786 -173667.21248874068)",
+      "LINESTRING(3444.073664133786 -173667.21248874068,"
+        "31589.535620937706 757587.245557281)" } };
+  const double clip_meet[2][2] = {
+    { 0.905890263510826, 0.3169773571901015 },
+    { 3444.073664133786, -173667.21248874068 } };
+  for (int i = 0; i < 2; i++)
+  {
+    GSERIALIZED *la = geom_in(clip_lines[i][0], -1);
+    GSERIALIZED *lb = geom_in(clip_lines[i][1], -1);
+    assert(la != NULL);
+    assert(lb != NULL);
+    GSERIALIZED *meet = geom_intersection2d(la, lb);
+    GSERIALIZED *want = geompoint_make2d(0, clip_meet[i][0], clip_meet[i][1]);
+    assert(meet != NULL);
+    assert(want != NULL);
+    char *meet_hex = geo_as_hexewkb(meet, WKB_NDR, &size_out);
+    char *want_hex = geo_as_hexewkb(want, WKB_NDR, &size_out);
+    printf("geom_intersection2d(two lines %s): %s\n",
+      i ? "sharing an end" : "crossing at an angle near 1e-8",
+      strcmp(meet_hex, want_hex) == 0 ? "the point they determine" : meet_hex);
+    assert(strcmp(meet_hex, want_hex) == 0);
+    free(meet_hex); free(want_hex); free(meet); free(want);
+    free(la); free(lb);
+  }
+  meos_errno_reset();
+
+  /* Where two lines carrying Z meet, the point carries the elevation both
+   * hold there, exactly where they hold one. The first pair lies on the plane
+   * z = 2^20 x, so the two hold one elevation at their crossing, its nearest
+   * double 882.1446861201454, which each line read back in doubles at the
+   * crossing misses by more than any band of the elevation; the second lies on
+   * two planes a few doubles apart, which hold two elevations there, so the
+   * point is the planar one */
+  const char *lift_lines[2][2] = {
+    { "LINESTRING Z (-0.9649002594580663 -0.2657647316960138 "
+        "-1011771.2544615014, 0.9630669391407999 0.2661586473040449 "
+        "1009848.8787765034)",
+      "LINESTRING Z (0.0673869799156356 -0.9971668705990755 "
+        "70660.36985201751, -0.06569572975847816 0.9984004653697702 "
+        "-68886.965527226)" },
+    { "LINESTRING Z (-0.9801068926702747 -0.19929084071540887 "
+        "-0.9801068926702747, 0.9794404500367355 0.20092686465242537 "
+        "0.9794404500367355)",
+      "LINESTRING Z (-0.9995086210300382 -0.022446779089349868 "
+        "-0.999508621030038, 0.9999545075414508 0.023891083216899478 "
+        "0.999954507541451)" } };
+  for (int i = 0; i < 2; i++)
+  {
+    GSERIALIZED *la = geom_in(lift_lines[i][0], -1);
+    GSERIALIZED *lb = geom_in(lift_lines[i][1], -1);
+    assert(la != NULL);
+    assert(lb != NULL);
+    GSERIALIZED *meet = geom_intersection2d(la, lb);
+    GSERIALIZED *want = i ?
+      geompoint_make2d(0, -0.000933830321879449, 0.0006953436600629695) :
+      geompoint_make3dz(0, 0.0008412787305070356, 0.0006819706168199973,
+        882.1446861201454);
+    assert(meet != NULL);
+    assert(want != NULL);
+    char *meet_hex = geo_as_hexewkb(meet, WKB_NDR, &size_out);
+    char *want_hex = geo_as_hexewkb(want, WKB_NDR, &size_out);
+    printf("geom_intersection2d(two lines carrying Z %s): %s\n",
+      i ? "on planes a few doubles apart" : "on one steep plane",
+      strcmp(meet_hex, want_hex) == 0 ? "the point they determine" : meet_hex);
+    assert(strcmp(meet_hex, want_hex) == 0);
+    free(meet_hex); free(want_hex); free(meet); free(want);
+    free(la); free(lb);
+  }
   meos_errno_reset();
 
   /* The box of an arc takes its size from the arc. A semicircle through
@@ -1404,6 +1664,35 @@ int main(void)
   free(holed_geo); free(holed_buf);
   meos_errno_reset();
 
+  /* An erosion at projected coordinates erodes: the buffer of a 0.02 square
+   * at 6.4e6 by -0.001 is the square of side 0.018 inside it, its area
+   * 3.24e-4, whichever way its ring runs. Read about the origin, the area of
+   * the ring at 6.4e6 is lost in the rounding of terms near 4e13, the ring's
+   * orientation with it, and the erosion grows the square instead */
+  const char *erode_rings[2] = {
+    "POLYGON((6400000 6400000,6400000.02 6400000,6400000.02 6400000.02,"
+      "6400000 6400000.02,6400000 6400000))",
+    "POLYGON((6400000 6400000,6400000 6400000.02,6400000.02 6400000.02,"
+      "6400000.02 6400000,6400000 6400000))" };
+  char erode_covers_patt[10] = "T*****FF*";
+  for (int i = 0; i < 2; i++)
+  {
+    GSERIALIZED *sq = geom_in(erode_rings[i], -1);
+    assert(sq != NULL);
+    GSERIALIZED *eroded = geom_buffer(sq, -0.001, "");
+    assert(eroded != NULL);
+    double sq_area = geom_area(sq), eroded_area = geom_area(eroded);
+    bool covers = geom_relate_pattern(sq, eroded, erode_covers_patt);
+    printf("geom_buffer(a 0.02 square at 6.4e6 running %s, -0.001): area %.6g, "
+      "covered by the square %d\n", i ? "clockwise" : "counter-clockwise",
+      eroded_area, covers);
+    assert(eroded_area < sq_area);
+    assert(fabs(eroded_area - 3.24e-4) < 1e-9);
+    assert(covers == true);
+    free(sq); free(eroded);
+  }
+  meos_errno_reset();
+
   /* The round join at a vertex spans the angle the two edges meeting there
    * turn by, and at a vertex turning by less than about 2e-4 radians it bulges
    * from its chord by less than the rounding of coordinates near 6e6. Such a
@@ -1837,6 +2126,48 @@ int main(void)
     meos_errno_reset();
   }
 
+  /* The erosion of a polygon is the set of its points at least the radius
+   * from its boundary. The square of side 1024 eroded by 500 is the square of
+   * side 24; eroded by its half-width or more it holds nothing, where its
+   * contracted ring comes back out inverted or where its box cannot hold the
+   * disc. The square with a centred hole of half-width 64, eroded by 100, is
+   * the square of side 824 less the hole grown by 100, of area
+   * 4 64^2 + 8 64 100 + pi 100^2; eroded by 300 the grown hole lies around
+   * the contracted exterior and the erosion is empty */
+  const struct { const char *wkt; double radius; double area; } erosions[] = {
+    { "POLYGON((0 0,1024 0,1024 1024,0 1024,0 0))", 500.0, 576.0 },
+    { "POLYGON((0 0,1024 0,1024 1024,0 1024,0 0))", 600.0, 0.0 },
+    { "POLYGON((0 0,1024 0,1024 1024,0 1024,0 0))", 1024.0, 0.0 },
+    { "POLYGON((0 0,1024 0,1024 1024,0 1024,0 0))", 2048.0, 0.0 },
+    { "POLYGON((0 0,1024 0,1024 1024,0 1024,0 0),"
+      "(448 448,448 576,576 576,576 448,448 448))", 100.0,
+      824.0 * 824.0 - (4.0 * 64.0 * 64.0 + 8.0 * 64.0 * 100.0 +
+        M_PI * 100.0 * 100.0) },
+    { "POLYGON((0 0,1024 0,1024 1024,0 1024,0 0),"
+      "(448 448,448 576,576 576,576 448,448 448))", 300.0, 0.0 },
+  };
+  for (size_t i = 0; i < sizeof(erosions) / sizeof(erosions[0]); i++)
+  {
+    GSERIALIZED *g = geom_in(erosions[i].wkt, -1);
+    assert(g != NULL);
+    meos_errno_reset();
+    GSERIALIZED *e = geom_buffer(g, - erosions[i].radius, "");
+    printf("geom_buffer(an erosion by %g, %zu): answered %d, errno %d\n",
+      erosions[i].radius, i, e != NULL, meos_errno());
+    assert(e != NULL);
+    assert(meos_errno() == 0);
+    bool empty = geo_is_empty(e);
+    double area = empty ? 0.0 : geom_area(e);
+    printf("  empty %d, area %.10g, expected %.10g\n", empty, area,
+      erosions[i].area);
+    if (erosions[i].area == 0.0)
+      assert(empty);
+    else
+      assert(fabs(area - erosions[i].area) <= 1e-6 * erosions[i].area);
+    free(e); free(g);
+    meos_errno_reset();
+  }
+
   /* A repeated vertex draws an edge of no length, and such an edge lies under
    * every point of the plane unless the test that reads a point against it
    * rejects the ones its bounding box cannot hold. The witness is a square
@@ -2038,6 +2369,57 @@ int main(void)
   assert(meos_errno() == 0);
   free(apt); free(aln); free(ahole); free(amulti);
   meos_errno_reset();
+
+  /* The area of a geometry of straight edges is the double nearest its exact
+   * value, a tie going to the even one, at every magnitude of its coordinates.
+   * A square at projected coordinates less a hole within 1e-9 of it encloses
+   * 3.927212674136797e-07, which a sum of its terms in doubles reads as
+   * 3.9272163121495396e-07; a triangle reaching from subnormal coordinates to
+   * 1e307 encloses 3.3118017121875465e-17, its products leaving the doubles
+   * at both ends; a unit square and a triangle of legs 2^-26 enclose
+   * 1 + 2^-53, a tie that goes to 1, and with legs 3 2^-26 and 2^-26
+   * 1 + 3 2^-53, a tie that goes to 1 + 2^-51; a rectangle of 1e154 by
+   * 1.7e154 encloses their product, twice of which leaves the doubles, and a
+   * square of side 1.5e154 an area beyond them, which raises */
+  struct { const char *wkt; double area; } exact_areas[] = {
+    {"POLYGON((500000.1 6000000.3,500100.8 6000000.3,500100.8 6000101.0,"
+      "500000.1 6000101.0,500000.1 6000000.3),(500000.10000000097 "
+      "6000000.300000001,500100.79999999894 6000000.300000001,"
+      "500100.79999999894 6000100.999999999,500000.10000000097 "
+      "6000100.999999999,500000.10000000097 6000000.300000001))",
+      0x1.a5ae666656c00p-22},
+    {"POLYGON((-2.4194e-319 -2.4194e-319,1.584721628692562e+307 "
+      "9.264240401570348e+307,-2.41944e-319 -2.41964e-319,"
+      "-2.4194e-319 -2.4194e-319))", 0x1.3175b4ff1d11bp-55},
+    {"MULTIPOLYGON(((0 0,1 0,1 1,0 1,0 0)),((0 0,1.4901161193847656e-08 0,"
+      "0 1.4901161193847656e-08,0 0)))", 1.0},
+    {"MULTIPOLYGON(((0 0,1 0,1 1,0 1,0 0)),((0 0,4.470348358154297e-08 0,"
+      "0 1.4901161193847656e-08,0 0)))", 0x1.0000000000002p+0},
+    {"POLYGON((0 0,1e154 0,1e154 1.7e154,0 1.7e154,0 0))", 1e154 * 1.7e154},
+  };
+  for (size_t i = 0; i < sizeof(exact_areas) / sizeof(exact_areas[0]); i++)
+  {
+    GSERIALIZED *g = geom_in(exact_areas[i].wkt, -1);
+    assert(g != NULL);
+    meos_errno_reset();
+    double a = geom_area(g);
+    printf("exact area %zu: %a, nearest %a, errno %d\n", i, a,
+      exact_areas[i].area, meos_errno());
+    assert(a == exact_areas[i].area);
+    assert(meos_errno() == 0);
+    free(g);
+  }
+  GSERIALIZED *aover = geom_in(
+    "POLYGON((0 0,1.5e154 0,1.5e154 1.5e154,0 1.5e154,0 0))", -1);
+  assert(aover != NULL);
+  meos_errno_reset();
+  double aov = geom_area(aover);
+  printf("area beyond the doubles: %g, errno %d\n", aov, meos_errno());
+  assert(aov == DBL_MAX);
+  assert(meos_errno() == MEOS_ERR_VALUE_OUT_OF_RANGE);
+  free(aover);
+  meos_errno_reset();
+
   /* A geodetic geometry is refused, as it is by the other planar measures */
   GSERIALIZED *ageog = geog_in("SRID=4326;POLYGON((0 0,1 0,1 1,0 1,0 0))", -1);
   assert(ageog != NULL);
@@ -4067,6 +4449,30 @@ int main(void)
   assert(strcmp(dline_wkt, "LINESTRING Z (0 0 0,0 1 5)") == 0);
   assert(meos_errno() == 0);
   assert(geom_distance(dz1, d2) == 1.0 && geom_distance(d2, dz1) == 1.0);
+  /* A triangle, a TIN and a polyhedral surface are the polygons their faces
+   * draw: the triangle on the axes is sqrt(2) from the square [3,5]^2, its
+   * corner (3 3) facing the hypotenuse x + y = 4, as the polygon of its ring */
+  GSERIALIZED *dsq = geom_in("Polygon((3 3,5 3,5 5,3 5,3 3))", -1);
+  const char *dfaces[3] = {"Triangle((0 0,4 0,0 4,0 0))",
+    "Tin(((0 0,4 0,0 4,0 0)))", "PolyhedralSurface(((0 0,4 0,0 4,0 0)))"};
+  for (int i = 0; i < 3; i++)
+  {
+    GSERIALIZED *dface = geom_in(dfaces[i], -1);
+    assert(dface && dsq);
+    assert(geom_distance(dface, dsq) == sqrt(2.0));
+    assert(geom_distance(dsq, dface) == sqrt(2.0));
+    free(dface);
+  }
+  free(dsq);
+  /* A point facing a segment along an axis is at the difference of the other
+   * coordinate, here 1 - 2^-54, a midpoint of two doubles rounded to the even
+   * one, 1 */
+  GSERIALIZED *dpt = geom_in("Point(5.551115123125783e-17 1)", -1);
+  GSERIALIZED *dvert = geom_in("Linestring(1 0,1 2)", -1);
+  assert(dpt && dvert);
+  assert(geom_distance(dpt, dvert) == 1.0 &&
+    geom_distance(dvert, dpt) == 1.0);
+  free(dpt); free(dvert);
   /* A distance answers DBL_MAX where its operands have no distance, an empty
    * geometry or values sharing no time, with no error, and -1.0 where it
    * raises one, a value no distance has */
@@ -4108,7 +4514,7 @@ int main(void)
     "SRID=3857;[Point(0 0)@2001-01-01, Point(1 1)@2001-01-02]");
   int spath;
   temporal_frechet_distance(s4326, s4326, true);
-  temporal_dyntimewarp_distance(s4326, s4326, true);
+  temporal_dyn_time_warp_distance(s4326, s4326, true);
   temporal_hausdorff_distance(s4326, s4326, true);
   temporal_average_hausdorff_distance(s4326, s4326, true);
   temporal_lcss_distance(s4326, s4326, 1.0, true);
@@ -4116,7 +4522,7 @@ int main(void)
   temporal_frechet_distance(s4326, s3857, true);
   assert(meos_errno() == MEOS_ERR_INVALID_ARG_VALUE);
   meos_errno_reset();
-  temporal_dyntimewarp_distance(s4326, s3857, true);
+  temporal_dyn_time_warp_distance(s4326, s3857, true);
   assert(meos_errno() == MEOS_ERR_INVALID_ARG_VALUE);
   meos_errno_reset();
   temporal_hausdorff_distance(s4326, s3857, true);
@@ -4128,10 +4534,10 @@ int main(void)
   temporal_lcss_distance(s4326, s3857, 1.0, true);
   assert(meos_errno() == MEOS_ERR_INVALID_ARG_VALUE);
   meos_errno_reset();
-  assert(temporal_frechet_path(s4326, s3857, true, &spath) == NULL &&
+  assert(temporal_frechet_distance_path(s4326, s3857, true, &spath) == NULL &&
     meos_errno() == MEOS_ERR_INVALID_ARG_VALUE);
   meos_errno_reset();
-  assert(temporal_dyntimewarp_path(s4326, s3857, true, &spath) == NULL &&
+  assert(temporal_dyn_time_warp_path(s4326, s3857, true, &spath) == NULL &&
     meos_errno() == MEOS_ERR_INVALID_ARG_VALUE);
   meos_errno_reset();
   printf("a similarity distance over two SRIDs raises an error\n");
@@ -4155,8 +4561,8 @@ int main(void)
   assert(temporal_average_hausdorff_distance(mt3, mt2, true) == 5.0);
   assert(temporal_frechet_distance(mt2, mt3, true) == 5.0);
   assert(temporal_frechet_distance(mt3, mt2, true) == 5.0);
-  assert(temporal_dyntimewarp_distance(mt2, mt3, true) == 10.0);
-  assert(temporal_dyntimewarp_distance(mt3, mt2, true) == 10.0);
+  assert(temporal_dyn_time_warp_distance(mt2, mt3, true) == 10.0);
+  assert(temporal_dyn_time_warp_distance(mt3, mt2, true) == 10.0);
   assert(temporal_lcss_distance(mt2, mt3, 6.0, true) == 2.0);
   assert(temporal_lcss_distance(mt3, mt2, 6.0, true) == 2.0);
   printf("a distance over 2D and 3D operands is the 2D one in either order\n");
@@ -4214,6 +4620,26 @@ int main(void)
   assert(nad_tgeo_stbox(c2, b3, true) == 3.0);
   assert(nad_stbox_geo(b3, r2, true) == 4.0);
   assert(nad_stbox_geo(b2, r3, true) == 4.0);
+  /* The time distance of a timestamptz span or span set and a box is the one
+   * to the time span of the box, and a box without time has none */
+  Span *ts = tstzspan_in("[2001-01-05, 2001-01-06]");
+  SpanSet *tss = tstzspanset_in("{[2001-01-05, 2001-01-06], [2001-01-08, 2001-01-09]}");
+  STBox *bt = stbox_in("STBOX XT(((1,1),(2,2)),[2001-01-01, 2001-01-03])");
+  Span *bp = stbox_to_tstzspan(bt);
+  Interval *di1 = distance_tstzspan_stbox(ts, bt);
+  Interval *di2 = distance_tstzspanset_stbox(tss, bt);
+  Interval *di0 = distance_tstzspan_tstzspan(ts, bp);
+  assert(di1 && di2 && di0 && memcmp(di1, di0, sizeof(Interval)) == 0 &&
+    memcmp(di2, di0, sizeof(Interval)) == 0 &&
+    (di0->time != 0 || di0->day != 0));
+  free(di1); free(di2); free(di0); free(bp); free(bt);
+  STBox *bx = stbox_in("STBOX X((1,1),(2,2))");
+  meos_errno_reset();
+  assert(distance_tstzspan_stbox(ts, bx) == NULL && meos_errno() != 0);
+  meos_errno_reset();
+  assert(distance_tstzspanset_stbox(tss, bx) == NULL && meos_errno() != 0);
+  meos_errno_reset();
+  free(bx); free(ts); free(tss);
   /* The geometries, and the greatest distance */
   GSERIALIZED *o2 = geom_in("Point(0 0)", -1);
   assert(geom_max_distance(r3, o2) == sqrt(2.0));
@@ -4303,6 +4729,51 @@ int main(void)
   printf("force2D and force3D keep the type, the interpolation and the box: OK\n");
   free(f2); free(f3); free(fflat); free(flift); free(fkept); free(fbend);
   free(fnorm); free(fg3); free(fg2); free(fg3b); free(ffloat);
+
+  /* A temporal point contains and covers a geometry that is one point, in
+   * every spelling of it, where and when it is at that point, and no other
+   * geometry. A line whose vertices coincide is one point and a polygon whose
+   * vertices coincide is not, as GEOS answers ST_Contains of a point */
+  Temporal *opseq = tgeompoint_in(
+    "[Point(0 0)@2001-01-01, Point(2 2)@2001-01-03]");
+  GSERIALIZED *oppt = geom_in("Point(1 1)", -1);
+  Temporal *opref = tintersects_tgeo_geo(opseq, oppt);
+  const char *oneps[] = {"MultiPoint((1 1),(1 1))", "MultiPoint(EMPTY,(1 1))",
+    "MultiPoint((1 1),EMPTY)", "GeometryCollection(Point(1 1))",
+    "GeometryCollection(Point empty,Point(1 1))",
+    "GeometryCollection(Linestring empty,Point(1 1))",
+    "GeometryCollection(GeometryCollection(Point(1 1)),MultiPoint(EMPTY,(1 1)))",
+    "Linestring(1 1,1 1)", "MultiLinestring((1 1,1 1),EMPTY)",
+    "GeometryCollection(Linestring(1 1,1 1),Point(1 1))"};
+  for (size_t i = 0; i < sizeof(oneps) / sizeof(oneps[0]); i++)
+  {
+    GSERIALIZED *op = geom_in(oneps[i], -1);
+    assert(econtains_tgeo_geo(opseq, op) == 1 && meos_errno() == 0);
+    assert(acontains_tgeo_geo(opseq, op) == 0 && meos_errno() == 0);
+    assert(ecovers_tgeo_geo(opseq, op) == 1 && meos_errno() == 0);
+    Temporal *opc = tcontains_tgeo_geo(opseq, op);
+    Temporal *opv = tcovers_tgeo_geo(opseq, op);
+    assert(opc && temporal_eq(opc, opref) == 1);
+    assert(opv && temporal_eq(opv, opref) == 1);
+    free(opc); free(opv); free(op);
+  }
+  const char *notoneps[] = {"MultiPoint(EMPTY,(1 1),(2 2))",
+    "GeometryCollection(Point(1 1),Linestring(0 0,1 1))",
+    "Polygon((1 1,1 1,1 1,1 1))",
+    "GeometryCollection(Polygon((1 1,1 1,1 1,1 1)),Point(1 1))"};
+  for (size_t i = 0; i < sizeof(notoneps) / sizeof(notoneps[0]); i++)
+  {
+    GSERIALIZED *op = geom_in(notoneps[i], -1);
+    assert(econtains_tgeo_geo(opseq, op) == 0 && meos_errno() == 0);
+    assert(ecovers_tgeo_geo(opseq, op) == 0 && meos_errno() == 0);
+    Temporal *opc = tcontains_tgeo_geo(opseq, op);
+    Temporal *opv = tcovers_tgeo_geo(opseq, op);
+    assert(opc && ever_eq_tbool_bool(opc, true) == 0);
+    assert(opv && ever_eq_tbool_bool(opv, true) == 0);
+    free(opc); free(opv); free(op);
+  }
+  printf("a temporal point contains a geometry that is one point: OK\n");
+  free(opseq); free(oppt); free(opref);
 
   /* Finalize MEOS */
   meos_finalize();

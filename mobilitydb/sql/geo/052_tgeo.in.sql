@@ -216,31 +216,43 @@ CREATE FUNCTION tgeometryInst(tgeometry)
   RETURNS tgeometry
   AS 'MODULE_PATHNAME', 'Temporal_as_tinstant'
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
--- The function is not strict
-CREATE FUNCTION tgeometrySeq(tgeometry, text DEFAULT NULL)
+CREATE FUNCTION tgeometrySeq(tgeometry)
   RETURNS tgeometry
   AS 'MODULE_PATHNAME', 'Temporal_as_tsequence'
-  LANGUAGE C IMMUTABLE PARALLEL SAFE;
--- The function is not strict
-CREATE FUNCTION tgeometrySeqSet(tgeometry, text DEFAULT NULL)
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION tgeometrySeq(tgeometry, text)
+  RETURNS tgeometry
+  AS 'MODULE_PATHNAME', 'Temporal_as_tsequence'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION tgeometrySeqSet(tgeometry)
   RETURNS tgeometry
   AS 'MODULE_PATHNAME', 'Temporal_as_tsequenceset'
-  LANGUAGE C IMMUTABLE PARALLEL SAFE;
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION tgeometrySeqSet(tgeometry, text)
+  RETURNS tgeometry
+  AS 'MODULE_PATHNAME', 'Temporal_as_tsequenceset'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE FUNCTION tgeographyInst(tgeography)
   RETURNS tgeography
   AS 'MODULE_PATHNAME', 'Temporal_as_tinstant'
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
--- The function is not strict
-CREATE FUNCTION tgeographySeq(tgeography, text DEFAULT NULL)
+CREATE FUNCTION tgeographySeq(tgeography)
   RETURNS tgeography
   AS 'MODULE_PATHNAME', 'Temporal_as_tsequence'
-  LANGUAGE C IMMUTABLE PARALLEL SAFE;
--- The function is not strict
-CREATE FUNCTION tgeographySeqSet(tgeography, text DEFAULT NULL)
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION tgeographySeq(tgeography, text)
+  RETURNS tgeography
+  AS 'MODULE_PATHNAME', 'Temporal_as_tsequence'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION tgeographySeqSet(tgeography)
   RETURNS tgeography
   AS 'MODULE_PATHNAME', 'Temporal_as_tsequenceset'
-  LANGUAGE C IMMUTABLE PARALLEL SAFE;
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION tgeographySeqSet(tgeography, text)
+  RETURNS tgeography
+  AS 'MODULE_PATHNAME', 'Temporal_as_tsequenceset'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE FUNCTION setInterp(tgeometry, text)
   RETURNS tgeometry
@@ -623,6 +635,39 @@ CREATE FUNCTION shiftScaleTime(tgeometry, interval, interval)
 CREATE FUNCTION shiftScaleTime(tgeography, interval, interval)
   RETURNS tgeography
   AS 'MODULE_PATHNAME', 'Temporal_shift_scale_time'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION occurrence(tgeometry, ref timestamptz, origin timestamptz)
+  RETURNS tgeometry
+  AS 'MODULE_PATHNAME', 'Temporal_occurrence'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION occurrence(tgeography, ref timestamptz, origin timestamptz)
+  RETURNS tgeography
+  AS 'MODULE_PATHNAME', 'Temporal_occurrence'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION occurrenceOrigins(tgeometry, ref timestamptz, origins tstzset,
+  period tstzspan)
+  RETURNS tstzset
+  AS 'MODULE_PATHNAME', 'Temporal_occurrence_origins'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION occurrenceOrigins(tgeography, ref timestamptz, origins tstzset,
+  period tstzspan)
+  RETURNS tstzset
+  AS 'MODULE_PATHNAME', 'Temporal_occurrence_origins'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION occurrences(tgeometry, ref timestamptz, origins tstzset,
+  period tstzspan)
+  RETURNS TABLE(origin timestamptz, occurrence tgeometry)
+  AS 'MODULE_PATHNAME', 'Temporal_occurrences'
+  SUPPORT temporal_occurrences_supportfn
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION occurrences(tgeography, ref timestamptz, origins tstzset,
+  period tstzspan)
+  RETURNS TABLE(origin timestamptz, occurrence tgeography)
+  AS 'MODULE_PATHNAME', 'Temporal_occurrences'
+  SUPPORT temporal_occurrences_supportfn
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 /*****************************************************************************

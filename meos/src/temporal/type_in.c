@@ -55,6 +55,7 @@
 #include "geo/postgis_funcs.h"
 #include "geo/stbox.h"
 #include "geo/tgeo_spatialfuncs.h"
+#include "geo/meos_transform.h"
 #if CBUFFER
   #include "cbuffer/cbuffer.h"
 #endif
@@ -140,7 +141,7 @@ extern LWGEOM *parse_geojson(json_object *geojson, int *hasz);
 /**
  * @brief Return a base value from its string representation
  * @param[in] str String
- * @param[in] type Base type of the value
+ * @param[in] basetype Base type of the value
  * @param[in] end True when the string must end where the value ends, which
  * the types parsing a value out of a larger string read
  * @param[out] result Value read
@@ -148,26 +149,37 @@ extern LWGEOM *parse_geojson(json_object *geojson, int *hasz);
  */
 bool
 #if CBUFFER || NPOINT || POSE
-basetype_in(const char *str, MeosType type, bool end, Datum *result)
+basetype_in(const char *str, MeosType basetype, bool end, Datum *result)
 #else
-basetype_in(const char *str, MeosType type, bool end UNUSED, Datum *result)
+basetype_in(const char *str, MeosType basetype, bool end UNUSED, Datum *result)
 #endif
 {
-  assert(meos_basetype(type));
-  switch (type)
+  assert(meos_basetype(basetype));
+  switch (basetype)
   {
     case T_TIMESTAMPTZ:
     {
+      /* A failed parse is told by the error number, as for T_BOOL, and the
+       * value read must be finite, since a set, a span and a temporal value
+       * hold finite timestamps only */
+      int last_errno = meos_errno_reset();
       TimestampTz t = pg_timestamptz_in((char *) str, -1);
-      if (t == DT_NOEND)
+      if (meos_errno())
+        return false;
+      meos_errno_restore(last_errno);
+      if (! ensure_finite_timestamptz(t))
         return false;
       *result = TimestampTzGetDatum(t);
       return true;
     }
     case T_DATE:
     {
+      int last_errno = meos_errno_reset();
       DateADT d = pg_date_in((char *) str);
-      if (d == DATEVAL_NOEND)
+      if (meos_errno())
+        return false;
+      meos_errno_restore(last_errno);
+      if (! ensure_finite_date(d))
         return false;
       *result = DateADTGetDatum(d);
       return true;
@@ -354,7 +366,7 @@ basetype_in(const char *str, MeosType type, bool end UNUSED, Datum *result)
 #endif
     default: /* Error! */
       meos_error(ERROR, MEOS_ERR_INTERNAL_TYPE_ERROR,
-        "Unknown input function for type: %s", meostype_name(type));
+        "Unknown input function for type: %s", meostype_name(basetype));
       return false;
   }
 }
@@ -1318,9 +1330,31 @@ parse_mfjson_ref_geo(json_object *mfjson, int32_t srid, bool geodetic)
     lwgeom_free(geo);
     geo = tmp;
   }
-  lwgeom_add_bbox(geo);
   lwgeom_set_srid(geo, srid);
   lwgeom_set_geodetic(geo, geodetic);
+  /* GeoJSON states no polyhedral surface, so a surface is written as the
+   * multipolygon of its faces, which is read back as the surface. The flags
+   * are set on the multipolygon, since liblwgeom function lwgeom_set_geodetic
+   * does not read a polyhedral surface. */
+  if (geo->type == MULTIPOLYGONTYPE)
+  {
+    LWMPOLY *mpoly = lwgeom_as_lwmpoly(geo);
+    LWPSURFACE *psurf = (LWPSURFACE *) lwcollection_construct_empty(
+      POLYHEDRALSURFACETYPE, mpoly->srid, FLAGS_GET_Z(mpoly->flags),
+      FLAGS_GET_M(mpoly->flags));
+    for (uint32_t i = 0; i < mpoly->ngeoms; i++)
+      psurf = lwpsurface_add_lwpoly(psurf, mpoly->geoms[i]);
+    /* The faces now belong to the surface, so only the multipolygon is
+     * freed */
+    if (mpoly->bbox)
+      lwfree(mpoly->bbox);
+    if (mpoly->geoms)
+      lwfree(mpoly->geoms);
+    lwfree(mpoly);
+    FLAGS_SET_GEODETIC(psurf->flags, geodetic);
+    geo = (LWGEOM *) psurf;
+  }
+  lwgeom_add_bbox(geo);
   GSERIALIZED *result = geo_serialize(geo);
   lwgeom_free(geo);
   return result;
@@ -1835,6 +1869,7 @@ temporal_from_mfjson(const char *mfjson, MeosType temptype)
 #endif /* RGEO */
   if (temptype != T_UNKNOWN && jtemptype != temptype)
   {
+    json_object_put(poObj);
     meos_error(ERROR, MEOS_ERR_MFJSON_INPUT,
       "Invalid 'type' value in MFJSON string, expected: %s, received: %s",
       meostype_name(temptype), meostype_name(jtemptype));
@@ -1880,9 +1915,12 @@ temporal_from_mfjson(const char *mfjson, MeosType temptype)
     }
     if (pszName)
     {
-      // The following call requires a valid spatial_ref_sys table entry
-      // srid = getSRIDbySRS(fcinfo, srs);
-      sscanf(pszName, "EPSG:%d", &srid);
+      srid = srs_srid(pszName);
+      if (srid == SRID_INVALID)
+      {
+        json_object_put(poObj);
+        return NULL;
+      }
     }
     else if (tgeodetic_type(temptype))
       srid = WGS84_SRID;
@@ -1937,6 +1975,27 @@ temporal_from_mfjson(const char *mfjson, MeosType temptype)
       json_object_put(poObj);
       meos_error(ERROR, MEOS_ERR_MFJSON_INPUT,
         "Invalid 'interpolation' value in MFJSON string");
+      return NULL;
+    }
+  }
+  /* A crs that states an SRID states the one of the value. The values of the
+   * network points, the cell indexes and the point clouds take no SRID from
+   * the crs, so a crs stating another one contradicts the value, as a WKB
+   * header does in #temporal_from_wkb_state */
+  if (result && pszName && spatial && srid != SRID_UNKNOWN)
+  {
+    int32_t srid_value = tspatial_srid(result);
+    if (srid_value != SRID_UNKNOWN && srid_value != srid)
+    {
+      json_object_put(poObj);
+      pfree(result);
+#if RGEO
+      if (gs)
+        pfree(gs);
+#endif /* RGEO */
+      meos_error(ERROR, MEOS_ERR_MFJSON_INPUT,
+        "The SRID of the MFJSON (%d) does not match the SRID of the %s (%d)",
+        srid, meostype_name(temptype), srid_value);
       return NULL;
     }
   }
@@ -2105,6 +2164,11 @@ date_from_wkb_state(meos_wkb_parse_state *s)
 {
   int32_t d = 0;
   read_wkb_value(s, &d, MEOS_WKB_DATE_SIZE);
+  /* A date that is not finite is refused, since a set, a span and a temporal
+   * value hold finite dates only, and the reader stops as for a short
+   * buffer */
+  if (! ensure_finite_date((DateADT) d))
+    s->error = true;
   return (DateADT) d;
 }
 
@@ -2116,6 +2180,11 @@ timestamp_from_wkb_state(meos_wkb_parse_state *s)
 {
   int64_t t = 0;
   read_wkb_value(s, &t, MEOS_WKB_TIMESTAMP_SIZE);
+  /* A timestamp that is not finite is refused, since a set, a span and a
+   * temporal value hold finite timestamps only, and the reader stops as for
+   * a short buffer */
+  if (! ensure_finite_timestamptz((TimestampTz) t))
+    s->error = true;
   return (TimestampTz) t;
 }
 
@@ -2144,25 +2213,31 @@ text_from_wkb_state(meos_wkb_parse_state *s)
 
 #if POINTCLOUD
 /**
- * @brief Read a pgPointCloud pcpoint or pcpatch varlena and advance the parse
- * state
- * @details The encoding is int32 body length + body bytes; we wrap the body in
- * a varlena header.
+ * @brief Read a pcpoint or a pcpatch component and advance the parse state
+ * @details Read as #cbuffer_from_wkb_state reads a circular buffer component,
+ * except that the WKB is the one of pgPointCloud, whose own reader reads it in
+ * either byte order under the schema of its pcid; the component is preceded
+ * by its size (@p int32), which the reader passes over
+ * @param[in] s Parse state
+ * @param[in] type Type of the value, @c T_PCPOINT or @c T_PCPATCH
  */
 static void *
-pcvarlena_from_wkb_state(meos_wkb_parse_state *s)
+pcvalue_from_wkb_state(meos_wkb_parse_state *s, MeosType type)
 {
-  int32_t body_len = int32_from_wkb_state(s);
-  /* The body must include the pcid */
-  if (! wkb_length_check(s, body_len, sizeof(uint32_t)))
+  int32_t size = int32_from_wkb_state(s);
+  /* The WKB holds at least the endian flag and the pcid */
+  if (! wkb_length_check(s, size, 1 + sizeof(uint32_t)))
     return NULL;
-  /* Allocate a varlena: header + body. */
-  size_t total = VARHDRSZ + (size_t) body_len;
-  void *vl = palloc(total);
-  SET_VARSIZE(vl, total);
-  memcpy(VARDATA(vl), s->pos, (size_t) body_len);
-  s->pos += body_len;
-  return vl;
+  void *result = (type == T_PCPOINT) ?
+    (void *) pcpoint_from_wkb(s->pos, (size_t) size) :
+    (void *) pcpatch_from_wkb(s->pos, (size_t) size);
+  if (! result)
+  {
+    s->error = true;
+    return NULL;
+  }
+  s->pos += size;
+  return result;
 }
 #endif /* POINTCLOUD */
 
@@ -2534,10 +2609,19 @@ raquet_from_wkb_state(meos_wkb_parse_state *s)
 {
   uint64 quadbin = (uint64) int64_from_wkb_state(s);
   uint8_t pixtype = byte_from_wkb_state(s);
-  uint16_t width = (uint16_t) int32_from_wkb_state(s);
-  uint16_t height = (uint16_t) int32_from_wkb_state(s);
+  int32 width = int32_from_wkb_state(s);
+  int32 height = int32_from_wkb_state(s);
   bool has_nodata = (bool) byte_from_wkb_state(s);
   double nodata = double_from_wkb_state(s);
+  /* The dimensions are read in the type the WKB writes them and tested before
+   * they size the payload, since a tile holds at most UINT16_MAX pixels a side */
+  if (width <= 0 || height <= 0 || width > UINT16_MAX || height > UINT16_MAX)
+  {
+    meos_error(ERROR, MEOS_ERR_WKB_INPUT,
+      "The width and height of a raquet tile in WKB must be between 1 and %d: "
+      "%d x %d", UINT16_MAX, width, height);
+    return PointerGetDatum(NULL);
+  }
   /* A zero size is the unknown-pixel-type signal of #raquet_pixtype_size */
   size_t pixsize = raquet_pixtype_size((MeosPixType) pixtype);
   if (pixsize == 0)
@@ -2688,7 +2772,7 @@ base_from_wkb_state(meos_wkb_parse_state *s)
 #if POINTCLOUD
     case T_PCPOINT:
     case T_PCPATCH:
-      result = PointerGetDatum(pcvarlena_from_wkb_state(s));
+      result = PointerGetDatum(pcvalue_from_wkb_state(s, s->basetype));
       break;
 #endif /* POINTCLOUD */
 #if POSE

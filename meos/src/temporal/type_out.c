@@ -60,6 +60,7 @@
 #include "temporal/tbox.h"
 #include "temporal/temporal.h"
 #include "temporal/type_util.h"
+#include "geo/geo_funcs.h"
 #include "geo/stbox.h"
 #include "geo/meos_transform.h"
 #if CBUFFER
@@ -281,10 +282,10 @@ cell_as_mfjson_sb(stringbuffer_t *sb, Datum value, MeosType basetype)
  * @brief Write into the buffer a double in the MF-JSON representation
  */
 static void
-double_as_mfjson_sb(stringbuffer_t *sb, double d, int precision)
+double_as_mfjson_sb(stringbuffer_t *sb, double d, int maxdd)
 {
-  assert(precision <= OUT_MAX_DOUBLE_PRECISION);
-  stringbuffer_append_double(sb, d, precision);
+  assert(maxdd <= OUT_MAX_DOUBLE_PRECISION);
+  stringbuffer_append_double(sb, d, maxdd);
   return;
 }
 
@@ -311,17 +312,17 @@ text_as_mfjson_sb(stringbuffer_t *sb, const text *txt)
  * handling as for poses.
  */
 static void
-cbuffer_as_mfjson_sb(stringbuffer_t *sb, const Cbuffer *cb, int precision)
+cbuffer_as_mfjson_sb(stringbuffer_t *sb, const Cbuffer *cb, int maxdd)
 {
-  assert(precision <= OUT_MAX_DOUBLE_PRECISION);
+  assert(maxdd <= OUT_MAX_DOUBLE_PRECISION);
   GSERIALIZED *gs = cbuffer_point(cb);
   const POINT2D *pt = GSERIALIZED_POINT2D_P(gs);
   stringbuffer_append_len(sb, "{\"point\":[", 10);
-  stringbuffer_append_double(sb, pt->x, precision);
+  stringbuffer_append_double(sb, pt->x, maxdd);
   stringbuffer_append_char(sb, ',');
-  stringbuffer_append_double(sb, pt->y, precision);
+  stringbuffer_append_double(sb, pt->y, maxdd);
   stringbuffer_append_len(sb, "],\"radius\":", 11);
-  stringbuffer_append_double(sb, cbuffer_radius(cb), precision);
+  stringbuffer_append_double(sb, cbuffer_radius(cb), maxdd);
   stringbuffer_append_char(sb, '}');
   pfree(gs);
   return;
@@ -351,25 +352,25 @@ jsonb_as_mfjson_sb(stringbuffer_t *sb, const Jsonb *jb)
  * representation
  */
 static void
-coordinates_as_mfjson_sb(stringbuffer_t *sb, const TInstant *inst, int precision)
+coordinates_as_mfjson_sb(stringbuffer_t *sb, const TInstant *inst, int maxdd)
 {
-  assert(precision <= OUT_MAX_DOUBLE_PRECISION);
+  assert(maxdd <= OUT_MAX_DOUBLE_PRECISION);
   stringbuffer_append_char(sb, '[');
   if (MEOS_FLAGS_GET_Z(inst->flags))
   {
     const POINT3DZ *pt = DATUM_POINT3DZ_P(tinstant_value_p(inst));
-    stringbuffer_append_double(sb, pt->x, precision);
+    stringbuffer_append_double(sb, pt->x, maxdd);
     stringbuffer_append_char(sb, ',');
-    stringbuffer_append_double(sb, pt->y, precision);
+    stringbuffer_append_double(sb, pt->y, maxdd);
     stringbuffer_append_char(sb, ',');
-    stringbuffer_append_double(sb, pt->z, precision);
+    stringbuffer_append_double(sb, pt->z, maxdd);
   }
   else
   {
     const POINT2D *pt = DATUM_POINT2D_P(tinstant_value_p(inst));
-    stringbuffer_append_double(sb, pt->x, precision);
+    stringbuffer_append_double(sb, pt->x, maxdd);
     stringbuffer_append_char(sb, ',');
-    stringbuffer_append_double(sb, pt->y, precision);
+    stringbuffer_append_double(sb, pt->y, maxdd);
   }
   stringbuffer_append_char(sb, ']');
   return;
@@ -385,11 +386,11 @@ coordinates_as_mfjson_sb(stringbuffer_t *sb, const TInstant *inst, int precision
  * rendered with INT64_FORMAT to avoid loss of precision in the JSON payload.
  */
 static void
-npoint_as_mfjson_sb(stringbuffer_t *sb, const Npoint *np, int precision)
+npoint_as_mfjson_sb(stringbuffer_t *sb, const Npoint *np, int maxdd)
 {
-  assert(precision <= OUT_MAX_DOUBLE_PRECISION);
+  assert(maxdd <= OUT_MAX_DOUBLE_PRECISION);
   stringbuffer_aprintf(sb, "{\"route\":" INT64_FORMAT ",\"position\":", np->rid);
-  stringbuffer_append_double(sb, np->pos, precision);
+  stringbuffer_append_double(sb, np->pos, maxdd);
   stringbuffer_append_char(sb, '}');
   return;
 }
@@ -404,7 +405,7 @@ npoint_as_mfjson_sb(stringbuffer_t *sb, const Npoint *np, int precision)
  */
 static void
 tpcpoint_coordinates_as_mfjson_sb(stringbuffer_t *sb, const TInstant *inst,
-  int precision)
+  int maxdd)
 {
   const Pcpoint *pt = (const Pcpoint *) DatumGetPointer(tinstant_value_p(inst));
   PCSCHEMA *schema = meos_pc_schema(pt->pcid);
@@ -414,13 +415,13 @@ tpcpoint_coordinates_as_mfjson_sb(stringbuffer_t *sb, const TInstant *inst,
     double x, y, z;
     if (pcpoint_schema_get_x(pt, schema, &x) && pcpoint_schema_get_y(pt, schema, &y))
     {
-      stringbuffer_append_double(sb, x, precision);
+      stringbuffer_append_double(sb, x, maxdd);
       stringbuffer_append_char(sb, ',');
-      stringbuffer_append_double(sb, y, precision);
+      stringbuffer_append_double(sb, y, maxdd);
       if (pcpoint_schema_get_z(pt, schema, &z))
       {
         stringbuffer_append_char(sb, ',');
-        stringbuffer_append_double(sb, z, precision);
+        stringbuffer_append_double(sb, z, maxdd);
       }
     }
   }
@@ -494,19 +495,19 @@ tpcpoint_value_as_mfjson_sb(stringbuffer_t *sb, const TInstant *inst)
  * #tpcpatch_from_mfjson rebuilds the patch
  */
 static bool
-tpcpatch_as_mfjson_sb(stringbuffer_t *sb, const TInstant *inst, int precision)
+tpcpatch_as_mfjson_sb(stringbuffer_t *sb, const TInstant *inst, int maxdd)
 {
   const Pcpatch *pa = (const Pcpatch *) DatumGetPointer(tinstant_value_p(inst));
   stringbuffer_aprintf(sb, "{\"pcid\":%u,\"npoints\":%u,\"bounds\":[",
     pa->pcid, pa->npoints);
   /* PCBOUNDS layout {xmin, xmax, ymin, ymax}. */
-  stringbuffer_append_double(sb, pa->bounds[0], precision);
+  stringbuffer_append_double(sb, pa->bounds[0], maxdd);
   stringbuffer_append_char(sb, ',');
-  stringbuffer_append_double(sb, pa->bounds[1], precision);
+  stringbuffer_append_double(sb, pa->bounds[1], maxdd);
   stringbuffer_append_char(sb, ',');
-  stringbuffer_append_double(sb, pa->bounds[2], precision);
+  stringbuffer_append_double(sb, pa->bounds[2], maxdd);
   stringbuffer_append_char(sb, ',');
-  stringbuffer_append_double(sb, pa->bounds[3], precision);
+  stringbuffer_append_double(sb, pa->bounds[3], maxdd);
   stringbuffer_append_len(sb, "],\"pts\":[", 9);
   int npoints;
   Pcpoint **points = pcpatch_points(pa, &npoints);
@@ -530,39 +531,39 @@ tpcpatch_as_mfjson_sb(stringbuffer_t *sb, const TInstant *inst, int precision)
  * @brief Write into the buffer a pose in the MF-JSON representation
  */
 static void
-pose_as_json_sb(stringbuffer_t *sb, const Pose *pose, int precision)
+pose_as_json_sb(stringbuffer_t *sb, const Pose *pose, int maxdd)
 {
-  assert(precision <= OUT_MAX_DOUBLE_PRECISION);
+  assert(maxdd <= OUT_MAX_DOUBLE_PRECISION);
   GSERIALIZED *gs = pose_to_point(pose);
   stringbuffer_append_len(sb, "{\"position\":{", 13);
   if (MEOS_FLAGS_GET_Z(pose->flags))
   {
     const POINT3DZ *pt = GSERIALIZED_POINT3DZ_P(gs);
     stringbuffer_append_len(sb, "\"lat\":", 6);
-    stringbuffer_append_double(sb, pt->y, precision);
+    stringbuffer_append_double(sb, pt->y, maxdd);
     stringbuffer_append_len(sb, ",\"lon\":", 7);
-    stringbuffer_append_double(sb, pt->x, precision);
+    stringbuffer_append_double(sb, pt->x, maxdd);
     stringbuffer_append_len(sb, ",\"h\":", 5);
-    stringbuffer_append_double(sb, pt->z, precision);
+    stringbuffer_append_double(sb, pt->z, maxdd);
     stringbuffer_append_len(sb, "},\"quaternion\":{\"x\":", 20);
-    stringbuffer_append_double(sb, pose->data[4], precision);
+    stringbuffer_append_double(sb, pose->data[4], maxdd);
     stringbuffer_append_len(sb, ",\"y\":", 5);
-    stringbuffer_append_double(sb, pose->data[5], precision);
+    stringbuffer_append_double(sb, pose->data[5], maxdd);
     stringbuffer_append_len(sb, ",\"z\":", 5);
-    stringbuffer_append_double(sb, pose->data[6], precision);
+    stringbuffer_append_double(sb, pose->data[6], maxdd);
     stringbuffer_append_len(sb, ",\"w\":", 5);
-    stringbuffer_append_double(sb, pose->data[3], precision);
+    stringbuffer_append_double(sb, pose->data[3], maxdd);
     stringbuffer_append_char(sb, '}');
   }
   else
   {
     const POINT2D *pt = GSERIALIZED_POINT2D_P(gs);
     stringbuffer_append_len(sb, "\"lat\":", 6);
-    stringbuffer_append_double(sb, pt->y, precision);
+    stringbuffer_append_double(sb, pt->y, maxdd);
     stringbuffer_append_len(sb, ",\"lon\":", 7);
-    stringbuffer_append_double(sb, pt->x, precision);
+    stringbuffer_append_double(sb, pt->x, maxdd);
     stringbuffer_append_len(sb, "},\"yaw\":", 8);
-    stringbuffer_append_double(sb, pose->data[2], precision);
+    stringbuffer_append_double(sb, pose->data[2], maxdd);
   }
 stringbuffer_append_char(sb, '}');
   pfree(gs);
@@ -578,9 +579,9 @@ stringbuffer_append_char(sb, '}');
  * the innermost one, which is what says in whose frame each of them is read.
  */
 static void
-posechain_as_json_sb(stringbuffer_t *sb, const PoseChain *pc, int precision)
+posechain_as_json_sb(stringbuffer_t *sb, const PoseChain *pc, int maxdd)
 {
-  assert(precision <= OUT_MAX_DOUBLE_PRECISION);
+  assert(maxdd <= OUT_MAX_DOUBLE_PRECISION);
   stringbuffer_append_char(sb, '[');
   int count;
   Pose **poses = posechain_poses(pc, &count);
@@ -588,7 +589,7 @@ posechain_as_json_sb(stringbuffer_t *sb, const PoseChain *pc, int precision)
   {
     if (i > 0)
       stringbuffer_append_char(sb, ',');
-    pose_as_json_sb(sb, poses[i], precision);
+    pose_as_json_sb(sb, poses[i], maxdd);
   }
   pfree_array((void **) poses, count);
   stringbuffer_append_char(sb, ']');
@@ -601,7 +602,7 @@ posechain_as_json_sb(stringbuffer_t *sb, const PoseChain *pc, int precision)
  */
 static bool
 temporal_base_as_mfjson_sb(stringbuffer_t *sb, Datum value, MeosType temptype,
-  int precision)
+  int maxdd)
 {
   size_t size_out;
   assert(temporal_type(temptype));
@@ -631,7 +632,7 @@ temporal_base_as_mfjson_sb(stringbuffer_t *sb, Datum value, MeosType temptype,
       break;
 #endif /* H3 || QUADBIN || S2CELL */
     case T_TFLOAT:
-      double_as_mfjson_sb(sb, DatumGetFloat8(value), precision);
+      double_as_mfjson_sb(sb, DatumGetFloat8(value), maxdd);
       break;
     case T_TTEXT:
       text_as_mfjson_sb(sb, DatumGetTextP(value));
@@ -639,7 +640,7 @@ temporal_base_as_mfjson_sb(stringbuffer_t *sb, Datum value, MeosType temptype,
     case T_TGEOGRAPHY:
     case T_TGEOMETRY:
     {
-      char *str = geo_as_geojson(DatumGetGserializedP(value), 0, precision,
+      char *str = geo_as_geojson(DatumGetGserializedP(value), 0, maxdd,
         NULL, &size_out);
       stringbuffer_aprintf(sb, "%s,", str);
       break;
@@ -651,7 +652,7 @@ temporal_base_as_mfjson_sb(stringbuffer_t *sb, Datum value, MeosType temptype,
 #endif
 #if POSE
     case T_TPOSECHAIN:
-      posechain_as_json_sb(sb, DatumGetPoseChainP(value), precision);
+      posechain_as_json_sb(sb, DatumGetPoseChainP(value), maxdd);
       break;
 #endif
     default: /* Error! */
@@ -729,9 +730,9 @@ tstzspan_as_mfjson_sb(stringbuffer_t *sb, const Span *s)
  * @brief Write into the buffer a temporal box in the MF-JSON representation
  */
 static void
-tbox_as_mfjson_sb(stringbuffer_t *sb, const TBox *box, int precision)
+tbox_as_mfjson_sb(stringbuffer_t *sb, const TBox *box, int maxdd)
 {
-  assert(precision <= OUT_MAX_DOUBLE_PRECISION);
+  assert(maxdd <= OUT_MAX_DOUBLE_PRECISION);
   /* A binary integer/float test reads a big integer box as a float one and hands
    * its Datum to DatumGetFloat8, which reinterprets the bits rather than
    * converting them, so T_INT8 is named on its own.
@@ -749,7 +750,7 @@ tbox_as_mfjson_sb(stringbuffer_t *sb, const TBox *box, int precision)
   else if (basetype == T_INT8)
     stringbuffer_aprintf(sb, INT64_FORMAT, DatumGetInt64(box->span.lower));
   else
-    stringbuffer_append_double(sb, DatumGetFloat8(box->span.lower), precision);
+    stringbuffer_append_double(sb, DatumGetFloat8(box->span.lower), maxdd);
   stringbuffer_append_char(sb, ',');
   /* Integer spans are canonicalized, i.e., the upper bound is exclusive */
   if (basetype == T_INT4)
@@ -757,7 +758,7 @@ tbox_as_mfjson_sb(stringbuffer_t *sb, const TBox *box, int precision)
   else if (basetype == T_INT8)
     stringbuffer_aprintf(sb, INT64_FORMAT, DatumGetInt64(box->span.upper) - 1);
   else
-    stringbuffer_append_double(sb, DatumGetFloat8(box->span.upper), precision);
+    stringbuffer_append_double(sb, DatumGetFloat8(box->span.upper), maxdd);
   stringbuffer_append_len(sb, "],", 2);
   tstzspan_as_mfjson_sb(sb, &box->period);
   return;
@@ -768,27 +769,27 @@ tbox_as_mfjson_sb(stringbuffer_t *sb, const TBox *box, int precision)
  * representation
  */
 static void
-stbox_as_mfjson_sb(stringbuffer_t *sb, const STBox *box, int precision)
+stbox_as_mfjson_sb(stringbuffer_t *sb, const STBox *box, int maxdd)
 {
-  assert(precision <= OUT_MAX_DOUBLE_PRECISION);
+  assert(maxdd <= OUT_MAX_DOUBLE_PRECISION);
   stringbuffer_append_len(sb, "\"bbox\":[[", 9);
-  stringbuffer_append_double(sb, box->xmin, precision);
+  stringbuffer_append_double(sb, box->xmin, maxdd);
   stringbuffer_append_char(sb, ',');
-  stringbuffer_append_double(sb, box->ymin, precision);
+  stringbuffer_append_double(sb, box->ymin, maxdd);
   bool hasz = MEOS_FLAGS_GET_Z(box->flags);
   if (hasz)
   {
     stringbuffer_append_char(sb, ',');
-    stringbuffer_append_double(sb, box->zmin, precision);
+    stringbuffer_append_double(sb, box->zmin, maxdd);
   }
   stringbuffer_append_len(sb, "],[", 3);
-  stringbuffer_append_double(sb, box->xmax, precision);
+  stringbuffer_append_double(sb, box->xmax, maxdd);
   stringbuffer_append_char(sb, ',');
-  stringbuffer_append_double(sb, box->ymax, precision);
+  stringbuffer_append_double(sb, box->ymax, maxdd);
   if (hasz)
   {
     stringbuffer_append_char(sb, ',');
-    stringbuffer_append_double(sb, box->zmax, precision);
+    stringbuffer_append_double(sb, box->zmax, maxdd);
   }
   stringbuffer_append_len(sb, "]],", 3);
   tstzspan_as_mfjson_sb(sb, &box->period);
@@ -801,28 +802,28 @@ stbox_as_mfjson_sb(stringbuffer_t *sb, const STBox *box, int precision)
  * @details Same shape as stbox JSON plus a "pcid" field.
  */
 static void
-tpcbox_as_mfjson_sb(stringbuffer_t *sb, const TPCBox *box, int precision)
+tpcbox_as_mfjson_sb(stringbuffer_t *sb, const TPCBox *box, int maxdd)
 {
-  assert(precision <= OUT_MAX_DOUBLE_PRECISION);
+  assert(maxdd <= OUT_MAX_DOUBLE_PRECISION);
   stringbuffer_aprintf(sb, "\"pcid\":%u,", box->pcid);
   stringbuffer_append_len(sb, "\"bbox\":[[", 9);
-  stringbuffer_append_double(sb, box->xmin, precision);
+  stringbuffer_append_double(sb, box->xmin, maxdd);
   stringbuffer_append_char(sb, ',');
-  stringbuffer_append_double(sb, box->ymin, precision);
+  stringbuffer_append_double(sb, box->ymin, maxdd);
   bool hasz = MEOS_FLAGS_GET_Z(box->flags);
   if (hasz)
   {
     stringbuffer_append_char(sb, ',');
-    stringbuffer_append_double(sb, box->zmin, precision);
+    stringbuffer_append_double(sb, box->zmin, maxdd);
   }
   stringbuffer_append_len(sb, "],[", 3);
-  stringbuffer_append_double(sb, box->xmax, precision);
+  stringbuffer_append_double(sb, box->xmax, maxdd);
   stringbuffer_append_char(sb, ',');
-  stringbuffer_append_double(sb, box->ymax, precision);
+  stringbuffer_append_double(sb, box->ymax, maxdd);
   if (hasz)
   {
     stringbuffer_append_char(sb, ',');
-    stringbuffer_append_double(sb, box->zmax, precision);
+    stringbuffer_append_double(sb, box->zmax, maxdd);
   }
   stringbuffer_append_len(sb, "]],", 3);
   tstzspan_as_mfjson_sb(sb, &box->period);
@@ -835,7 +836,7 @@ tpcbox_as_mfjson_sb(stringbuffer_t *sb, const TPCBox *box, int precision)
  */
 static bool
 bbox_as_mfjson_sb(stringbuffer_t *sb, MeosType temptype, const bboxunion *box,
-  int precision)
+  int maxdd)
 {
   assert(temporal_type(temptype));
   switch (temptype)
@@ -847,7 +848,7 @@ bbox_as_mfjson_sb(stringbuffer_t *sb, MeosType temptype, const bboxunion *box,
     case T_TBIGINT:
     case T_TINT:
     case T_TFLOAT:
-      tbox_as_mfjson_sb(sb, (TBox *) box, precision);
+      tbox_as_mfjson_sb(sb, (TBox *) box, maxdd);
       break;
     /* A temporal cell is bounded by the spatiotemporal box of its cells */
 #if H3
@@ -876,12 +877,12 @@ bbox_as_mfjson_sb(stringbuffer_t *sb, MeosType temptype, const bboxunion *box,
 #if RGEO
     case T_TRGEOMETRY:
 #endif
-      stbox_as_mfjson_sb(sb, (STBox *) box, precision);
+      stbox_as_mfjson_sb(sb, (STBox *) box, maxdd);
       break;
 #if POINTCLOUD
     case T_TPCPOINT:
     case T_TPCPATCH:
-      tpcbox_as_mfjson_sb(sb, (const TPCBox *) box, precision);
+      tpcbox_as_mfjson_sb(sb, (const TPCBox *) box, maxdd);
       break;
 #endif
     default: /* Error! */
@@ -987,13 +988,46 @@ temptype_as_mfjson_sb(stringbuffer_t *sb, MeosType temptype)
 
 /*****************************************************************************/
 
+#if RGEO
+/**
+ * @brief Return the GeoJSON representation of the reference geometry of a
+ * temporal rigid geometry
+ * @details GeoJSON states no polyhedral surface, so a surface is written as
+ * the multipolygon of its faces, which the MF-JSON input of a temporal rigid
+ * geometry reads back as a polyhedral surface
+ */
+static char *
+trgeo_geom_as_geojson(const GSERIALIZED *gs, int maxdd, size_t *size_out)
+{
+  if (gserialized_get_type(gs) != POLYHEDRALSURFACETYPE)
+    return geo_as_geojson(gs, 0, maxdd, NULL, size_out);
+  LWPSURFACE *psurf = (LWPSURFACE *) lwgeom_from_gserialized(gs);
+  LWMPOLY *mpoly = lwmpoly_construct_empty(psurf->srid,
+    FLAGS_GET_Z(psurf->flags), FLAGS_GET_M(psurf->flags));
+  for (uint32_t i = 0; i < psurf->ngeoms; i++)
+    mpoly = lwmpoly_add_lwpoly(mpoly, psurf->geoms[i]);
+  GSERIALIZED *faces = geo_serialize((LWGEOM *) mpoly);
+  /* The faces belong to the surface, so only the multipolygon, with the
+   * bounding box its serialization adds, is freed */
+  if (mpoly->bbox)
+    lwfree(mpoly->bbox);
+  if (mpoly->geoms)
+    lwfree(mpoly->geoms);
+  lwfree(mpoly);
+  lwgeom_free((LWGEOM *) psurf);
+  char *result = geo_as_geojson(faces, 0, maxdd, NULL, size_out);
+  pfree(faces);
+  return result;
+}
+#endif /* RGEO */
+
 /**
  * @brief Write into the buffer a temporal instant in the MF-JSON
  * representation
  */
 static bool
 tinstant_as_mfjson_sb(stringbuffer_t *sb, const TInstant *inst,
-  const bboxunion *bbox, int precision, const char *srs)
+  const bboxunion *bbox, int maxdd, const char *srs)
 {
   size_t size_out;
   bool success = temptype_as_mfjson_sb(sb, inst->temptype);
@@ -1004,7 +1038,7 @@ tinstant_as_mfjson_sb(stringbuffer_t *sb, const TInstant *inst,
     srs_as_mfjson_sb(sb, srs);
   if (bbox)
   {
-    success = bbox_as_mfjson_sb(sb, inst->temptype, bbox, precision);
+    success = bbox_as_mfjson_sb(sb, inst->temptype, bbox, maxdd);
     /* Propagate errors up */
     if (! success)
       return false;
@@ -1012,13 +1046,13 @@ tinstant_as_mfjson_sb(stringbuffer_t *sb, const TInstant *inst,
   if (tpoint_type(inst->temptype))
   {
     stringbuffer_append_len(sb, "\"coordinates\":[", 15);
-    coordinates_as_mfjson_sb(sb, inst, precision);
+    coordinates_as_mfjson_sb(sb, inst, maxdd);
   }
   else if (tgeo_type(inst->temptype))
   {
     const GSERIALIZED *gs = DatumGetGserializedP(tinstant_value_p(inst));
     /* Do not repeat the crs for the composing geometries */
-    char *str = geo_as_geojson(gs, 0, precision, NULL, &size_out);
+    char *str = geo_as_geojson(gs, 0, maxdd, NULL, &size_out);
     stringbuffer_aprintf(sb, "\"values\":[%s", str);
     pfree(str);
   }
@@ -1026,26 +1060,26 @@ tinstant_as_mfjson_sb(stringbuffer_t *sb, const TInstant *inst,
   else if (inst->temptype == T_TCBUFFER)
   {
     stringbuffer_append_len(sb, "\"values\":[", 10);
-    cbuffer_as_mfjson_sb(sb, DatumGetCbufferP(tinstant_value_p(inst)), precision);
+    cbuffer_as_mfjson_sb(sb, DatumGetCbufferP(tinstant_value_p(inst)), maxdd);
   }
 #endif /* CBUFFER */
 #if NPOINT
   else if (inst->temptype == T_TNPOINT)
   {
     stringbuffer_append_len(sb, "\"values\":[", 10);
-    npoint_as_mfjson_sb(sb, DatumGetNpointP(tinstant_value_p(inst)), precision);
+    npoint_as_mfjson_sb(sb, DatumGetNpointP(tinstant_value_p(inst)), maxdd);
   }
 #endif /* NPOINT */
 #if POINTCLOUD
   else if (inst->temptype == T_TPCPOINT)
   {
     stringbuffer_append_len(sb, "\"coordinates\":[", 15);
-    tpcpoint_coordinates_as_mfjson_sb(sb, inst, precision);
+    tpcpoint_coordinates_as_mfjson_sb(sb, inst, maxdd);
   }
   else if (inst->temptype == T_TPCPATCH)
   {
     stringbuffer_append_len(sb, "\"values\":[", 10);
-    if (! tpcpatch_as_mfjson_sb(sb, inst, precision))
+    if (! tpcpatch_as_mfjson_sb(sb, inst, maxdd))
       return false;
   }
 #endif /* POINTCLOUD */
@@ -1054,7 +1088,7 @@ tinstant_as_mfjson_sb(stringbuffer_t *sb, const TInstant *inst,
   {
     /* Do not repeat the crs for the composing geometries */
     stringbuffer_append_len(sb, "\"values\":[", 10);
-    pose_as_json_sb(sb, DatumGetPoseP(tinstant_value_p(inst)), precision);
+    pose_as_json_sb(sb, DatumGetPoseP(tinstant_value_p(inst)), maxdd);
   }
 #endif /* POSE */
 #if RGEO
@@ -1062,19 +1096,19 @@ tinstant_as_mfjson_sb(stringbuffer_t *sb, const TInstant *inst,
   {
     /* Do not repeat the crs for the composing geometries */
     stringbuffer_append_len(sb, "\"geometry\":", 11);
-    const GSERIALIZED *gs = trgeoinst_geom_p(inst);
-    char *str = geo_as_geojson(gs, 0, precision, NULL, &size_out);
+    char *str = trgeo_geom_as_geojson(trgeoinst_geom_p(inst), maxdd,
+      &size_out);
     stringbuffer_aprintf(sb, "%s,", str);
     pfree(str);
     stringbuffer_append_len(sb, "\"values\":[", 10);
-    pose_as_json_sb(sb, DatumGetPoseP(tinstant_value_p(inst)), precision);
+    pose_as_json_sb(sb, DatumGetPoseP(tinstant_value_p(inst)), maxdd);
   }
 #endif /* RGEO */
   else
   {
     stringbuffer_append_len(sb, "\"values\":[", 10);
     success = temporal_base_as_mfjson_sb(sb, tinstant_value_p(inst),
-      inst->temptype, precision);
+      inst->temptype, maxdd);
     /* Propagate errors up */
     if (! success)
       return false;
@@ -1099,7 +1133,7 @@ tinstant_as_mfjson_sb(stringbuffer_t *sb, const TInstant *inst,
  */
 static bool
 tsequence_as_mfjson_sb(stringbuffer_t *sb, const TSequence *seq,
-  const bboxunion *box, int precision, const char *srs)
+  const bboxunion *box, int maxdd, const char *srs)
 {
   size_t size_out;
   bool success = temptype_as_mfjson_sb(sb, seq->temptype);
@@ -1110,7 +1144,7 @@ tsequence_as_mfjson_sb(stringbuffer_t *sb, const TSequence *seq,
     srs_as_mfjson_sb(sb, srs);
   if (box)
   {
-    success = bbox_as_mfjson_sb(sb, seq->temptype, box, precision);
+    success = bbox_as_mfjson_sb(sb, seq->temptype, box, maxdd);
     /* Propagate errors up */
     if (! success)
       return false;
@@ -1125,8 +1159,8 @@ tsequence_as_mfjson_sb(stringbuffer_t *sb, const TSequence *seq,
   else if (seq->temptype == T_TRGEOMETRY)
   {
     stringbuffer_append_len(sb, "\"geometry\":", 11);
-    const GSERIALIZED *gs = trgeoseq_geom_p(seq);
-    char *str = geo_as_geojson(gs, 0, precision, NULL, &size_out);
+    char *str = trgeo_geom_as_geojson(trgeoseq_geom_p(seq), maxdd,
+      &size_out);
     stringbuffer_aprintf(sb, "%s,\"values\":[", str);
     pfree(str);
   }
@@ -1140,33 +1174,33 @@ tsequence_as_mfjson_sb(stringbuffer_t *sb, const TSequence *seq,
       stringbuffer_append_char(sb, ',');
     inst = TSEQUENCE_INST_N(seq, i);
     if (tpoint_type(inst->temptype))
-      coordinates_as_mfjson_sb(sb, inst, precision);
+      coordinates_as_mfjson_sb(sb, inst, maxdd);
     else if (tgeo_type(inst->temptype))
     {
       const GSERIALIZED *gs = DatumGetGserializedP(tinstant_value_p(inst));
       /* Do not repeat the crs for the composing geometries */
-      char *str = geo_as_geojson(gs, 0, precision, NULL, &size_out);
+      char *str = geo_as_geojson(gs, 0, maxdd, NULL, &size_out);
       stringbuffer_aprintf(sb, "%s", str);
       pfree(str);
     }
 #if CBUFFER
     else if (inst->temptype == T_TCBUFFER)
     {
-      cbuffer_as_mfjson_sb(sb, DatumGetCbufferP(tinstant_value_p(inst)), precision);
+      cbuffer_as_mfjson_sb(sb, DatumGetCbufferP(tinstant_value_p(inst)), maxdd);
     }
 #endif /* CBUFFER */
 #if NPOINT
     else if (inst->temptype == T_TNPOINT)
     {
-      npoint_as_mfjson_sb(sb, DatumGetNpointP(tinstant_value_p(inst)), precision);
+      npoint_as_mfjson_sb(sb, DatumGetNpointP(tinstant_value_p(inst)), maxdd);
     }
 #endif /* NPOINT */
 #if POINTCLOUD
     else if (inst->temptype == T_TPCPOINT)
-      tpcpoint_coordinates_as_mfjson_sb(sb, inst, precision);
+      tpcpoint_coordinates_as_mfjson_sb(sb, inst, maxdd);
     else if (inst->temptype == T_TPCPATCH)
     {
-      if (! tpcpatch_as_mfjson_sb(sb, inst, precision))
+      if (! tpcpatch_as_mfjson_sb(sb, inst, maxdd))
         return false;
     }
 #endif /* POINTCLOUD */
@@ -1174,21 +1208,21 @@ tsequence_as_mfjson_sb(stringbuffer_t *sb, const TSequence *seq,
     else if (inst->temptype == T_TPOSE)
     {
       /* Do not repeat the crs for the composing geometries */
-      pose_as_json_sb(sb, DatumGetPoseP(tinstant_value_p(inst)), precision);
+      pose_as_json_sb(sb, DatumGetPoseP(tinstant_value_p(inst)), maxdd);
     }
 #endif /* POSE */
 #if RGEO
     else if (inst->temptype == T_TRGEOMETRY)
     {
       /* Do not repeat the crs of the reference geometry for the instants */
-      pose_as_json_sb(sb, DatumGetPoseP(tinstant_value_p(inst)), precision);
+      pose_as_json_sb(sb, DatumGetPoseP(tinstant_value_p(inst)), maxdd);
     }
 #endif /* RGEO */
 
     else
     {
       success = temporal_base_as_mfjson_sb(sb, tinstant_value_p(inst),
-        inst->temptype, precision);
+        inst->temptype, maxdd);
       /* Propagate errors up */
       if (! success)
         return false;
@@ -1228,7 +1262,7 @@ tsequence_as_mfjson_sb(stringbuffer_t *sb, const TSequence *seq,
  */
 static bool
 tsequenceset_as_mfjson_sb(stringbuffer_t *sb, const TSequenceSet *ss,
-  const bboxunion *box, int precision, const char *srs)
+  const bboxunion *box, int maxdd, const char *srs)
 {
   size_t size_out;
   bool success = temptype_as_mfjson_sb(sb, ss->temptype);
@@ -1239,7 +1273,7 @@ tsequenceset_as_mfjson_sb(stringbuffer_t *sb, const TSequenceSet *ss,
     srs_as_mfjson_sb(sb, srs);
   if (box)
   {
-    success = bbox_as_mfjson_sb(sb, ss->temptype, box, precision);
+    success = bbox_as_mfjson_sb(sb, ss->temptype, box, maxdd);
     /* Propagate errors up */
     if (! success)
       return false;
@@ -1249,7 +1283,7 @@ tsequenceset_as_mfjson_sb(stringbuffer_t *sb, const TSequenceSet *ss,
   if (ss->temptype == T_TRGEOMETRY)
   {
     stringbuffer_append_len(sb, "\"geometry\":", 11);
-    char *str = geo_as_geojson(trgeoseqset_geom_p(ss), 0, precision, NULL,
+    char *str = trgeo_geom_as_geojson(trgeoseqset_geom_p(ss), maxdd,
       &size_out);
     stringbuffer_aprintf(sb, "%s,", str);
     pfree(str);
@@ -1277,33 +1311,33 @@ tsequenceset_as_mfjson_sb(stringbuffer_t *sb, const TSequenceSet *ss,
         stringbuffer_append_char(sb, ',');
       inst = TSEQUENCE_INST_N(seq, j);
       if (tpoint_type(inst->temptype))
-        coordinates_as_mfjson_sb(sb, inst, precision);
+        coordinates_as_mfjson_sb(sb, inst, maxdd);
       else if (tgeo_type(inst->temptype))
       {
         const GSERIALIZED *gs = DatumGetGserializedP(tinstant_value_p(inst));
         /* Do not repeat the crs for the composing geometries */
-        char *str = geo_as_geojson(gs, 0, precision, NULL, &size_out);
+        char *str = geo_as_geojson(gs, 0, maxdd, NULL, &size_out);
         stringbuffer_aprintf(sb, "%s", str);
         pfree(str);
       }
 #if CBUFFER
       else if (inst->temptype == T_TCBUFFER)
       {
-        cbuffer_as_mfjson_sb(sb, DatumGetCbufferP(tinstant_value_p(inst)), precision);
+        cbuffer_as_mfjson_sb(sb, DatumGetCbufferP(tinstant_value_p(inst)), maxdd);
       }
 #endif /* CBUFFER */
 #if NPOINT
       else if (inst->temptype == T_TNPOINT)
       {
-        npoint_as_mfjson_sb(sb, DatumGetNpointP(tinstant_value_p(inst)), precision);
+        npoint_as_mfjson_sb(sb, DatumGetNpointP(tinstant_value_p(inst)), maxdd);
       }
 #endif /* NPOINT */
 #if POINTCLOUD
       else if (inst->temptype == T_TPCPOINT)
-        tpcpoint_coordinates_as_mfjson_sb(sb, inst, precision);
+        tpcpoint_coordinates_as_mfjson_sb(sb, inst, maxdd);
       else if (inst->temptype == T_TPCPATCH)
       {
-        if (! tpcpatch_as_mfjson_sb(sb, inst, precision))
+        if (! tpcpatch_as_mfjson_sb(sb, inst, maxdd))
           return false;
       }
 #endif /* POINTCLOUD */
@@ -1311,20 +1345,20 @@ tsequenceset_as_mfjson_sb(stringbuffer_t *sb, const TSequenceSet *ss,
       else if (inst->temptype == T_TPOSE)
       {
         /* Do not repeat the crs for the composing geometries */
-        pose_as_json_sb(sb, DatumGetPoseP(tinstant_value_p(inst)), precision);
+        pose_as_json_sb(sb, DatumGetPoseP(tinstant_value_p(inst)), maxdd);
       }
 #endif /* POSE */
 #if RGEO
       else if (inst->temptype == T_TRGEOMETRY)
       {
         /* Do not repeat the crs of the reference geometry for the instants */
-        pose_as_json_sb(sb, DatumGetPoseP(tinstant_value_p(inst)), precision);
+        pose_as_json_sb(sb, DatumGetPoseP(tinstant_value_p(inst)), maxdd);
       }
 #endif /* RGEO */
       else
       {
         success = temporal_base_as_mfjson_sb(sb, tinstant_value_p(inst),
-          inst->temptype, precision);
+          inst->temptype, maxdd);
         /* Propagate errors up */
         if (! success)
           return false;
@@ -1374,7 +1408,7 @@ tsequenceset_as_mfjson_sb(stringbuffer_t *sb, const TSequenceSet *ss,
  * @param[in] temp Temporal value
  * @param[in] option Option
  * @param[in] flags Flags
- * @param[in] precision Number of decimal digits, of which at most
+ * @param[in] maxdd Number of decimal digits, of which at most
  * #OUT_DEFAULT_DECIMAL_DIGITS are written. It is only used when the base type
  * has floating point components, such as tfloat or tgeometry
  * @param[in] srs Name of the coordinate reference system, which the output
@@ -1386,21 +1420,19 @@ tsequenceset_as_mfjson_sb(stringbuffer_t *sb, const TSequenceSet *ss,
  */
 char *
 temporal_as_mfjson(const Temporal *temp, int option, int flags,
-  int precision, const char *srs, size_t *size_out)
+  int maxdd, const char *srs, size_t *size_out)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(size_out, NULL);
   VALIDATE_NOT_NULL(temp, NULL);
-  if (! ensure_not_negative(precision))
+  if (! ensure_not_negative(maxdd))
     return NULL;
-  if (precision > OUT_DEFAULT_DECIMAL_DIGITS)
-    precision = OUT_DEFAULT_DECIMAL_DIGITS;
+  if (maxdd > OUT_DEFAULT_DECIMAL_DIGITS)
+    maxdd = OUT_DEFAULT_DECIMAL_DIGITS;
   bool with_bbox = (option & 1) != 0;
 
-#if MEOS
   /* Name the coordinate reference system of a spatial value of known SRID
-   * where the caller names none, as the PostgreSQL function asMFJSON names
-   * it from the table spatial_ref_sys before calling this function */
+   * where the caller names none, from the PROJ cache */
   if (! srs && tspatial_type(temp->temptype))
   {
     int32_t srid = tspatial_srid(temp);
@@ -1411,7 +1443,6 @@ temporal_as_mfjson(const Temporal *temp, int option, int flags,
         return NULL;
     }
   }
-#endif /* MEOS */
 
   /* Get bounding box if needed */
   const bboxunion *box = NULL;
@@ -1430,15 +1461,15 @@ temporal_as_mfjson(const Temporal *temp, int option, int flags,
   switch (temp->subtype)
   {
     case TINSTANT:
-      res = tinstant_as_mfjson_sb(sb, (TInstant *) temp, box, precision, srs);
+      res = tinstant_as_mfjson_sb(sb, (TInstant *) temp, box, maxdd, srs);
       break;
     case TSEQUENCE:
-      res = tsequence_as_mfjson_sb(sb, (TSequence *) temp, box, precision, 
+      res = tsequence_as_mfjson_sb(sb, (TSequence *) temp, box, maxdd, 
         srs);
       break;
     default: /* TSEQUENCESET */
       res = tsequenceset_as_mfjson_sb(sb, (TSequenceSet *) temp, box,
-        precision, srs);
+        maxdd, srs);
   }
   /* Convert the string buffer to a C string */
   char *result = ! res ? NULL : stringbuffer_getstringcopy(sb);
@@ -1617,36 +1648,35 @@ nsegment_to_wkb_size(const Nsegment *ns, uint8_t variant)
 
 #if POINTCLOUD
 /**
- * @brief Return the size in bytes of a pgPointCloud pcpoint / pcpatch in the
- * Well-Known Binary (WKB) representation
- * @details The encoding is intentionally minimal: the entire varlena body (i.e.
- * pcid + payload) is written length-prefixed. The full length is kept even for
- * a pcpoint, whose trailing bytes are pgpointcloud's struct-tail padding (see
- * the note in pointcloud/pcpoint.c): shrinking the length would make @c
- * pcvarlena_from_wkb_state (type_in.c) allocate a varlena pgpointcloud's own
- * point deserializer no longer recognizes.
- * @c pcpoint_to_wkb_buf writes that padding as zeros instead, as the
- * constructors store it, so two byte-equal pcpoints always agree on their
- * WKB. The schema for the @c pcid is resolved out-of-band (pgpointcloud's
- * @c pointcloud_formats catalog, via the @c meos_pc_schema_fn hook
- * installed at backend startup), so it is not embedded in the WKB. This
- * makes the encoding fine for @c COPY @c BINARY round-trips inside a
- * database, but assumes the receiver can resolve @c pcid against the
- * same catalog. Cross-cluster portability is a separate concern handled
- * by an optional schema-embedding flag bit (not yet implemented).
+ * @brief Return the size in bytes of a pcpoint or a pcpatch in the Well-Known
+ * Binary (WKB) representation
+ * @details The WKB is the one of pgPointCloud, in the byte order the variant
+ * states: the endian flag, the pcid and the data, under the schema of the
+ * pcid, which the WKB does not carry. As a component of a set or of a
+ * temporal value it is preceded by its size (@p int32), so that a reader
+ * passes over it without the schema. The size of a pcpatch depends on the
+ * byte order when a dimension is compressed by zlib, so the WKB is written
+ * to measure it.
+ * @param[in] value Value
+ * @param[in] type Type of the value, @c T_PCPOINT or @c T_PCPATCH
+ * @param[in] variant Output variant
+ * @param[in] component True when the value is a component of another one
+ * @errval SIZE_MAX
  */
 static size_t
-pcpoint_to_wkb_size(const Pcpoint *pt, uint8_t variant)
+pcvalue_to_wkb_size(Datum value, MeosType type, uint8_t variant,
+  bool component)
 {
-  (void) variant;
-  /* int32 body length + body bytes */
-  return MEOS_WKB_INT4_SIZE + (VARSIZE(pt) - VARHDRSZ);
-}
-static size_t
-pcpatch_to_wkb_size(const Pcpatch *pa, uint8_t variant)
-{
-  (void) variant;
-  return MEOS_WKB_INT4_SIZE + (VARSIZE(pa) - VARHDRSZ);
+  size_t size;
+  uint8_t *wkb = (type == T_PCPOINT) ?
+    pcpoint_to_wkb_bytes((const Pcpoint *) DatumGetPointer(value), variant,
+      &size) :
+    pcpatch_to_wkb_bytes((const Pcpatch *) DatumGetPointer(value), variant,
+      &size);
+  if (! wkb)
+    return SIZE_MAX;
+  pfree(wkb);
+  return component ? MEOS_WKB_INT4_SIZE + size : size;
 }
 #endif /* POINTCLOUD */
 
@@ -1771,11 +1801,8 @@ base_to_wkb_size(Datum value, MeosType basetype, uint8_t variant)
 #endif /* NPOINT */
 #if POINTCLOUD
     case T_PCPOINT:
-      return pcpoint_to_wkb_size((const Pcpoint *) DatumGetPointer(value),
-        variant);
     case T_PCPATCH:
-      return pcpatch_to_wkb_size((const Pcpatch *) DatumGetPointer(value),
-        variant);
+      return pcvalue_to_wkb_size(value, basetype, variant, true);
 #endif /* POINTCLOUD */
 #if POSE
     case T_POSE:
@@ -2080,6 +2107,8 @@ datum_to_wkb_body_size(Datum value, MeosType type, uint8_t variant)
 #if POINTCLOUD
   if (type == T_TPCBOX)
     return tpcbox_to_wkb_size((TPCBox *) DatumGetPointer(value), variant);
+  if (type == T_PCPOINT || type == T_PCPATCH)
+    return pcvalue_to_wkb_size(value, type, variant, false);
 #endif /* POINTCLOUD */
 #if CBUFFER
   if (type == T_CBUFFER)
@@ -2691,9 +2720,8 @@ posechain_to_wkb_buf(const PoseChain *pc, uint8_t *buf, uint8_t variant,
 #if POINTCLOUD
 /**
  * @brief Emit @p body_len bytes from @p src into @p buf, hex-encoding when
- * @c WKB_HEX is requested. Used for the opaque varlena payload of
- * pcpoint / pcpatch where each byte must be preserved verbatim (no
- * endian swap, since the contents are pgPointCloud's own format).
+ * @c WKB_HEX is requested. Used for the pgPointCloud WKB of a pcpoint or a
+ * pcpatch, already written in the byte order of the variant.
  */
 static uint8_t *
 opaque_bytes_to_wkb_buf(const uint8_t *src, size_t body_len, uint8_t *buf,
@@ -2713,41 +2741,34 @@ opaque_bytes_to_wkb_buf(const uint8_t *src, size_t body_len, uint8_t *buf,
 }
 
 /**
- * @brief Write into the buffer a pgPointCloud pcpoint in the Well-Known Binary
- * (WKB) representation: int32 body length + body bytes
- * @details The body comprises everything after the varlena header: pcid +
- * dimension payload. The trailing bytes past the meaningful prefix are
- * pgpointcloud's struct-tail padding, which its constructor leaves
- * uninitialized (see the note in pointcloud/pcpoint.c). They are written as
- * zeros, as the constructors store them, instead of copied verbatim, so that
- * two pcpoints holding the same point always produce the same WKB. The full
- * body length is still written, matching what
- * @c pcvarlena_from_wkb_state (type_in.c) needs to rebuild a varlena of
- * the size pgpointcloud's own deserializer expects.
+ * @brief Write into the buffer a pcpoint or a pcpatch in the Well-Known
+ * Binary (WKB) representation
+ * @details The WKB is the one of pgPointCloud in the byte order the variant
+ * states, preceded by its size as a component, as #pcvalue_to_wkb_size
+ * states
+ * @param[in] value Value
+ * @param[in] type Type of the value, @c T_PCPOINT or @c T_PCPATCH
+ * @param[out] buf Output buffer
+ * @param[in] variant Output variant
+ * @param[in] component True when the value is a component of another one
  */
 static uint8_t *
-pcpoint_to_wkb_buf(const Pcpoint *pt, uint8_t *buf, uint8_t variant)
+pcvalue_to_wkb_buf(Datum value, MeosType type, uint8_t *buf, uint8_t variant,
+  bool component)
 {
-  size_t body_len = VARSIZE(pt) - VARHDRSZ;
-  size_t meaningful_len = pcpoint_meaningful_size(pt) - VARHDRSZ;
-  assert(meaningful_len <= body_len);
-  buf = int32_to_wkb_buf((int32) body_len, buf, variant);
-  buf = opaque_bytes_to_wkb_buf((const uint8_t *) VARDATA(pt), meaningful_len,
-    buf, variant);
-  for (size_t i = meaningful_len; i < body_len; i++)
-  {
-    uint8_t zero = 0;
-    buf = opaque_bytes_to_wkb_buf(&zero, 1, buf, variant);
-  }
+  size_t size;
+  uint8_t *wkb = (type == T_PCPOINT) ?
+    pcpoint_to_wkb_bytes((const Pcpoint *) DatumGetPointer(value), variant,
+      &size) :
+    pcpatch_to_wkb_bytes((const Pcpatch *) DatumGetPointer(value), variant,
+      &size);
+  if (! wkb)
+    return NULL;
+  if (component)
+    buf = int32_to_wkb_buf((int) size, buf, variant);
+  buf = opaque_bytes_to_wkb_buf(wkb, size, buf, variant);
+  pfree(wkb);
   return buf;
-}
-static uint8_t *
-pcpatch_to_wkb_buf(const Pcpatch *pa, uint8_t *buf, uint8_t variant)
-{
-  size_t body_len = VARSIZE(pa) - VARHDRSZ;
-  buf = int32_to_wkb_buf((int32) body_len, buf, variant);
-  return opaque_bytes_to_wkb_buf((const uint8_t *) VARDATA(pa), body_len,
-    buf, variant);
 }
 #endif /* POINTCLOUD */
 
@@ -2864,12 +2885,8 @@ base_to_wkb_buf(Datum value, MeosType basetype, uint8_t *buf,
 #endif /* NPOINT */
 #if POINTCLOUD
     case T_PCPOINT:
-      buf = pcpoint_to_wkb_buf((const Pcpoint *) DatumGetPointer(value),
-        buf, variant);
-      break;
     case T_PCPATCH:
-      buf = pcpatch_to_wkb_buf((const Pcpatch *) DatumGetPointer(value),
-        buf, variant);
+      buf = pcvalue_to_wkb_buf(value, basetype, buf, variant, true);
       break;
 #endif /* POINTCLOUD */
 #if POSE
@@ -3549,6 +3566,8 @@ datum_to_wkb_buf(Datum value, MeosType type, uint8_t *buf, uint8_t variant)
 #if POINTCLOUD
   else if (type == T_TPCBOX)
     buf = tpcbox_to_wkb_buf((TPCBox *) DatumGetPointer(value), buf, variant);
+  else if (type == T_PCPOINT || type == T_PCPATCH)
+    buf = pcvalue_to_wkb_buf(value, type, buf, variant, false);
 #endif /* POINTCLOUD */
 #if CBUFFER
   else if (type == T_CBUFFER)
@@ -3625,7 +3644,7 @@ datum_as_wkb(Datum value, MeosType type, uint8_t variant, size_t *size_out)
 
   /* Calculate the required size of the output buffer */
   buf_size = datum_to_wkb_size(value, type, variant);
-  if (buf_size == 0)
+  if (buf_size == 0 || buf_size == SIZE_MAX)
   {
     meos_error(ERROR, MEOS_ERR_WKB_OUTPUT,
       "Error calculating output WKB buffer size.");
@@ -3842,17 +3861,17 @@ spanset_as_hexwkb(const SpanSet *ss, uint8_t variant, size_t *size_out)
 /**
  * @ingroup meos_box_inout
  * @brief Return the Well-Known Binary (WKB) representation of a temporal box
- * @param[in] box Temporal box
+ * @param[in] bbox Temporal box
  * @param[in] variant Output variant
  * @param[out] size_out Size of the output
  * @csqlfn #Tbox_send(), #Tbox_as_wkb()
  */
 uint8_t *
-tbox_as_wkb(const TBox *box, uint8_t variant, size_t *size_out)
+tbox_as_wkb(const TBox *bbox, uint8_t variant, size_t *size_out)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL); VALIDATE_NOT_NULL(size_out, NULL);
-  return datum_as_wkb(PointerGetDatum(box), T_TBOX, variant,
+  VALIDATE_NOT_NULL(bbox, NULL); VALIDATE_NOT_NULL(size_out, NULL);
+  return datum_as_wkb(PointerGetDatum(bbox), T_TBOX, variant,
     size_out);
 }
 
@@ -3860,17 +3879,17 @@ tbox_as_wkb(const TBox *box, uint8_t variant, size_t *size_out)
  * @ingroup meos_box_inout
  * @brief Return the ASCII hex-encoded Well-Known Binary (HexWKB)
  * representation of a temporal box
- * @param[in] box Temporal box
+ * @param[in] bbox Temporal box
  * @param[in] variant Output variant
  * @param[out] size_out Size of the output
  * @csqlfn #Tbox_as_hexwkb()
  */
 char *
-tbox_as_hexwkb(const TBox *box, uint8_t variant, size_t *size_out)
+tbox_as_hexwkb(const TBox *bbox, uint8_t variant, size_t *size_out)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL); VALIDATE_NOT_NULL(size_out, NULL);
-  return (char *) datum_as_wkb(PointerGetDatum(box), T_TBOX,
+  VALIDATE_NOT_NULL(bbox, NULL); VALIDATE_NOT_NULL(size_out, NULL);
+  return (char *) datum_as_wkb(PointerGetDatum(bbox), T_TBOX,
     variant | (uint8_t) WKB_HEX, size_out);
 }
 

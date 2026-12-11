@@ -112,16 +112,16 @@ CREATE FUNCTION tposeFromGeoPose(text)
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 -- conformance:      0 = Basic-Quaternion (default), 1 = Basic-YPR, 2 = Advanced
--- maxdecimaldigits: significant digits to keep; -1 = lossless
+-- maxdecimaldigits: maximum number of decimal digits
 CREATE FUNCTION asGeoPose(tpose, conformance integer DEFAULT 0,
-    maxdecimaldigits integer DEFAULT -1)
+    maxdecimaldigits integer DEFAULT 15)
   RETURNS text
   AS 'MODULE_PATHNAME', 'Tpose_as_geopose'
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 -- A stream written as one document: the header that opens it and every
 -- element it carries.
-CREATE FUNCTION asGeoPoseStream(tpose, maxdecimaldigits integer DEFAULT -1)
+CREATE FUNCTION asGeoPoseStream(tpose, maxdecimaldigits integer DEFAULT 15)
   RETURNS text
   AS 'MODULE_PATHNAME', 'Tpose_as_geopose_stream'
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
@@ -129,13 +129,13 @@ CREATE FUNCTION asGeoPoseStream(tpose, maxdecimaldigits integer DEFAULT -1)
 -- The two documents a stream engine writes one at a time: the header once,
 -- then an element for each instant of the temporal pose as it arrives.
 CREATE FUNCTION asGeoPoseStreamHeader(tpose,
-    maxdecimaldigits integer DEFAULT -1)
+    maxdecimaldigits integer DEFAULT 15)
   RETURNS text
   AS 'MODULE_PATHNAME', 'Tpose_as_geopose_stream_header'
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE FUNCTION asGeoPoseStreamElement(tpose, tpose,
-    maxdecimaldigits integer DEFAULT -1)
+    maxdecimaldigits integer DEFAULT 15)
   RETURNS text
   AS 'MODULE_PATHNAME', 'Tpose_as_geopose_stream_element'
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
@@ -528,16 +528,22 @@ CREATE FUNCTION tposeInst(tpose)
   RETURNS tpose
   AS 'MODULE_PATHNAME', 'Temporal_as_tinstant'
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
--- The function is not strict
-CREATE FUNCTION tposeSeq(tpose, text DEFAULT NULL)
+CREATE FUNCTION tposeSeq(tpose)
   RETURNS tpose
   AS 'MODULE_PATHNAME', 'Temporal_as_tsequence'
-  LANGUAGE C IMMUTABLE PARALLEL SAFE;
--- The function is not strict
-CREATE FUNCTION tposeSeqSet(tpose, text DEFAULT NULL)
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION tposeSeq(tpose, text)
+  RETURNS tpose
+  AS 'MODULE_PATHNAME', 'Temporal_as_tsequence'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION tposeSeqSet(tpose)
   RETURNS tpose
   AS 'MODULE_PATHNAME', 'Temporal_as_tsequenceset'
-  LANGUAGE C IMMUTABLE PARALLEL SAFE;
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION tposeSeqSet(tpose, text)
+  RETURNS tpose
+  AS 'MODULE_PATHNAME', 'Temporal_as_tsequenceset'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE FUNCTION setInterp(tpose, text)
   RETURNS tpose
@@ -578,6 +584,24 @@ CREATE FUNCTION scaleTime(tpose, interval)
 CREATE FUNCTION shiftScaleTime(tpose, interval, interval)
   RETURNS tpose
   AS 'MODULE_PATHNAME', 'Temporal_shift_scale_time'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION occurrence(tpose, ref timestamptz, origin timestamptz)
+  RETURNS tpose
+  AS 'MODULE_PATHNAME', 'Temporal_occurrence'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION occurrenceOrigins(tpose, ref timestamptz, origins tstzset,
+  period tstzspan)
+  RETURNS tstzset
+  AS 'MODULE_PATHNAME', 'Temporal_occurrence_origins'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION occurrences(tpose, ref timestamptz, origins tstzset,
+  period tstzspan)
+  RETURNS TABLE(origin timestamptz, occurrence tpose)
+  AS 'MODULE_PATHNAME', 'Temporal_occurrences'
+  SUPPORT temporal_occurrences_supportfn
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 /*****************************************************************************

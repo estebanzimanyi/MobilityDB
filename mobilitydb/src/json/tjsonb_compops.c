@@ -43,6 +43,7 @@
 /* MEOS */
 #include <meos.h>
 #include <meos_json.h>
+#include "temporal/span.h"
 #include "temporal/temporal.h"
 #include "temporal/temporal_compops.h"
 #include "json/tjsonb.h"
@@ -375,6 +376,178 @@ inline Datum
 Tne_tjsonb_jsonb(PG_FUNCTION_ARGS)
 {
   return Tcomp_tjsonb_jsonb(fcinfo, &tne_tjsonb_jsonb);
+}
+
+/*****************************************************************************/
+
+/*****************************************************************************
+ * Ever/always overlaps with the bounding box of the type
+ *****************************************************************************/
+
+PGDLLEXPORT Datum Ever_overlaps_tstzspan_tjsonb(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Ever_overlaps_tstzspan_tjsonb);
+/**
+ * @ingroup mobilitydb_json_comp_ever
+ * @brief Return true if a temporal JSONB value is ever defined in a
+ * timestamptz span, as #Ever_overlaps_tstzspan_temporal answers it for the
+ * temporal types
+ * @sqlfn eOverlaps()
+ * @sqlop @p ?&&
+ */
+inline Datum
+Ever_overlaps_tstzspan_tjsonb(PG_FUNCTION_ARGS)
+{
+  return EAoverlaps_tstzspan_temporal(fcinfo, &ever_overlaps_tstzspan_temporal);
+}
+
+PGDLLEXPORT Datum Always_overlaps_tstzspan_tjsonb(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Always_overlaps_tstzspan_tjsonb);
+/**
+ * @ingroup mobilitydb_json_comp_ever
+ * @brief Return true if a temporal JSONB value is always defined in a
+ * timestamptz span, as #Always_overlaps_tstzspan_temporal answers it for the
+ * temporal types
+ * @sqlfn aOverlaps()
+ * @sqlop @p %&&
+ */
+inline Datum
+Always_overlaps_tstzspan_tjsonb(PG_FUNCTION_ARGS)
+{
+  return EAoverlaps_tstzspan_temporal(fcinfo, &always_overlaps_tstzspan_temporal);
+}
+
+PGDLLEXPORT Datum Ever_overlaps_tjsonb_tstzspan(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Ever_overlaps_tjsonb_tstzspan);
+/**
+ * @ingroup mobilitydb_json_comp_ever
+ * @brief Return true if a temporal JSONB value is ever defined in a
+ * timestamptz span, as #Ever_overlaps_temporal_tstzspan answers it for the
+ * temporal types
+ * @sqlfn eOverlaps()
+ * @sqlop @p ?&&
+ */
+inline Datum
+Ever_overlaps_tjsonb_tstzspan(PG_FUNCTION_ARGS)
+{
+  return EAoverlaps_temporal_tstzspan(fcinfo, &ever_overlaps_temporal_tstzspan);
+}
+
+PGDLLEXPORT Datum Always_overlaps_tjsonb_tstzspan(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Always_overlaps_tjsonb_tstzspan);
+/**
+ * @ingroup mobilitydb_json_comp_ever
+ * @brief Return true if a temporal JSONB value is always defined in a
+ * timestamptz span, as #Always_overlaps_temporal_tstzspan answers it for the
+ * temporal types
+ * @sqlfn aOverlaps()
+ * @sqlop @p %&&
+ */
+inline Datum
+Always_overlaps_tjsonb_tstzspan(PG_FUNCTION_ARGS)
+{
+  return EAoverlaps_temporal_tstzspan(fcinfo, &always_overlaps_temporal_tstzspan);
+}
+
+PGDLLEXPORT Datum Ever_overlaps_tstzspanset_tjsonb(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Ever_overlaps_tstzspanset_tjsonb);
+/**
+ * @ingroup mobilitydb_json_comp_ever
+ * @brief Return true if a temporal JSONB value is ever defined in a
+ * timestamptz span set, as #Ever_overlaps_tstzspanset_temporal answers it for
+ * the temporal types
+ * @sqlfn eOverlaps()
+ * @sqlop @p ?&&
+ */
+inline Datum
+Ever_overlaps_tstzspanset_tjsonb(PG_FUNCTION_ARGS)
+{
+  return EAoverlaps_tstzspanset_temporal(fcinfo,
+    &ever_overlaps_tstzspanset_temporal);
+}
+
+PGDLLEXPORT Datum Always_overlaps_tstzspanset_tjsonb(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Always_overlaps_tstzspanset_tjsonb);
+/**
+ * @ingroup mobilitydb_json_comp_ever
+ * @brief Return true if a temporal JSONB value is always defined in a
+ * timestamptz span set, as #Always_overlaps_tstzspanset_temporal answers it
+ * for the temporal types
+ * @sqlfn aOverlaps()
+ * @sqlop @p %&&
+ */
+inline Datum
+Always_overlaps_tstzspanset_tjsonb(PG_FUNCTION_ARGS)
+{
+  return EAoverlaps_tstzspanset_temporal(fcinfo,
+    &always_overlaps_tstzspanset_temporal);
+}
+
+PGDLLEXPORT Datum Ever_overlaps_tjsonb_tstzspanset(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Ever_overlaps_tjsonb_tstzspanset);
+/**
+ * @ingroup mobilitydb_json_comp_ever
+ * @brief Return true if a temporal JSONB value is ever defined in a
+ * timestamptz span set, as #Ever_overlaps_temporal_tstzspanset answers it for
+ * the temporal types
+ * @sqlfn eOverlaps()
+ * @sqlop @p ?&&
+ */
+inline Datum
+Ever_overlaps_tjsonb_tstzspanset(PG_FUNCTION_ARGS)
+{
+  return EAoverlaps_temporal_tstzspanset(fcinfo,
+    &ever_overlaps_temporal_tstzspanset);
+}
+
+PGDLLEXPORT Datum Always_overlaps_tjsonb_tstzspanset(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Always_overlaps_tjsonb_tstzspanset);
+/**
+ * @ingroup mobilitydb_json_comp_ever
+ * @brief Return true if a temporal JSONB value is always defined in a
+ * timestamptz span set, as #Always_overlaps_temporal_tstzspanset answers it
+ * for the temporal types
+ * @sqlfn aOverlaps()
+ * @sqlop @p %&&
+ */
+inline Datum
+Always_overlaps_tjsonb_tstzspanset(PG_FUNCTION_ARGS)
+{
+  return EAoverlaps_temporal_tstzspanset(fcinfo,
+    &always_overlaps_temporal_tstzspanset);
+}
+
+/*****************************************************************************/
+
+PGDLLEXPORT Datum Ever_overlaps_tjsonb_tjsonb(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Ever_overlaps_tjsonb_tjsonb);
+/**
+ * @ingroup mobilitydb_json_comp_ever
+ * @brief Return true if two temporal JSONB values are ever defined at the
+ * same time, as #Ever_overlaps_temporal_temporal answers it for the temporal
+ * types
+ * @sqlfn eOverlaps()
+ * @sqlop @p ?&&
+ */
+inline Datum
+Ever_overlaps_tjsonb_tjsonb(PG_FUNCTION_ARGS)
+{
+  return EAcomp_temporal_temporal(fcinfo, &ever_overlaps_temporal_temporal);
+}
+
+PGDLLEXPORT Datum Always_overlaps_tjsonb_tjsonb(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Always_overlaps_tjsonb_tjsonb);
+/**
+ * @ingroup mobilitydb_json_comp_ever
+ * @brief Return true if two temporal JSONB values are always defined at the
+ * same time, as #Always_overlaps_temporal_temporal answers it for the
+ * temporal types
+ * @sqlfn aOverlaps()
+ * @sqlop @p %&&
+ */
+inline Datum
+Always_overlaps_tjsonb_tjsonb(PG_FUNCTION_ARGS)
+{
+  return EAcomp_temporal_temporal(fcinfo, &always_overlaps_temporal_temporal);
 }
 
 /*****************************************************************************/

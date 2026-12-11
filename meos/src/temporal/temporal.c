@@ -42,6 +42,7 @@
 /* PostgreSQL */
 #include <postgres.h>
 #include <varatt.h>
+#include <common/int.h>
 #include <utils/float.h>
 #include <utils/jsonb.h>
 #include <utils/numeric.h>
@@ -52,6 +53,7 @@
 #include <meos_internal_geo.h>
 #include "temporal/doxygen_meos.h"
 #include "temporal/lifting.h"
+#include "temporal/set.h"
 #include "temporal/span.h"
 #include "temporal/tbox.h"
 #include <pgtypes.h>
@@ -62,6 +64,7 @@
 #include "temporal/tsequenceset.h"
 #include "temporal/type_parser.h"
 #include "temporal/type_util.h"
+#include "geo/geo_funcs.h"
 #include "geo/stbox.h"
 #include "geo/tgeo.h"
 #include "geo/tgeo_spatialfuncs.h"
@@ -70,6 +73,9 @@
 #endif
 #if NPOINT
   #include "npoint/tnpoint.h"
+#endif
+#if POINTCLOUD
+  #include "pointcloud/tpcbox.h"
 #endif
 #if POSE
   #include "pose/pose.h"
@@ -168,7 +174,7 @@ ensure_continuous_interp(const Temporal *temp)
   assert(temptype_subtype(temp->subtype));
   if (temp->subtype != TINSTANT && ! MEOS_FLAGS_DISCRETE_INTERP(temp->flags))
     return true;
-  meos_error(ERROR, MEOS_ERR_INVALID_ARG_TYPE,
+  meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
     "Input must be a temporal continuous sequence (set)");
   return false;
 }
@@ -291,7 +297,7 @@ ensure_temporal_isof_subtype(const Temporal *temp, tempSubtype subtype)
 {
   if (temp->subtype == subtype)
     return true;
-  meos_error(ERROR, MEOS_ERR_INVALID_ARG_TYPE,
+  meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
     "The temporal value must be of subtype %s", tempsubtype_name(subtype));
   return false;
 }
@@ -632,9 +638,62 @@ ensure_positive_duration(const Interval *duration)
   return false;
 }
 
+/**
+ * @brief Return true if an interval is the window of an aggregate: none of its
+ * fields is negative and they are not all zero, so that adding it moves every
+ * timestamp forward
+ * @details A window may hold months, which #positive_duration refuses for the
+ * size of a tile, since a month moves a timestamp forward whatever its length
+ */
+bool
+positive_window(const Interval *interv)
+{
+  return interv->month >= 0 && interv->day >= 0 && interv->time >= 0 &&
+    (interv->month > 0 || interv->day > 0 || interv->time > 0);
+}
+
+/**
+ * @brief Ensure that an interval is the window of an aggregate, as
+ * #ensure_positive_duration ensures the duration of a tile
+ */
+bool
+ensure_positive_window(const Interval *interv)
+{
+  if (positive_window(interv))
+    return true;
+  char *str = pg_interval_out(interv);
+  meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+    "The window must be positive with no negative field: %s", str);
+  pfree(str);
+  return false;
+}
+
 /*****************************************************************************
  * Reference geometry of the temporal types that carry one
  *****************************************************************************/
+
+/**
+ * @brief Return the reference geometry a temporal value carries, NULL for
+ * every type that carries none
+ * @details A temporal rigid geometry is a reference geometry moved by a
+ * temporal pose. Its value is the geometry and the poses together, so its
+ * equality, its comparison and its sort key read the geometry as well as the
+ * instants. This function is the one place that recognizes such a type; it
+ * reads the geometry in place, without copying the value
+ * @param[in] temp Temporal value
+ * @note The geometry is the argument's own, so it is read while the argument
+ * lives
+ */
+const GSERIALIZED *
+temporal_geom_p(const Temporal *temp)
+{
+  assert(temp);
+#if RGEO
+  if (temp->temptype == T_TRGEOMETRY)
+    return trgeometry_geom_p(temp);
+#endif /* RGEO */
+  return NULL;
+}
 
 /**
  * @brief Return the temporal value an operation is to be computed on, and the
@@ -656,13 +715,10 @@ Temporal *
 temporal_strip_geom(const Temporal *temp, const GSERIALIZED **geom)
 {
   assert(temp); assert(geom);
-  *geom = NULL;
+  *geom = temporal_geom_p(temp);
 #if RGEO
-  if (temp->temptype == T_TRGEOMETRY)
-  {
-    *geom = trgeometry_geom_p(temp);
+  if (*geom)
     return trgeometry_to_tpose(temp);
-  }
 #endif /* RGEO */
   return (Temporal *) temp;
 }
@@ -707,6 +763,24 @@ temporal_attach_geom(const GSERIALIZED *geom, Temporal *temp)
 #else
   return temp;
 #endif /* RGEO */
+}
+
+/**
+ * @brief Give a reference geometry back to each temporal value of an array, as
+ * #temporal_attach_geom gives it back to one
+ * @param[in] geom Reference geometry, NULL where the values carry none
+ * @param[in,out] temparr Array of temporal values, each element becoming the
+ * value that carries the geometry
+ * @param[in] count Number of values in the array
+ */
+void
+temporal_attach_geom_array(const GSERIALIZED *geom, Temporal **temparr,
+  int count)
+{
+  if (! geom || ! temparr)
+    return;
+  for (int i = 0; i < count; i++)
+    temparr[i] = temporal_attach_geom(geom, temparr[i]);
 }
 
 /*****************************************************************************
@@ -831,13 +905,14 @@ intersection_temporal_temporal(const Temporal *temp1, const Temporal *temp2,
  * @param[out] size_out Size of the result, the terminating null character
  * included
  * @return A string the caller frees, as the one of #meos_full_version
+ * @csqlfn #Meos_version()
  */
 char *
 meos_version(size_t *size_out)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(size_out, NULL);
-  return cstring_size(pstrdup(MOBILITYDB_VERSION_STRING), size_out);
+  return cstring_size(pstrdup(MEOS_VERSION_STRING), size_out);
 }
 
 /**
@@ -845,6 +920,7 @@ meos_version(size_t *size_out)
  * @brief Return the versions of the MEOS library and its dependencies
  * @param[out] size_out Size of the result, the terminating null character
  * included
+ * @csqlfn #Meos_full_version()
  */
 char *
 meos_full_version(size_t *size_out)
@@ -858,40 +934,10 @@ meos_full_version(size_t *size_out)
   char *result = palloc(MOBDB_VERSION_STR_MAXLEN);
   size_t len = snprintf(result, MOBDB_VERSION_STR_MAXLEN,
     "%s, %s, %s, PROJ %s, JSON-C %s",
-    MOBILITYDB_VERSION_STRING, POSTGRESQL_VERSION_STRING,
+    MEOS_VERSION_STRING, POSTGRESQL_VERSION_STRING,
     POSTGIS_VERSION_STRING, proj_vers, json_c_vers);
   result[len] = '\0';
   return cstring_size(result, size_out);
-}
-
-/**
- * @ingroup meos_misc
- * @brief Return the version of the MobilityDB extension
- * @param[out] size_out Size of the result, the terminating null character
- * included
- * @csqlfn #Mobilitydb_version()
- */
-char *
-mobilitydb_version(size_t *size_out)
-{
-  /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(size_out, NULL);
-  return meos_version(size_out);
-}
-
-/**
- * @ingroup meos_misc
- * @brief Return the versions of the MobilityDB extension and its dependencies
- * @param[out] size_out Size of the result, the terminating null character
- * included
- * @csqlfn #Mobilitydb_full_version()
- */
-char *
-mobilitydb_full_version(size_t *size_out)
-{
-  /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(size_out, NULL);
-  return meos_full_version(size_out);
 }
 
 /*****************************************************************************
@@ -932,6 +978,11 @@ temporal_out(const Temporal *temp, int maxdd, size_t *size_out)
   if (! ensure_not_negative(maxdd))
     return NULL;
 
+#if RGEO
+  /* A temporal rigid geometry writes its reference geometry before its poses */
+  if (temp->temptype == T_TRGEOMETRY)
+    return trgeometry_out(temp, maxdd, size_out);
+#endif /* RGEO */
   assert(temptype_subtype(temp->subtype));
   switch (temp->subtype)
   {
@@ -947,10 +998,10 @@ temporal_out(const Temporal *temp, int maxdd, size_t *size_out)
 /*****************************************************************************/
 
 /**
- * @ingroup meos_internal_temporal_inout
+ * @ingroup meos_temporal_inout
  * @brief Return the Well-Known Text (WKT) representation of an array of
  * temporal values
- * @param[in] temparr Array of temporal value
+ * @param[in] temparr Array of temporal values
  * @param[in] count Number of elements in the input array
  * @param[in] maxdd Number of decimal digits
  * @csqlfn #Temporalarr_as_text()
@@ -959,9 +1010,9 @@ char **
 temparr_out(const Temporal **temparr, int count, int maxdd)
 {
   size_t str_size;
-  assert(temparr); assert(count > 0);
   /* Ensure the validity of the arguments */
-  if (! ensure_not_negative(maxdd))
+  VALIDATE_NOT_NULL(temparr, NULL);
+  if (! ensure_positive(count) || ! ensure_not_negative(maxdd))
     return NULL;
 
   char **result = palloc(sizeof(text *) * count);
@@ -1670,7 +1721,18 @@ temporal_round(const Temporal *temp, int maxdd)
   Temporal *result = tfunc_temporal(work, &lfinfo);
   if (work != temp)
     pfree(work);
-  return temporal_attach_geom(geom, result);
+  if (! geom || ! result)
+    return result;
+  /* The reference geometry is rounded as the poses are */
+  GSERIALIZED *geom_round = geo_round(geom, maxdd);
+  if (! geom_round)
+  {
+    pfree(result);
+    return NULL;
+  }
+  result = temporal_attach_geom(geom_round, result);
+  pfree(geom_round);
+  return result;
 }
 
 /**
@@ -2020,7 +2082,7 @@ temporal_tsequence(const Temporal *temp, interpType interp)
   /* The first character should be transformed to lowercase */
   char *str = pstrdup(interptype_name(interp));
   str[0] = tolower(str[0]);
-  meos_error(ERROR, MEOS_ERR_INVALID_ARG_TYPE,
+  meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
     "Cannot transform input value to a temporal sequence with %s interpolation",
     str);
   pfree(str);
@@ -2127,17 +2189,27 @@ temporal_set_interp(const Temporal *temp, interpType interp)
   if (! ensure_valid_interp(temp->temptype, interp))
     return NULL;
 
-  assert(temptype_subtype(temp->subtype));
-  switch (temp->subtype)
+  const GSERIALIZED *geom;
+  Temporal *work = temporal_strip_geom(temp, &geom);
+  if (! work)
+    return NULL;
+  Temporal *result;
+  assert(temptype_subtype(work->subtype));
+  switch (work->subtype)
   {
     case TINSTANT:
-      return (Temporal *) tinstant_as_tsequence((TInstant *) temp, interp);
+      result = (Temporal *) tinstant_as_tsequence((TInstant *) work, interp);
+      break;
     case TSEQUENCE:
-      return (Temporal *) tsequence_set_interp((TSequence *) temp, interp);
+      result = (Temporal *) tsequence_set_interp((TSequence *) work, interp);
+      break;
     default: /* TSEQUENCESET */
-      return (Temporal *) tsequenceset_set_interp((TSequenceSet *) temp,
+      result = (Temporal *) tsequenceset_set_interp((TSequenceSet *) work,
         interp);
   }
+  if (work != temp)
+    pfree(work);
+  return temporal_attach_geom(geom, result);
 }
 
 /*****************************************************************************/
@@ -2228,6 +2300,216 @@ temporal_shift_time(const Temporal *temp, const Interval *shift)
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(temp, NULL); VALIDATE_NOT_NULL(shift, NULL);
   return temporal_shift_scale_time_intl(temp, shift, NULL);
+}
+
+/**
+ * @ingroup meos_temporal_transf
+ * @brief Return the occurrence of a temporal value at an origin
+ * @details A temporal value describing a periodic phenomenon from a
+ * reference origin, its template, occurs again at every other origin, such as
+ * the origin of another service day given by #dateset_origins. The occurrence
+ * at an origin is the template shifted by the elapsed duration from the
+ * reference origin to that origin, so that every instant keeps its distance
+ * from the origin.
+ * @param[in] temp Temporal value, the template
+ * @param[in] reference Reference origin of the template
+ * @param[in] origin Origin of the occurrence
+ * @errval NULL
+ * @note Built as #temporal_shift_time, with an interval of microseconds
+ * @csqlfn #Temporal_occurrence()
+ */
+Temporal *
+temporal_occurrence(const Temporal *temp, TimestampTz reference, TimestampTz origin)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(temp, NULL);
+  if (! ensure_finite_timestamptz(reference) || ! ensure_finite_timestamptz(origin))
+    return NULL;
+  Interval shift = {0};
+  if (pg_sub_s64_overflow(origin, reference, &shift.time))
+  {
+    meos_error(ERROR, MEOS_ERR_DATETIME_OUT_OF_RANGE,
+      "timestamp out of range");
+    return NULL;
+  }
+  return temporal_shift_scale_time_intl(temp, &shift, NULL);
+}
+
+/**
+ * @brief Return the position of the first value of a timestamptz set after a
+ * timestamptz, or the number of values when there is none
+ * @param[in] s Set
+ * @param[in] t Timestamptz
+ * @param[in] inc True when a value equal to the timestamptz is after it
+ * @note Built on the binary search of #set_find_value
+ */
+static int
+tstzset_first_after(const Set *s, TimestampTz t, bool inc)
+{
+  int loc;
+  if (set_find_value(s, TimestampTzGetDatum(t), &loc))
+    return inc ? loc : loc + 1;
+  /* The location is the last value the search read */
+  return (DatumGetTimestampTz(SET_VAL_N(s, loc)) < t) ? loc + 1 : loc;
+}
+
+/**
+ * @brief Subtract two timestamps, saturating at the extreme values
+ */
+static TimestampTz
+tstz_minus_saturate(TimestampTz t, int64 d)
+{
+  TimestampTz result;
+  if (pg_sub_s64_overflow(t, d, &result))
+    return (d > 0) ? PG_INT64_MIN : PG_INT64_MAX;
+  return result;
+}
+
+/**
+ * @ingroup meos_temporal_transf
+ * @brief Return the origins at which the occurrence of a temporal value meets
+ * a period
+ * @details The occurrence at an origin is the template shifted by the
+ * elapsed duration from the reference origin to that origin, as in
+ * #temporal_occurrence. Its period, the period of the template so shifted,
+ * overlaps the period given exactly when the origin lies between the start of
+ * the period minus the end of the template, and the end of the period minus
+ * the start of the template, both measured from the reference origin, a bound
+ * included when the two bounds it is computed from are. Two binary searches
+ * in the origins find them.
+ * @param[in] temp Temporal value, the template
+ * @param[in] reference Reference origin of the template
+ * @param[in] origins Origins, a timestamptz set
+ * @param[in] s Period, a timestamptz span
+ * @return The origins, or @p NULL when no occurrence meets the period
+ * @errval NULL
+ * @csqlfn #Temporal_occurrence_origins()
+ */
+Set *
+temporal_occurrence_origins(const Temporal *temp, TimestampTz reference,
+  const Set *origins, const Span *s)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(temp, NULL); VALIDATE_TSTZSET(origins, NULL);
+  VALIDATE_TSTZSPAN(s, NULL);
+  if (! ensure_finite_timestamptz(reference))
+    return NULL;
+
+  Span p;
+  temporal_set_tstzspan(temp, &p);
+  /* Offsets of the start and the end of the template from its origin */
+  int64 umin, umax;
+  if (pg_sub_s64_overflow(DatumGetTimestampTz(p.lower), reference, &umin) ||
+      pg_sub_s64_overflow(DatumGetTimestampTz(p.upper), reference, &umax))
+  {
+    meos_error(ERROR, MEOS_ERR_DATETIME_OUT_OF_RANGE,
+      "timestamp out of range");
+    return NULL;
+  }
+  TimestampTz lower = tstz_minus_saturate(DatumGetTimestampTz(s->lower), umax);
+  TimestampTz upper = tstz_minus_saturate(DatumGetTimestampTz(s->upper), umin);
+  bool lower_inc = p.upper_inc && s->lower_inc;
+  bool upper_inc = p.lower_inc && s->upper_inc;
+
+  int first = tstzset_first_after(origins, lower, lower_inc);
+  int last = tstzset_first_after(origins, upper, ! upper_inc) - 1;
+  if (first > last)
+    return NULL;
+  int count = last - first + 1;
+  Datum *values = palloc(sizeof(Datum) * count);
+  for (int i = 0; i < count; i++)
+    values[i] = SET_VAL_N(origins, first + i);
+  return set_make_free(values, count, T_TIMESTAMPTZ, ORDER_NO);
+}
+
+/**
+ * @ingroup meos_temporal_transf
+ * @brief Return the occurrences of a temporal value that meet a period, with
+ * their origins
+ * @details The occurrences are those at the origins that
+ * #temporal_occurrence_origins finds, each built by #temporal_occurrence, in
+ * the order of the origins; no other occurrence is built.
+ * @param[in] temp Temporal value, the template
+ * @param[in] reference Reference origin of the template
+ * @param[in] origins Origins, a timestamptz set
+ * @param[in] s Period, a timestamptz span
+ * @param[out] occ_origins Array of the origins of the occurrences
+ * @param[out] count Number of values in the output arrays
+ * @return The occurrences, or @p NULL with a count of zero when no
+ * occurrence meets the period
+ * @errval NULL
+ * @note The out parameters are set as #temporal_time_split sets them
+ * @csqlfn #Temporal_occurrences()
+ */
+Temporal **
+temporal_occurrences(const Temporal *temp, TimestampTz reference,
+  const Set *origins, const Span *s, TimestampTz **occ_origins, int *count)
+{
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(occ_origins, NULL);
+  Set *found = temporal_occurrence_origins(temp, reference, origins, s);
+  if (! found)
+    return NULL;
+  Temporal **result = palloc(sizeof(Temporal *) * found->count);
+  TimestampTz *orig = palloc(sizeof(TimestampTz) * found->count);
+  for (int i = 0; i < found->count; i++)
+  {
+    orig[i] = DatumGetTimestampTz(SET_VAL_N(found, i));
+    result[i] = temporal_occurrence(temp, reference, orig[i]);
+  }
+  *count = found->count;
+  *occ_origins = orig;
+  pfree(found);
+  return result;
+}
+
+/**
+ * @ingroup meos_temporal_transf
+ * @brief Return the estimated number of occurrences of a periodic temporal
+ * value that meet a period, from the means of the statistics of its origins
+ * and template
+ * @details An occurrence meets the period exactly when its origin lies in an
+ * interval as long as the period plus the duration of the template, as
+ * #temporal_occurrence_origins finds them. With origins spread evenly over the
+ * time span of their set, the number in that interval is the number of
+ * origins times the share of the span it covers, at most all of them. The
+ * means carry no position, so a period outside the span of the origins is
+ * estimated as one inside it; with constant arguments
+ * #temporal_occurrence_origins gives the exact number.
+ * @param[in] origins Mean number of origins of a set, at least 0
+ * @param[in] origins_length Mean length of the time span of a set of origins,
+ * in seconds; 0 or less when unknown, which estimates every origin
+ * @param[in] duration Mean duration of the template, in seconds; less than 0
+ * when unknown, read as 0
+ * @param[in] s Period, a timestamptz span
+ * @errval DBL_MAX
+ */
+double
+temporal_occurrences_rows(double origins, double origins_length,
+  double duration, const Span *s)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_TSTZSPAN(s, DBL_MAX);
+  if (! ensure_finite(origins) || ! ensure_finite(origins_length) ||
+      ! ensure_finite(duration))
+    return DBL_MAX;
+  if (origins < 0.0)
+  {
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "The number of origins must not be negative: %g", origins);
+    return DBL_MAX;
+  }
+  if (origins_length <= 0.0)
+    return origins;
+  /* The length of the period in seconds, as the analysis of a column
+   * measures the lengths of the spans it divides by */
+  double period = distance_value_value_double(s->upper, s->lower,
+    T_TIMESTAMPTZ);
+  double share = (period + Max(duration, 0.0)) / origins_length;
+  return origins * Min(share, 1.0);
 }
 
 /**
@@ -2491,25 +2773,25 @@ temporal_interp(const Temporal *temp)
  * @ingroup meos_internal_temporal_accessor
  * @brief Return in the last argument the bounding box of a temporal value
  * @param[in] temp Temporal value
- * @param[out] box Boundind box
+ * @param[out] bbox Boundind box
  * @note For temporal instants the bounding box must be computed. For the
  * other subtypes, a copy of the precomputed bounding box is made.
  */
 void
-temporal_set_bbox(const Temporal *temp, void *box)
+temporal_set_bbox(const Temporal *temp, void *bbox)
 {
-  assert(temp); assert(box);
+  assert(temp); assert(bbox);
   assert(temptype_subtype(temp->subtype));
   switch (temp->subtype)
   {
     case TINSTANT:
-      tinstant_set_bbox((TInstant *) temp, box);
+      tinstant_set_bbox((TInstant *) temp, bbox);
       return;
     case TSEQUENCE:
-      tsequence_set_bbox((TSequence *) temp, box);
+      tsequence_set_bbox((TSequence *) temp, bbox);
       return;
     default: /* TSEQUENCESET */
-      tsequenceset_set_bbox((TSequenceSet *) temp, box);
+      tsequenceset_set_bbox((TSequenceSet *) temp, bbox);
       return;
   }
 }
@@ -3008,17 +3290,19 @@ temporal_start_sequence(const Temporal *temp)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(temp, NULL);
-  /* Ensure the validity of the arguments */
   if (! ensure_continuous_interp(temp))
     return NULL;
 
-  if (temp->subtype == TSEQUENCE)
-    return tsequence_copy((TSequence *) temp);
-  else /* temp->subtype == TSEQUENCESET */
-  {
-    const TSequenceSet *ss = (const TSequenceSet *) temp;
-    return tsequence_copy(TSEQUENCESET_SEQ_N(ss, 0));
-  }
+  const GSERIALIZED *geom;
+  Temporal *work = temporal_strip_geom(temp, &geom);
+  if (! work)
+    return NULL;
+  TSequence *result = (work->subtype == TSEQUENCE) ?
+    tsequence_copy((TSequence *) work) :
+    tsequence_copy(TSEQUENCESET_SEQ_N((const TSequenceSet *) work, 0));
+  if (work != temp)
+    pfree(work);
+  return (TSequence *) temporal_attach_geom(geom, (Temporal *) result);
 }
 
 /**
@@ -3036,13 +3320,21 @@ temporal_end_sequence(const Temporal *temp)
   if (! ensure_continuous_interp(temp))
     return NULL;
 
-  if (temp->subtype == TSEQUENCE)
-    return tsequence_copy((TSequence *) temp);
-  else /* temp->subtype == TSEQUENCESET */
+  const GSERIALIZED *geom;
+  Temporal *work = temporal_strip_geom(temp, &geom);
+  if (! work)
+    return NULL;
+  TSequence *result;
+  if (work->subtype == TSEQUENCE)
+    result = tsequence_copy((TSequence *) work);
+  else /* work->subtype == TSEQUENCESET */
   {
-    const TSequenceSet *ss = (const TSequenceSet *) temp;
-    return tsequence_copy(TSEQUENCESET_SEQ_N(ss, ss->count - 1));
+    const TSequenceSet *ss = (const TSequenceSet *) work;
+    result = tsequence_copy(TSEQUENCESET_SEQ_N(ss, ss->count - 1));
   }
+  if (work != temp)
+    pfree(work);
+  return (TSequence *) temporal_attach_geom(geom, (Temporal *) result);
 }
 
 /**
@@ -3061,18 +3353,25 @@ temporal_sequence_n(const Temporal *temp, int n)
   if (! ensure_continuous_interp(temp))
     return NULL;
 
-  if (temp->subtype == TSEQUENCE)
+  const GSERIALIZED *geom;
+  Temporal *work = temporal_strip_geom(temp, &geom);
+  if (! work)
+    return NULL;
+  TSequence *result = NULL;
+  if (work->subtype == TSEQUENCE)
   {
     if (n == 1)
-      return tsequence_copy((const TSequence *) temp);
+      result = tsequence_copy((const TSequence *) work);
   }
-  else /* temp->subtype == TSEQUENCESET */
+  else /* work->subtype == TSEQUENCESET */
   {
-    const TSequenceSet *ss = (const TSequenceSet *) temp;
+    const TSequenceSet *ss = (const TSequenceSet *) work;
     if (n >= 1 && n <= ss->count)
-      return tsequence_copy(TSEQUENCESET_SEQ_N(ss, n - 1));
+      result = tsequence_copy(TSEQUENCESET_SEQ_N(ss, n - 1));
   }
-  return NULL;
+  if (work != temp)
+    pfree(work);
+  return (TSequence *) temporal_attach_geom(geom, (Temporal *) result);
 }
 
 /**
@@ -3120,12 +3419,21 @@ temporal_sequences(const Temporal *temp, int *count)
   *count = 0;
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(temp, NULL);
+
+  const GSERIALIZED *geom;
+  Temporal *work = temporal_strip_geom(temp, &geom);
+  if (! work)
+    return NULL;
   /* We do a casting to avoid allocating a new array of sequences */
-  TSequence **sequences = (TSequence **) temporal_sequences_p(temp, count);
+  TSequence **sequences = (TSequence **) temporal_sequences_p(work, count);
+  if (sequences)
+    for (int i = 0; i < *count; i ++)
+      sequences[i] = tsequence_copy(sequences[i]);
+  if (work != temp)
+    pfree(work);
   if (! sequences)
     return NULL;
-  for (int i = 0; i < *count; i ++)
-    sequences[i] = tsequence_copy(sequences[i]);
+  temporal_attach_geom_array(geom, (Temporal **) sequences, *count);
   return sequences;
 }
 
@@ -3145,19 +3453,25 @@ temporal_segments(const Temporal *temp, int *count)
   *count = 0;
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(temp, NULL);
-
-  assert(temptype_subtype(temp->subtype));
-  switch (temp->subtype)
+  if (temp->subtype == TINSTANT)
   {
-    case TINSTANT:
-      meos_error(ERROR, MEOS_ERR_INVALID_ARG_TYPE,
-        "The temporal value must be of subtype sequence (set)");
-      return NULL;
-    case TSEQUENCE:
-      return tsequence_segments((TSequence *) temp, count);
-    default: /* TSEQUENCESET */
-      return tsequenceset_segments((TSequenceSet *) temp, count);
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "The temporal value must be of subtype sequence (set)");
+    return NULL;
   }
+
+  const GSERIALIZED *geom;
+  Temporal *work = temporal_strip_geom(temp, &geom);
+  if (! work)
+    return NULL;
+  TSequence **result = (work->subtype == TSEQUENCE) ?
+    tsequence_segments((TSequence *) work, count) :
+    tsequenceset_segments((TSequenceSet *) work, count);
+  if (work != temp)
+    pfree(work);
+  if (result)
+    temporal_attach_geom_array(geom, (Temporal **) result, *count);
+  return result;
 }
 
 /**
@@ -3269,7 +3583,14 @@ temporal_start_instant(const Temporal *temp)
   VALIDATE_NOT_NULL(temp, NULL);
 
   /* A temporal value always has a start instant */
-  return tinstant_copy(temporal_start_inst(temp));
+  const GSERIALIZED *geom;
+  Temporal *work = temporal_strip_geom(temp, &geom);
+  if (! work)
+    return NULL;
+  TInstant *result = tinstant_copy(temporal_start_inst(work));
+  if (work != temp)
+    pfree(work);
+  return (TInstant *) temporal_attach_geom(geom, (Temporal *) result);
 }
 
 /**
@@ -3315,7 +3636,14 @@ temporal_end_instant(const Temporal *temp)
   VALIDATE_NOT_NULL(temp, NULL);
 
   /* A temporal value always has an end instant */
-  return tinstant_copy(temporal_end_inst(temp));
+  const GSERIALIZED *geom;
+  Temporal *work = temporal_strip_geom(temp, &geom);
+  if (! work)
+    return NULL;
+  TInstant *result = tinstant_copy(temporal_end_inst(work));
+  if (work != temp)
+    pfree(work);
+  return (TInstant *) temporal_attach_geom(geom, (Temporal *) result);
 }
 
 /**
@@ -3360,8 +3688,15 @@ temporal_instant_n(const Temporal *temp, int n)
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(temp, NULL);
 
-  const TInstant *result = temporal_inst_n(temp, n);
-  return result ? tinstant_copy(result) : NULL;
+  const GSERIALIZED *geom;
+  Temporal *work = temporal_strip_geom(temp, &geom);
+  if (! work)
+    return NULL;
+  const TInstant *inst = temporal_inst_n(work, n);
+  TInstant *result = inst ? tinstant_copy(inst) : NULL;
+  if (work != temp)
+    pfree(work);
+  return (TInstant *) temporal_attach_geom(geom, (Temporal *) result);
 }
 
 /**
@@ -3408,11 +3743,22 @@ temporal_insts_p(const Temporal *temp, int *count)
 TInstant **
 temporal_instants(const Temporal *temp, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(temp, NULL); VALIDATE_NOT_NULL(count, NULL);
-  TInstant **instants = (TInstant **) temporal_insts_p(temp, count);
+  VALIDATE_NOT_NULL(temp, NULL);
+
+  const GSERIALIZED *geom;
+  Temporal *work = temporal_strip_geom(temp, &geom);
+  if (! work)
+    return NULL;
+  TInstant **instants = (TInstant **) temporal_insts_p(work, count);
   for (int i = 0; i < *count; i ++)
     instants[i] = tinstant_copy(instants[i]);
+  if (work != temp)
+    pfree(work);
+  temporal_attach_geom_array(geom, (Temporal **) instants, *count);
   return instants;
 }
 
@@ -3544,8 +3890,11 @@ temporal_timestamptz_n(const Temporal *temp, int n, TimestampTz *result)
 TimestampTz *
 temporal_timestamps(const Temporal *temp, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(temp, NULL); VALIDATE_NOT_NULL(count, NULL);
+  VALIDATE_NOT_NULL(temp, NULL);
 
   assert(temptype_subtype(temp->subtype));
   switch (temp->subtype)
@@ -3569,8 +3918,11 @@ temporal_timestamps(const Temporal *temp, int *count)
 bool *
 tbool_values(const Temporal *temp, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_TBOOL(temp, NULL); VALIDATE_NOT_NULL(count, NULL); 
+  VALIDATE_TBOOL(temp, NULL);
   Datum *datumarr = temporal_values_p(temp, count);
   bool *result = palloc(sizeof(bool) * *count);
   for (int i = 0; i < *count; i++)
@@ -3621,8 +3973,11 @@ tbool_unnest(const Temporal *temp, bool **values, int *count)
 int *
 tint_values(const Temporal *temp, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_TINT(temp, NULL); VALIDATE_NOT_NULL(count, NULL); 
+  VALIDATE_TINT(temp, NULL);
   Datum *datumarr = temporal_values_p(temp, count);
   int *result = palloc(sizeof(int) * *count);
   for (int i = 0; i < *count; i++)
@@ -3673,8 +4028,11 @@ tint_unnest(const Temporal *temp, int **values, int *count)
 int64 *
 tbigint_values(const Temporal *temp, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_TBIGINT(temp, NULL); VALIDATE_NOT_NULL(count, NULL);
+  VALIDATE_TBIGINT(temp, NULL);
   Datum *datumarr = temporal_values_p(temp, count);
   int64 *result = palloc(sizeof(int64) * *count);
   for (int i = 0; i < *count; i++)
@@ -3725,8 +4083,11 @@ tbigint_unnest(const Temporal *temp, int64 **values, int *count)
 double *
 tfloat_values(const Temporal *temp, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_TFLOAT(temp, NULL); VALIDATE_NOT_NULL(count, NULL); 
+  VALIDATE_TFLOAT(temp, NULL);
   Datum *datumarr = temporal_values_p(temp, count);
   double *result = palloc(sizeof(double) * *count);
   for (int i = 0; i < *count; i++)
@@ -3777,8 +4138,11 @@ tfloat_unnest(const Temporal *temp, double **values, int *count)
 text **
 ttext_values(const Temporal *temp, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_TTEXT(temp, NULL); VALIDATE_NOT_NULL(count, NULL); 
+  VALIDATE_TTEXT(temp, NULL);
   Datum *datumarr = temporal_values_p(temp, count);
   text **result = palloc(sizeof(text *) * *count);
   for (int i = 0; i < *count; i++)
@@ -4211,8 +4575,8 @@ ttext_value_n(const Temporal *temp, int n, text **result)
  * @param[out] result Resulting sequences
  */
 static int
-tsequence_segm_duration_iter(const TSequence *seq, int64 tunits, CompOper oper,
-  TSequence **result)
+tsequence_segment_duration_iter(const TSequence *seq, int64 tunits,
+  CompOper oper, TSequence **result)
 {
   assert(seq); assert(seq->count > 1);
   assert(MEOS_FLAGS_GET_INTERP(seq->flags) != DISCRETE);
@@ -4256,7 +4620,7 @@ tsequence_segm_duration_iter(const TSequence *seq, int64 tunits, CompOper oper,
  * @param[in] oper Operator to compare the segment duration
  */
 TSequenceSet *
-tsequence_segm_duration(const TSequence *seq, int64 tunits, CompOper oper)
+tsequence_segment_duration(const TSequence *seq, int64 tunits, CompOper oper)
 {
   assert(seq); assert(MEOS_FLAGS_GET_INTERP(seq->flags) != DISCRETE);
   /* Instantaneous sequence */
@@ -4265,7 +4629,7 @@ tsequence_segm_duration(const TSequence *seq, int64 tunits, CompOper oper)
 
   /* General case */
   TSequence **sequences = palloc(sizeof(TSequence *) * seq->count);
-  int nseqs = tsequence_segm_duration_iter(seq, tunits, oper, sequences);
+  int nseqs = tsequence_segment_duration_iter(seq, tunits, oper, sequences);
   return tsequenceset_make_free(sequences, nseqs, NORMALIZE);
 }
 
@@ -4277,7 +4641,7 @@ tsequence_segm_duration(const TSequence *seq, int64 tunits, CompOper oper)
  * @param[in] oper Operator to compare the segment duration
  */
 TSequenceSet *
-tsequenceset_segm_duration(const TSequenceSet *ss, int64 tunits,
+tsequenceset_segment_duration(const TSequenceSet *ss, int64 tunits,
   CompOper oper)
 {
   assert(ss);
@@ -4289,23 +4653,21 @@ tsequenceset_segm_duration(const TSequenceSet *ss, int64 tunits,
     /* Instantaneous sequences do not have duration */
     if (seq->count == 1)
       continue;
-    nseqs += tsequence_segm_duration_iter(seq, tunits, oper,
+    nseqs += tsequence_segment_duration_iter(seq, tunits, oper,
       &sequences[nseqs]);
   }
   return tsequenceset_make_free(sequences, nseqs, NORMALIZE);
 }
 
 /**
- * @ingroup meos_temporal_accessor
  * @brief Return the segments that have at least/at most a given duration
  * @param[in] temp Temporal value
+ * @param[in] duration Duration
  * @param[in] atleast True when the operator is at least, false for at most
  * @param[in] strict True when the duration is strictly smaller or greater
- * @param[in] duration Duration
- * @csqlfn #Temporal_segm_min_duration(), #Temporal_segm_max_duration()
  */
-TSequenceSet *
-temporal_segm_duration(const Temporal *temp, const Interval *duration, 
+static TSequenceSet *
+temporal_segment_duration(const Temporal *temp, const Interval *duration,
   bool atleast, bool strict)
 {
   /* Ensure the validity of the arguments */
@@ -4332,9 +4694,39 @@ temporal_segm_duration(const Temporal *temp, const Interval *duration,
     return NULL;
   }
   else if (temp->subtype == TSEQUENCE)
-    return tsequence_segm_duration((TSequence *) temp, tunits, oper);
+    return tsequence_segment_duration((TSequence *) temp, tunits, oper);
   else /* temp->subtype == TSEQUENCESET */
-    return tsequenceset_segm_duration((TSequenceSet *) temp, tunits, oper);
+    return tsequenceset_segment_duration((TSequenceSet *) temp, tunits, oper);
+}
+
+/**
+ * @ingroup meos_temporal_accessor
+ * @brief Return the segments that have at least a given duration
+ * @param[in] temp Temporal value
+ * @param[in] duration Duration
+ * @param[in] strict True when the duration is strictly greater
+ * @csqlfn #Temporal_segment_min_duration()
+ */
+TSequenceSet *
+temporal_segment_min_duration(const Temporal *temp, const Interval *duration,
+  bool strict)
+{
+  return temporal_segment_duration(temp, duration, true, strict);
+}
+
+/**
+ * @ingroup meos_temporal_accessor
+ * @brief Return the segments that have at most a given duration
+ * @param[in] temp Temporal value
+ * @param[in] duration Duration
+ * @param[in] strict True when the duration is strictly smaller
+ * @csqlfn #Temporal_segment_max_duration()
+ */
+TSequenceSet *
+temporal_segment_max_duration(const Temporal *temp, const Interval *duration,
+  bool strict)
+{
+  return temporal_segment_duration(temp, duration, false, strict);
 }
 
 /*****************************************************************************
@@ -4876,6 +5268,12 @@ temporal_eq(const Temporal *temp1, const Temporal *temp2)
     return false;
   }
 
+  /* A value carrying a reference geometry is equal only where the geometry is
+   * equal by value (#temporal_geom_p, #geo_eq): the instants hold the poses */
+  const GSERIALIZED *geom1 = temporal_geom_p(temp1);
+  if (geom1 && ! geo_eq(geom1, temporal_geom_p(temp2)))
+    return false;
+
   /* Read each value through its one-element wrappers, so that the spelling
    * does not decide the answer */
   temp1 = temporal_unwrapped(temp1);
@@ -4978,6 +5376,19 @@ temporal_ne(const Temporal *temp1, const Temporal *temp2)
 /*****************************************************************************/
 
 /**
+ * @brief Return true if the base values of a temporal value are geographies
+ * @details Its bounding box is written in the longitudes the value spells,
+ * which do not decide the equality of its points (#geopoint_eq), so
+ * #temporal_cmp and #temporal_sortkey_put read its period instead. The other
+ * geodetic types, cells and poses, are equal exactly where their boxes allow
+ */
+static bool
+temporal_geodetic(const Temporal *temp)
+{
+  return temptype_basetype(temp->temptype) == T_GEOGRAPHY;
+}
+
+/**
  * @ingroup meos_temporal_comp_trad
  * @brief Return -1, 0, or 1 depending on whether the first temporal value is
  * less than, equal to, or greater than the second one
@@ -5000,13 +5411,37 @@ temporal_cmp(const Temporal *temp1, const Temporal *temp2)
     return INT_MAX;
   }
 
-  /* Compare bounding box */
-  bboxunion box1, box2;
-  temporal_set_bbox(temp1, &box1);
-  temporal_set_bbox(temp2, &box2);
-  int result = temporal_bbox_cmp(&box1, &box2, temp1->temptype);
+  /* Compare the bounding box, or for a temporal geography its period: the
+   * box of a geography is written in the longitudes the value spells, and one
+   * point of the sphere spelled twice is one value (#geopoint_eq) with two
+   * boxes but one period. #temporal_sortkey_put writes the same field */
+  int result;
+  if (temporal_geodetic(temp1))
+  {
+    Span p1, p2;
+    temporal_set_tstzspan(temp1, &p1);
+    temporal_set_tstzspan(temp2, &p2);
+    result = span_cmp(&p1, &p2);
+  }
+  else
+  {
+    bboxunion box1, box2;
+    temporal_set_bbox(temp1, &box1);
+    temporal_set_bbox(temp2, &box2);
+    result = temporal_bbox_cmp(&box1, &box2, temp1->temptype);
+  }
   if (result)
     return result;
+
+  /* Then the reference geometry of a value carrying one (#temporal_geom_p),
+   * by value (#geo_cmp), as #temporal_eq reads it */
+  const GSERIALIZED *geom1 = temporal_geom_p(temp1);
+  if (geom1)
+  {
+    result = geo_cmp(geom1, temporal_geom_p(temp2));
+    if (result)
+      return result;
+  }
 
   /* Read each value through its one-element wrappers, so that the spelling
    * does not decide the order */
@@ -5089,20 +5524,13 @@ temporal_gt(const Temporal *temp1, const Temporal *temp2)
 /**
  * @brief Return true if the values of a temporal type have a sort key
  * @details A temporal type has a key when its base type has one, as
- * #datum_sortkey_type answers, or when it is a temporal point, whose values
- * #datum_sortkey_put writes as points
+ * #datum_sortkey_type answers
  * @param[in] temptype Temporal type
  */
 bool
 temporal_sortkey_type(MeosType temptype)
 {
-  /* A temporal rigid geometry has poses as its values, but #temporal_cmp
-   * reads none of its reference geometry, so two values that #temporal_eq
-   * holds different can compare equal and have no key that agrees with both */
-  if (temptype == T_TRGEOMETRY)
-    return false;
-  return tpoint_type(temptype) ||
-    datum_sortkey_type(temptype_basetype(temptype));
+  return datum_sortkey_type(temptype_basetype(temptype));
 }
 
 /**
@@ -5131,6 +5559,12 @@ temporal_bbox_sortkey_put(const bboxunion *box, MeosType bboxtype,
       if (out)
         stbox_sortkey_put(&box->g, out);
       return stbox_sortkey_size(&box->g);
+#if POINTCLOUD
+    case T_TPCBOX:
+      if (out)
+        tpcbox_sortkey_put(&box->c, out);
+      return tpcbox_sortkey_size(&box->c);
+#endif
     default:
       meos_error(ERROR, MEOS_ERR_INVALID_ARG_TYPE,
         "Unknown bounding box type for a sort key: %s",
@@ -5165,8 +5599,12 @@ tinstant_sortkey_put(const TInstant *inst, uint8_t *out)
  * @brief Write the sort key of a temporal value, or count its bytes when the
  * buffer is NULL
  * @details The key holds the fields in the order #temporal_cmp compares them:
- * - the bounding box, as #tbox_sortkey_put, #stbox_sortkey_put or
+ * - the bounding box, as #tbox_sortkey_put, #stbox_sortkey_put,
+ *   #tpcbox_sortkey_put or
+ *   #span_sortkey_body writes it, and for a temporal geography its period, as
  *   #span_sortkey_body writes it;
+ * - the reference geometry of a value carrying one, a temporal rigid
+ *   geometry, as #geo_sortkey_put writes it;
  * - each instant, as #tinstant_sortkey_put writes it;
  * - each run, as #temporal_run reads it: its number of instants, whether it
  *   holds its lower and its upper bound, an inclusive bound first, and its
@@ -5189,10 +5627,32 @@ temporal_sortkey_put(const Temporal *temp, uint8_t *out)
   size_t result = 1;
   if (out)
     out[0] = temp->temptype;
-  bboxunion box;
-  temporal_set_bbox(temp, &box);
-  result += temporal_bbox_sortkey_put(&box, type_bboxtype(temp->temptype),
-    out ? out + result : NULL);
+  if (temporal_geodetic(temp))
+  {
+    /* The period, as #temporal_cmp compares a temporal geography */
+    Span p;
+    temporal_set_tstzspan(temp, &p);
+    if (out)
+      span_sortkey_body(&p, out + result);
+    result += span_sortkey_body_size(T_TIMESTAMPTZ);
+  }
+  else
+  {
+    bboxunion box;
+    temporal_set_bbox(temp, &box);
+    result += temporal_bbox_sortkey_put(&box, type_bboxtype(temp->temptype),
+      out ? out + result : NULL);
+  }
+
+  /* The reference geometry of a value carrying one, as #temporal_cmp reads
+   * it after the bounding box */
+  const GSERIALIZED *geom = temporal_geom_p(temp);
+  if (geom)
+  {
+    if (out)
+      geo_sortkey_put(geom, out + result);
+    result += geo_sortkey_size(geom);
+  }
 
   const Temporal *utemp = temporal_unwrapped(temp);
   switch (utemp->subtype)
@@ -5268,7 +5728,9 @@ temporal_sortkey_intl(const Temporal *temp, size_t *size)
  * @details The key is the bytes whose unsigned byte order is the order of
  * #temporal_cmp and whose byte equality is #temporal_eq. The temporal
  * Booleans, integers, big integers, floats, texts, points, cells, circular
- * buffers, network points, poses and pose chains have a sort key.
+ * buffers, network points, geometries, geographies, poses, pose chains,
+ * rigid geometries, point-cloud points, point-cloud patches and JSON values
+ * have a sort key.
  * @param[in] temp Temporal value
  * @param[out] size Number of bytes of the key
  * @errval NULL

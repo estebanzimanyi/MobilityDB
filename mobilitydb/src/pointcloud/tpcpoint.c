@@ -41,6 +41,8 @@
  * schema-aware dimension projections.
  */
 
+/* C */
+#include <float.h>
 /* PostgreSQL */
 #include <postgres.h>
 #include <fmgr.h>
@@ -60,8 +62,7 @@
 #include "temporal/tsequenceset.h"
 #include "pointcloud/pcpoint.h"
 #include "pointcloud/tpcbox.h"     /* PG_GETARG_TPCBOX_P */
-/* MobilityDB */
-#include "pg_pointcloud/schema_cache.h"
+#include "pg_geo/postgis.h"       /* PG_GETARG_GSERIALIZED_P */
 
 /*****************************************************************************
  * Per-type pcid accessor
@@ -85,162 +86,62 @@ Tpcpoint_pcid(PG_FUNCTION_ARGS)
 
 /*****************************************************************************
  * Per-dimension projection — tpcpoint → tfloat
- *
- * Walks the Temporal structure and replaces each pcpoint instant with a
- * @c float8 derived from the pcpoint's value for the requested
- * dimension. Because the dimension-read path is schema-aware (lives in
- * libpc.a and needs a PCSCHEMA), the projection is expressed as a
- * function pointer (pcpoint → double) that the caller binds against
- * @c pc_point_get_x / _y / _z / _get_double_by_name.
- *
- * The schema cache is warmed on the first instant (all subsequent
- * instants share the same pcid by construction — enforced at
- * construction time by set_make_exp's same-pcid check).
  *****************************************************************************/
 
+PGDLLEXPORT Datum Tpcpoint_get_x(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Tpcpoint_get_x);
 /**
- * @brief Per-dimension extractor signature used by the projection helper
- * @param[in] pt PCPOINT to read from
- * @param[in] extra Optional context (e.g. dimension name as @c const char *)
- * @param[out] out Extracted scalar value
- * @return @p true on success
+ * @ingroup mobilitydb_pointcloud_accessor
+ * @brief Return the X coordinate of a tpcpoint as a tfloat
+ * @sqlfn getX()
  */
-typedef bool (*pcpoint_dim_fn)(const PCPOINT *pt, void *extra, double *out);
-
-/** @brief Dimension extractor: X coordinate. */
-static bool
-dim_get_x(const PCPOINT *pt, void *extra, double *out)
-{ (void) extra; return pc_point_get_x((PCPOINT *) pt, out); }
-
-/** @brief Dimension extractor: Y coordinate. */
-static bool
-dim_get_y(const PCPOINT *pt, void *extra, double *out)
-{ (void) extra; return pc_point_get_y((PCPOINT *) pt, out); }
-
-/** @brief Dimension extractor: Z coordinate (NULL if schema lacks Z). */
-static bool
-dim_get_z(const PCPOINT *pt, void *extra, double *out)
-{ (void) extra; return pc_point_get_z((PCPOINT *) pt, out); }
-
-/** @brief Dimension extractor: any named schema dimension. */
-static bool
-dim_get_by_name(const PCPOINT *pt, void *extra, double *out)
+Datum
+Tpcpoint_get_x(PG_FUNCTION_ARGS)
 {
-  const char *name = (const char *) extra;
-  return pc_point_get_double_by_name((PCPOINT *) pt, name, out) != 0;
+  Temporal *temp = PG_GETARG_TEMPORAL_P(0);
+  Temporal *result = tpcpoint_get_x(temp);
+  PG_FREE_IF_COPY(temp, 0);
+  if (! result)
+    PG_RETURN_NULL();
+  PG_RETURN_TEMPORAL_P(result);
 }
 
-static TInstant *
-tpcpointinst_project_with_schema(const TInstant *inst,
-  PCSCHEMA *schema, pcpoint_dim_fn fn, void *extra)
-{
-  const Pcpoint *pt =
-    (const Pcpoint *) DatumGetPointer(tinstant_value_p(inst));
-  PCPOINT pcpt;
-  pcpt.readonly = 1;
-  pcpt.schema = schema;
-  pcpt.data = (uint8_t *) pt->data;
-  double v;
-  if (! fn(&pcpt, extra, &v))
-    return NULL;
-  return tinstant_make(Float8GetDatum(v), T_TFLOAT, inst->t);
-}
-
-static TSequence *
-tpcpointseq_project_with_schema(const TSequence *seq,
-  PCSCHEMA *schema, pcpoint_dim_fn fn, void *extra)
-{
-  TInstant **insts = palloc(sizeof(TInstant *) * seq->count);
-  int n = 0;
-  for (int i = 0; i < seq->count; i++)
-  {
-    TInstant *out = tpcpointinst_project_with_schema(
-      TSEQUENCE_INST_N(seq, i), schema, fn, extra);
-    if (! out) continue;
-    insts[n++] = out;
-  }
-  interpType interp = MEOS_FLAGS_GET_INTERP(seq->flags);
-  return tsequence_make_free(insts, n, seq->period.lower_inc,
-    seq->period.upper_inc, interp, NORMALIZE);
-}
-
-static TSequenceSet *
-tpcpointseqset_project_with_schema(const TSequenceSet *ss,
-  PCSCHEMA *schema, pcpoint_dim_fn fn, void *extra)
-{
-  TSequence **seqs = palloc(sizeof(TSequence *) * ss->count);
-  int n = 0;
-  for (int i = 0; i < ss->count; i++)
-  {
-    TSequence *out = tpcpointseq_project_with_schema(
-      TSEQUENCESET_SEQ_N(ss, i), schema, fn, extra);
-    if (! out) continue;
-    seqs[n++] = out;
-  }
-  return tsequenceset_make_free(seqs, n, NORMALIZE);
-}
-
+PGDLLEXPORT Datum Tpcpoint_get_y(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Tpcpoint_get_y);
 /**
- * @brief Dispatch to the right per-subtype walker
- * @pre Schema must be pre-resolved by the caller. See the per-wrapper
- *   comment on why the schema lookup is hoisted all the way up.
+ * @ingroup mobilitydb_pointcloud_accessor
+ * @brief Return the Y coordinate of a tpcpoint as a tfloat
+ * @sqlfn getY()
  */
-static Temporal *
-tpcpoint_project(const Temporal *temp, PCSCHEMA *schema,
-  pcpoint_dim_fn fn, void *extra)
+Datum
+Tpcpoint_get_y(PG_FUNCTION_ARGS)
 {
-  assert(temp->temptype == T_TPCPOINT);
-  switch (temp->subtype)
-  {
-    case TINSTANT:
-      return (Temporal *) tpcpointinst_project_with_schema(
-        (TInstant *) temp, schema, fn, extra);
-    case TSEQUENCE:
-      return (Temporal *) tpcpointseq_project_with_schema(
-        (TSequence *) temp, schema, fn, extra);
-    default: /* TSEQUENCESET */
-      return (Temporal *) tpcpointseqset_project_with_schema(
-        (TSequenceSet *) temp, schema, fn, extra);
-  }
+  Temporal *temp = PG_GETARG_TEMPORAL_P(0);
+  Temporal *result = tpcpoint_get_y(temp);
+  PG_FREE_IF_COPY(temp, 0);
+  if (! result)
+    PG_RETURN_NULL();
+  PG_RETURN_TEMPORAL_P(result);
 }
 
+PGDLLEXPORT Datum Tpcpoint_get_z(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Tpcpoint_get_z);
 /**
- * @brief Resolve the PCSCHEMA for a tpcpoint's common pcid before doing any
- * other work
- * @note This must be called AT THE TOP of the PG V1 wrapper — not
- *   deeper in the call stack. On PG 17, calling
- *   @c mobilitydb_pc_schema from a deeper static function during a
- *   SELECT over a table with a tpcpoint column triggers a
- *   @c SPI_connect crash; calling it directly from the PG V1 wrapper
- *   (before any Temporal walking) works. Same code, different
- *   executor-stack-depth sensitivity. Pcpoint_get_x (single-arg V1)
- *   demonstrates the working pattern; Tpcpoint_get_x (Temporal-arg V1
- *   that walks) must therefore hoist its schema lookup to match.
+ * @ingroup mobilitydb_pointcloud_accessor
+ * @brief Return the Z coordinate of a tpcpoint as a tfloat, NULL where its
+ * schema has no Z dimension
+ * @sqlfn getZ()
  */
-static PCSCHEMA *
-tpcpoint_schema(const Temporal *temp)
+Datum
+Tpcpoint_get_z(PG_FUNCTION_ARGS)
 {
-  const Pcpoint *first =
-    (const Pcpoint *) DatumGetPointer(temporal_start_value(temp));
-  return mobilitydb_pc_schema(first->pcid);
+  Temporal *temp = PG_GETARG_TEMPORAL_P(0);
+  Temporal *result = tpcpoint_get_z(temp);
+  PG_FREE_IF_COPY(temp, 0);
+  if (! result)
+    PG_RETURN_NULL();
+  PG_RETURN_TEMPORAL_P(result);
 }
-
-#define TPCPOINT_PROJ(fn_name, dim_fn) \
-  PGDLLEXPORT Datum fn_name(PG_FUNCTION_ARGS); \
-  PG_FUNCTION_INFO_V1(fn_name); \
-  Datum fn_name(PG_FUNCTION_ARGS) \
-  { \
-    Temporal *temp = PG_GETARG_TEMPORAL_P(0); \
-    PCSCHEMA *schema = tpcpoint_schema(temp); \
-    Temporal *result = tpcpoint_project(temp, schema, dim_fn, NULL); \
-    PG_FREE_IF_COPY(temp, 0); \
-    if (! result) PG_RETURN_NULL(); \
-    PG_RETURN_POINTER(result); \
-  }
-
-TPCPOINT_PROJ(Tpcpoint_get_x, dim_get_x)
-TPCPOINT_PROJ(Tpcpoint_get_y, dim_get_y)
-TPCPOINT_PROJ(Tpcpoint_get_z, dim_get_z)
 
 /*****************************************************************************
  * Projection to tgeompoint
@@ -286,73 +187,6 @@ Tpcpoint_to_tgeogpoint(PG_FUNCTION_ARGS)
   PG_RETURN_TEMPORAL_P(result);
 }
 
-/*****************************************************************************
- * Bbox-based restrictions — at_tpcbox / minus_tpcbox
- *
- * Strategy: project the tpcpoint onto a tgeompoint via the schema
- * cache, restrict the projection by the equivalent stbox (TPCBox shares
- * the STBox prefix layout — copy the first 80 bytes), extract the time
- * span of the result, and restrict the ORIGINAL tpcpoint by that time
- * span.  Restricting the original (not the projected tgeompoint and
- * casting back) preserves the full pcpoint values, including
- * non-spatial dimensions like Intensity / Classification.
- *****************************************************************************/
-
-/**
- * @brief Restrict (or remove) a tpcpoint by a TPCBox
- * @details PCID mismatch yields the @p atfunc empty / minus identity.
- * @return Newly-palloc'd Temporal, or @p NULL when the result is empty.
- */
-static Temporal *
-tpcpoint_restrict_tpcbox(const Temporal *temp, const TPCBox *box,
-  bool border_inc, bool atfunc)
-{
-  /* PCID mismatch: at -> empty (NULL); minus -> full copy */
-  const Pcpoint *first =
-    (const Pcpoint *) DatumGetPointer(temporal_start_value(temp));
-  if (first->pcid != box->pcid)
-    return atfunc ? NULL : temporal_copy(temp);
-
-  /* Project tpcpoint -> tgeompoint via the shared MEOS conversion. */
-  Temporal *tpoint = tpcpoint_to_tgeompoint(temp);
-  if (! tpoint)
-    return atfunc ? NULL : temporal_copy(temp);
-
-  /* TPCBox shares the period + xyz + srid prefix of STBox, but inserts
-   * pcid before flags, so the flags byte offsets differ.  Build the
-   * STBox explicitly, mirroring the box's own dimension flags, with
-   * GEODETIC cleared. */
-  STBox sbox;
-  memset(&sbox, 0, sizeof(STBox));
-  bool hast = MEOS_FLAGS_GET_T(box->flags);
-  if (hast)
-    sbox.period = box->period;
-  sbox.xmin = box->xmin; sbox.ymin = box->ymin; sbox.zmin = box->zmin;
-  sbox.xmax = box->xmax; sbox.ymax = box->ymax; sbox.zmax = box->zmax;
-  sbox.srid = box->srid;
-  MEOS_FLAGS_SET_X(sbox.flags, MEOS_FLAGS_GET_X(box->flags));
-  MEOS_FLAGS_SET_Z(sbox.flags, MEOS_FLAGS_GET_Z(box->flags));
-  MEOS_FLAGS_SET_T(sbox.flags, hast);
-  MEOS_FLAGS_SET_GEODETIC(sbox.flags, false);
-
-  /* Restrict projection by the equivalent stbox.  An empty restriction
-   * of the pcid-matched projection is an empty result for at and minus
-   * alike: a NULL minus means no part of the value lies outside the
-   * box. */
-  Temporal *tpoint_rest = tgeo_restrict_stbox(tpoint, &sbox, border_inc, atfunc);
-  pfree(tpoint);
-  if (! tpoint_rest)
-    return NULL;
-
-  /* Lift the result's time span back onto the ORIGINAL tpcpoint to
-   * recover the full pcpoint values at each surviving instant. */
-  SpanSet *ss = temporal_time(tpoint_rest);
-  Temporal *result = temporal_restrict_tstzspanset(temp, ss, REST_AT);
-  pfree(ss);
-  pfree(tpoint_rest);
-  return result;
-}
-
 PGDLLEXPORT Datum Tpcpoint_at_tpcbox(PG_FUNCTION_ARGS);
 PG_FUNCTION_INFO_V1(Tpcpoint_at_tpcbox);
 /**
@@ -366,7 +200,7 @@ Tpcpoint_at_tpcbox(PG_FUNCTION_ARGS)
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   TPCBox *box = PG_GETARG_TPCBOX_P(1);
   bool border_inc = PG_GETARG_BOOL(2);
-  Temporal *result = tpcpoint_restrict_tpcbox(temp, box, border_inc, REST_AT);
+  Temporal *result = tpcpoint_at_tpcbox(temp, box, border_inc);
   PG_FREE_IF_COPY(temp, 0);
   if (! result) PG_RETURN_NULL();
   PG_RETURN_POINTER(result);
@@ -385,7 +219,7 @@ Tpcpoint_minus_tpcbox(PG_FUNCTION_ARGS)
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   TPCBox *box = PG_GETARG_TPCBOX_P(1);
   bool border_inc = PG_GETARG_BOOL(2);
-  Temporal *result = tpcpoint_restrict_tpcbox(temp, box, border_inc, REST_MINUS);
+  Temporal *result = tpcpoint_minus_tpcbox(temp, box, border_inc);
   PG_FREE_IF_COPY(temp, 0);
   if (! result) PG_RETURN_NULL();
   PG_RETURN_POINTER(result);
@@ -404,14 +238,108 @@ Tpcpoint_get_dim(PG_FUNCTION_ARGS)
 {
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   text *name_txt = PG_GETARG_TEXT_P(1);
-  PCSCHEMA *schema = tpcpoint_schema(temp);
   char *name = text_to_cstring(name_txt);
-  Temporal *result = tpcpoint_project(temp, schema, dim_get_by_name, name);
+  Temporal *result = tpcpoint_get_dim(temp, name);
   pfree(name);
   PG_FREE_IF_COPY(temp, 0);
   PG_FREE_IF_COPY(name_txt, 1);
-  if (! result) PG_RETURN_NULL();
-  PG_RETURN_POINTER(result);
+  if (! result)
+    PG_RETURN_NULL();
+  PG_RETURN_TEMPORAL_P(result);
+}
+
+/*****************************************************************************/
+
+/*****************************************************************************
+ * Transformation into the schema of another pcid
+ *****************************************************************************/
+
+PGDLLEXPORT Datum Tpointcloud_transform(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Tpointcloud_transform);
+/**
+ * @ingroup mobilitydb_pointcloud_temp
+ * @brief Return a temporal pcpoint or pcpatch transformed into the schema of
+ * another pcid, which states the target SRID
+ * @sqlfn transform()
+ * @altsqlfn pcpointTransform(), pcpatchTransform()
+ */
+Datum
+Tpointcloud_transform(PG_FUNCTION_ARGS)
+{
+  Temporal *temp = PG_GETARG_TEMPORAL_P(0);
+  uint32_t pcid = (uint32_t) PG_GETARG_INT32(1);
+  Temporal *result = tpointcloud_transform(temp, pcid);
+  PG_FREE_IF_COPY(temp, 0);
+  PG_RETURN_TEMPORAL_P(result);
+}
+
+/*****************************************************************************
+ * Spatial relationship and nearest-approach distance with a geometry
+ *****************************************************************************/
+
+PGDLLEXPORT Datum Eintersects_tpcpoint_geo(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Eintersects_tpcpoint_geo);
+/**
+ * @ingroup mobilitydb_pointcloud_temp
+ * @brief Return true if a temporal point cloud point ever intersects a
+ * geometry, as Eintersects_tpcpatch_geo answers it for a temporal patch
+ * @sqlfn eIntersects()
+ */
+Datum
+Eintersects_tpcpoint_geo(PG_FUNCTION_ARGS)
+{
+  Temporal *temp = PG_GETARG_TEMPORAL_P(0);
+  GSERIALIZED *gs = PG_GETARG_GSERIALIZED_P(1);
+  bool result = eintersects_tpcpoint_geo(temp, gs);
+  PG_FREE_IF_COPY(temp, 0);
+  PG_FREE_IF_COPY(gs, 1);
+  PG_RETURN_BOOL(result);
+}
+
+PGDLLEXPORT Datum NAD_tpcpoint_geo(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(NAD_tpcpoint_geo);
+/**
+ * @ingroup mobilitydb_pointcloud_temp
+ * @brief Return the nearest-approach distance between a temporal point cloud
+ * point and a geometry, as NAD_tgeo_geo answers it, NULL for an empty
+ * geometry
+ * @sqlfn nearestApproachDistance()
+ * @sqlop @p |=|
+ */
+Datum
+NAD_tpcpoint_geo(PG_FUNCTION_ARGS)
+{
+  Temporal *temp = PG_GETARG_TEMPORAL_P(0);
+  GSERIALIZED *gs = PG_GETARG_GSERIALIZED_P(1);
+  double result = nad_tpcpoint_geo(temp, gs);
+  PG_FREE_IF_COPY(temp, 0);
+  PG_FREE_IF_COPY(gs, 1);
+  if (result == DBL_MAX)
+    PG_RETURN_NULL();
+  PG_RETURN_FLOAT8(result);
+}
+
+PGDLLEXPORT Datum NAD_geo_tpcpoint(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(NAD_geo_tpcpoint);
+/**
+ * @ingroup mobilitydb_pointcloud_temp
+ * @brief Return the nearest-approach distance between a geometry and a
+ * temporal point cloud point, as NAD_geo_tgeo answers it, NULL for an empty
+ * geometry
+ * @sqlfn nearestApproachDistance()
+ * @sqlop @p |=|
+ */
+Datum
+NAD_geo_tpcpoint(PG_FUNCTION_ARGS)
+{
+  GSERIALIZED *gs = PG_GETARG_GSERIALIZED_P(0);
+  Temporal *temp = PG_GETARG_TEMPORAL_P(1);
+  double result = nad_tpcpoint_geo(temp, gs);
+  PG_FREE_IF_COPY(gs, 0);
+  PG_FREE_IF_COPY(temp, 1);
+  if (result == DBL_MAX)
+    PG_RETURN_NULL();
+  PG_RETURN_FLOAT8(result);
 }
 
 /*****************************************************************************/

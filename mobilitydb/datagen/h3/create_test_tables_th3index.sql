@@ -31,8 +31,8 @@
  * @file
  * @brief Build the test tables for the static and temporal H3 cell index types
  * @details This
- * is the OFFLINE regeneration job that produces the frozen pg_dump fixture
- * test/h3/data/load_h3.sql.xz; it is NOT part of the mobilitydb_datagen
+ * is the OFFLINE regeneration job that produces the frozen fixture
+ * test/h3/data/<table>.data; it is NOT part of the mobilitydb_datagen
  * extension (only the random_* helpers are).
  */
 
@@ -66,35 +66,35 @@ FROM generate_series(perc+1, size) AS k;
 
 DROP TABLE IF EXISTS tbl_th3index_inst;
 CREATE TABLE tbl_th3index_inst AS
-SELECT k, random_th3index_inst(0, 10, '2001-01-01', '2001-12-31') AS inst
+SELECT k, random_th3index_inst(0, 10, '2001-01-01', '2001-12-31') AS temp
 FROM generate_series(1, size) k;
 
 DROP TABLE IF EXISTS tbl_th3index_discseq;
 CREATE TABLE tbl_th3index_discseq AS
-SELECT k, random_th3index_discseq(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10) AS ti
+SELECT k, random_th3index_discseq(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10) AS temp
 FROM generate_series(1, size) k;
 
-DROP TABLE IF EXISTS tbl_th3index_seq;
-CREATE TABLE tbl_th3index_seq AS
-SELECT k, random_th3index_seq(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10) AS seq
+DROP TABLE IF EXISTS tbl_th3index_contseq;
+CREATE TABLE tbl_th3index_contseq AS
+SELECT k, random_th3index_seq(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10) AS temp
 FROM generate_series(1, size) k;
 
 DROP TABLE IF EXISTS tbl_th3index_seqset;
 CREATE TABLE tbl_th3index_seqset AS
-SELECT k, random_th3index_seqset(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10, 1, 10) AS ss
+SELECT k, random_th3index_seqset(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10, 1, 10) AS temp
 FROM generate_series(1, size) AS k;
 
 DROP TABLE IF EXISTS tbl_th3index;
 CREATE TABLE tbl_th3index(k, temp) AS
-(SELECT k, inst FROM tbl_th3index_inst LIMIT size / 4) UNION ALL
-(SELECT k + size / 4, ti FROM tbl_th3index_discseq LIMIT size / 4) UNION ALL
-(SELECT k + size / 2, seq FROM tbl_th3index_seq LIMIT size / 4) UNION ALL
-(SELECT k + size / 4 * 3, ss FROM tbl_th3index_seqset LIMIT size / 4);
+(SELECT k, temp FROM tbl_th3index_inst LIMIT size / 4) UNION ALL
+(SELECT k + size / 4, temp FROM tbl_th3index_discseq LIMIT size / 4) UNION ALL
+(SELECT k + size / 2, temp FROM tbl_th3index_contseq LIMIT size / 4) UNION ALL
+(SELECT k + size / 4 * 3, temp FROM tbl_th3index_seqset LIMIT size / 4);
 
 ------------------------------------------------------------------------------
 -- Geodetic spatiotemporal box (operand for the bounding-box operator tests).
 -- A 2D geodetic STBox at SRID 4326 (geodetic = true, no Z), matching the 2D
--- geodetic bounding box of th3index. NOT the 3D tbl_geodstbox3D.
+-- geodetic bounding box of th3index. NOT the 3D tbl_geodstbox3d.
 ------------------------------------------------------------------------------
 
 DROP TABLE IF EXISTS tbl_geodstbox;
@@ -104,16 +104,22 @@ SELECT k, random_geodstbox(-170, 170, -80, 80, 0, 1000, '2001-01-01',
 FROM generate_series(1, size) k;
 
 ------------------------------------------------------------------------------
--- Large temporal H3 cell index table for the index-operator tests. It must be
--- big enough that the planner chooses a GiST/SP-GiST index scan over a
--- sequential scan, otherwise the index tests exercise nothing. The threshold
--- is around 10 000 rows; size * 100 + 100 keeps a small margin above it
--- (10 100 at the default size of 100).
+-- The tables of the index tests: big enough that the planner chooses a
+-- GiST/SP-GiST index scan over a sequential scan, otherwise the index tests
+-- exercise nothing. The threshold is around 10 000 rows; size * 100 + 100
+-- keeps a small margin above it (10 100 at the default size of 100). The four
+-- quarters of a temporal table are the four subtypes, as in its table above,
+-- each made by the call that makes the table of that subtype.
 ------------------------------------------------------------------------------
 
 DROP TABLE IF EXISTS tbl_th3index_big;
 CREATE TABLE tbl_th3index_big(k, temp) AS
-SELECT k, random_th3index_seq(0, 10, '2001-01-01', '2001-12-31', 10, 5, 10) AS temp
+SELECT k, CASE (k - 1) * 4 / (size * 100 + 100)
+  WHEN 0 THEN random_th3index_inst(0, 10, '2001-01-01', '2001-12-31')
+  WHEN 1 THEN random_th3index_discseq(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10)
+  WHEN 2 THEN random_th3index_seq(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10)
+  ELSE random_th3index_seqset(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10, 1, 10)
+  END AS temp
 FROM generate_series(1, size * 100 + 100) k;
 
 -------------------------------------------------------------------------------
@@ -127,7 +133,7 @@ SELECT * FROM tbl_h3index LIMIT 3;
 SELECT * FROM tbl_h3indexset LIMIT 3;
 SELECT * FROM tbl_th3index_inst LIMIT 3;
 SELECT * FROM tbl_th3index_discseq LIMIT 3;
-SELECT * FROM tbl_th3index_seq LIMIT 3;
+SELECT * FROM tbl_th3index_contseq LIMIT 3;
 SELECT * FROM tbl_th3index_seqset LIMIT 3;
 SELECT * FROM tbl_th3index LIMIT 3;
 */

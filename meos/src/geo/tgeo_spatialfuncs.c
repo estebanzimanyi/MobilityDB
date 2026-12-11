@@ -767,6 +767,23 @@ ensure_valid_tspatial_geo(const Temporal *temp, const GSERIALIZED *gs)
   return true;
 }
 
+/**
+ * @brief Ensure the validity of a spatiotemporal value and a spatiotemporal
+ * box that may lack a spatial dimension
+ * @details The box twin of #ensure_valid_tspatial_geo; a box with a spatial
+ * dimension shares the reference system and the geodetic flag of the value,
+ * as #tgeo_restrict_stbox requires them
+ */
+bool
+ensure_valid_tspatial_stbox(const Temporal *temp, const STBox *box)
+{
+  VALIDATE_TSPATIAL(temp, false); VALIDATE_NOT_NULL(box, false);
+  if (MEOS_FLAGS_GET_X(box->flags) &&
+      (! ensure_same_srid(tspatial_srid(temp), stbox_srid(box)) ||
+       ! ensure_same_geodetic(temp->flags, box->flags)))
+    return false;
+  return true;
+}
 
 /**
  * @brief Ensure the validity of a temporal geo and a spatiotemporal box
@@ -1003,6 +1020,44 @@ tgeoarr_tgeoarr_common_dims(const Temporal **arr1, int count1,
  *****************************************************************************/
 
 /**
+ * @brief Set the first argument to the temporal geography point instant of
+ * a temporal geometry point instant
+ * @details The instant #tgeominst_tgeoginst makes from the point with
+ * #geom_to_geog, written from its coordinates by #tpointinst_coords_set
+ * instead of read, made geodetic and serialized again: the coordinates are
+ * read in place (`gserialized_peek_first_point`), nudged to and forced into
+ * the geodetic range by `lwgeom_nudge_geodetic` and `lwgeom_force_geodetic`
+ * on a point over them, as #geom_to_geog does to the point it reads, and the
+ * point takes the SRID the caller tested once for all the instants
+ * @param[out] result Instant, of #tpointinst_coords_size bytes
+ * @param[in] model Instant written by this function with the same dimension
+ * and SRID, whose header is copied @nullable
+ * @param[in] inst Temporal geometry point instant
+ * @param[in] srid SRID of the result, a lon/lat one
+ */
+static void
+tgeompointinst_set_tgeogpointinst(TInstant *result, const TInstant *model,
+  const TInstant *inst, int32_t srid)
+{
+  assert(inst->temptype == T_TGEOMPOINT);
+  bool hasz = MEOS_FLAGS_GET_Z(inst->flags);
+  POINT4D p4d;
+  gserialized_peek_first_point(DatumGetGserializedP(tinstant_value_p(inst)),
+    &p4d);
+  double coords[3] = {p4d.x, p4d.y, p4d.z};
+  POINTARRAY pa = { .npoints = 1, .maxpoints = 1,
+    .flags = lwflags(hasz, false, false),
+    .serialized_pointlist = (uint8_t *) coords };
+  LWPOINT point = { .bbox = NULL, .point = &pa, .srid = srid,
+    .flags = pa.flags, .type = POINTTYPE };
+  lwgeom_nudge_geodetic((LWGEOM *) &point);
+  lwgeom_force_geodetic((LWGEOM *) &point);
+  tpointinst_coords_set(result, model, coords[0], coords[1],
+    hasz ? coords[2] : 0.0, hasz, true, srid, inst->t);
+  return;
+}
+
+/**
  * @ingroup meos_internal_geo_conversion
  * @brief Return a temporal geometry/geography transformed from/to a temporal
  * geometry/geography
@@ -1017,6 +1072,17 @@ tgeominst_tgeoginst(const TInstant *inst, bool oper)
 {
   assert(inst); assert(tgeo_type_all(inst->temptype));
   const GSERIALIZED *gs = DatumGetGserializedP(tinstant_value_p(inst));
+  if (oper == TGEOMP_TO_TGEOGP && inst->temptype == T_TGEOMPOINT)
+  {
+    /* The SRID #geom_to_geog gives the point and refuses */
+    int32_t srid = srid_geodetic_default(gserialized_get_srid(gs), true);
+    if (! ensure_srid_is_latlong(srid))
+      return NULL;
+    TInstant *result = palloc(
+      tpointinst_coords_size(MEOS_FLAGS_GET_Z(inst->flags)));
+    tgeompointinst_set_tgeogpointinst(result, NULL, inst, srid);
+    return result;
+  }
   GSERIALIZED *res;
   if (oper == TGEOMP_TO_TGEOGP)
     res = geom_to_geog(gs);
@@ -1048,6 +1114,34 @@ TSequence *
 tgeomseq_tgeogseq(const TSequence *seq, bool oper)
 {
   assert(seq); assert(tgeo_type_all(seq->temptype));
+  if (oper == TGEOMP_TO_TGEOGP && seq->temptype == T_TGEOMPOINT)
+  {
+    /* The SRID #geom_to_geog gives every point and refuses, the same for all
+     * the instants of the sequence, tested once */
+    const TInstant *inst = TSEQUENCE_INST_N(seq, 0);
+    int32_t srid = srid_geodetic_default(gserialized_get_srid(
+      DatumGetGserializedP(tinstant_value_p(inst))), true);
+    if (! ensure_srid_is_latlong(srid))
+      return NULL;
+    /* The instants are written in one block, the instants after the first
+     * with its header, as #tpointseq_make_coords writes its points */
+    size_t slot = DOUBLE_PAD(tpointinst_coords_size(
+      MEOS_FLAGS_GET_Z(seq->flags)));
+    char *block = palloc(slot * seq->count);
+    TInstant **instants = palloc(sizeof(TInstant *) * seq->count);
+    for (int i = 0; i < seq->count; i++)
+    {
+      instants[i] = (TInstant *) (block + slot * i);
+      tgeompointinst_set_tgeogpointinst(instants[i], i ? instants[0] : NULL,
+        TSEQUENCE_INST_N(seq, i), srid);
+    }
+    /* Normalized for the interpolation of a geography, as below */
+    TSequence *result = tsequence_make(instants, seq->count,
+      seq->period.lower_inc, seq->period.upper_inc,
+      MEOS_FLAGS_GET_INTERP(seq->flags), NORMALIZE);
+    pfree(instants); pfree(block);
+    return result;
+  }
   TInstant **instants = palloc(sizeof(TInstant *) * seq->count);
   for (int i = 0; i < seq->count; i++)
   {
@@ -1496,7 +1590,6 @@ tgeoinst_affine_iter(const TInstant *inst, const AFFINE *a, bool lift,
 }
 
 /**
- * @ingroup meos_internal_geo_transf
  * @brief Return the affine transformation of a temporal geo instant
  * @param[in] inst Temporal geo
  * @param[in] a Affine transformation
@@ -1511,7 +1604,6 @@ tgeoinst_affine(TInstant *inst, const AFFINE *a, bool lift)
 }
 
 /**
- * @ingroup meos_internal_geo_transf
  * @brief Return the affine transform a temporal geo sequence
  * @param[in] seq Temporal geo
  * @param[in] a Affine transformation
@@ -1529,7 +1621,6 @@ tgeoseq_affine(const TSequence *seq, const AFFINE *a, bool lift)
 }
 
 /**
- * @ingroup meos_internal_geo_transf
  * @brief Return the affine transformation of a temporal geo sequence set
  * @param[in] ss Temporal geo
  * @param[in] a Affine transformation
@@ -1606,7 +1697,6 @@ tgeoinst_scale_iter(const TInstant *inst, const POINT4D *factors,
 }
 
 /**
- * @ingroup meos_internal_geo_transf
  * @brief Return a temporal geo instant scaled by given factors
  * @param[in] inst Temporal geo
  * @param[in] factors Scale factors
@@ -1620,7 +1710,6 @@ tgeoinst_scale(const TInstant *inst, const POINT4D *factors)
 }
 
 /**
- * @ingroup meos_internal_geo_transf
  * @brief Return a temporal geo sequence scaled by given factors
  * @param[in] seq Temporal geo
  * @param[in] factors Scale factors
@@ -1637,7 +1726,6 @@ tgeoseq_scale(const TSequence *seq, const POINT4D *factors)
 }
 
 /**
- * @ingroup meos_internal_geo_transf
  * @brief Return a temporal geo sequence scaled by given factors
  * @param[in] ss Temporal geo
  * @param[in] factors Scale factors
@@ -1822,7 +1910,7 @@ tgeo_scale_geo(const Temporal *temp, const GSERIALIZED *scale)
  * @brief Return a temporal geo scaled by the factors a point states, about a
  * point geometry
  * @details The scaling of #tgeo_scale_geo about the coordinates of the
- * origin, read as #tgeo_rotate_geo reads its center: the point is not empty,
+ * origin, read as #tgeo_rotate_origin reads its center: the point is not empty,
  * and it states the SRID of the value or none
  * @param[in] temp Temporal geo
  * @param[in] scale Point geometry stating the scale factors
@@ -1970,10 +2058,10 @@ tgeo_rotate(const Temporal *temp, double angle, double x0, double y0)
  * @param[in] temp Temporal geo
  * @param[in] angle Rotation angle in radians
  * @param[in] origin Center of the rotation
- * @csqlfn #Tgeo_rotate_geo()
+ * @csqlfn #Tgeo_rotate_origin()
  */
 Temporal *
-tgeo_rotate_geo(const Temporal *temp, double angle, const GSERIALIZED *origin)
+tgeo_rotate_origin(const Temporal *temp, double angle, const GSERIALIZED *origin)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_TGEO(temp, NULL); VALIDATE_NOT_NULL(origin, NULL);
@@ -2162,15 +2250,15 @@ geo_rotate(const GSERIALIZED *gs, double angle, double x0, double y0)
  * @ingroup meos_geo_base_transf
  * @brief Return a geometry rotated counter-clockwise around a point geometry
  * @details The rotation of #geo_rotate about the coordinates of the point,
- * read as #tgeo_rotate_geo reads it: the point is not empty, and it states
+ * read as #tgeo_rotate_origin reads it: the point is not empty, and it states
  * the SRID of the geometry or none
  * @param[in] gs Geometry
  * @param[in] angle Rotation angle in radians
  * @param[in] origin Center of the rotation
- * @csqlfn #Geo_rotate_geo()
+ * @csqlfn #Geo_rotate_origin()
  */
 GSERIALIZED *
-geo_rotate_geo(const GSERIALIZED *gs, double angle, const GSERIALIZED *origin)
+geo_rotate_origin(const GSERIALIZED *gs, double angle, const GSERIALIZED *origin)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(gs, NULL); VALIDATE_NOT_NULL(origin, NULL);
@@ -2298,7 +2386,7 @@ geo_scale_geo(const GSERIALIZED *gs, const GSERIALIZED *scale)
  * @brief Return a geometry scaled by the factors a point states, about a
  * point geometry
  * @details The scaling of #geo_scale_geo about the coordinates of the origin,
- * read as #geo_rotate_geo reads its center: the point is not empty, and it
+ * read as #geo_rotate_origin reads its center: the point is not empty, and it
  * states the SRID of the geometry or none
  * @param[in] gs Geometry
  * @param[in] scale Point geometry stating the scale factors
@@ -2459,6 +2547,93 @@ tgeo_traversed_area(const Temporal *temp, bool unary_union)
 }
 
 /**
+ * @brief Return the space-time volume of a temporal geo sequence that is not
+ * a point, as #tgeo_space_time_volume() defines it
+ * @param[in] seq Temporal geo sequence
+ * @param[in] spheroid True when measuring a geography on the spheroid, false
+ * on the sphere, as #geo_area reads it
+ */
+static double
+tgeoseq_space_time_volume(const TSequence *seq, bool spheroid)
+{
+  /* A sequence of instants holds no value over an interval */
+  if (MEOS_FLAGS_DISCRETE_INTERP(seq->flags))
+    return 0.0;
+  double result = 0.0;
+  for (int i = 0; i < seq->count - 1; i++)
+  {
+    const TInstant *inst1 = TSEQUENCE_INST_N(seq, i);
+    const TInstant *inst2 = TSEQUENCE_INST_N(seq, i + 1);
+    double area = geo_area(DatumGetGserializedP(tinstant_value_p(inst1)),
+      spheroid);
+    if (area == DBL_MAX)
+      return DBL_MAX;
+    result += area * (double) (inst2->t - inst1->t);
+  }
+  return result;
+}
+
+/**
+ * @ingroup meos_geo_accessor
+ * @brief Return the space-time volume of a temporal geo that is not a point,
+ * the integral of its area over its time
+ * @details A temporal geo holds each of its values for the whole of the
+ * interval up to its next instant, so its body in space and time is the prism
+ * of each value over that interval, and its volume is the sum of the area of
+ * each value times the length of its interval. Values at two times never
+ * meet in space and time, so no union is computed and a geography is
+ * measured on the spheroid as exactly as its area is. The time is read in
+ * microseconds, as #tnumber_integral() reads it, so the volume is in the
+ * square units of the value, square metres for a geography, times
+ * microseconds. A temporal geo of instants holds no value over an interval
+ * and has no volume. A temporal point has no area, and a value with Z has a
+ * body of four dimensions; both are refused
+ * @param[in] temp Temporal geo
+ * @param[in] spheroid True when measuring a geography on the spheroid, false
+ * on the sphere, as #geo_area reads it
+ * @errval DBL_MAX
+ * @csqlfn #Tgeo_space_time_volume()
+ */
+double
+tgeo_space_time_volume(const Temporal *temp, bool spheroid)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_TGEO(temp, DBL_MAX);
+  if (tpoint_type(temp->temptype))
+  {
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_TYPE,
+      "The temporal value must be a temporal geometry or geography");
+    return DBL_MAX;
+  }
+  if (! ensure_nonlinear_interp(temp->flags) ||
+      ! ensure_has_not_Z(temp->temptype, temp->flags))
+    return DBL_MAX;
+
+  assert(temptype_subtype(temp->subtype));
+  switch (temp->subtype)
+  {
+    case TINSTANT:
+      return 0.0;
+    case TSEQUENCE:
+      return tgeoseq_space_time_volume((TSequence *) temp, spheroid);
+    default: /* TSEQUENCESET */
+    {
+      const TSequenceSet *ss = (TSequenceSet *) temp;
+      double result = 0.0;
+      for (int i = 0; i < ss->count; i++)
+      {
+        double vol = tgeoseq_space_time_volume(TSEQUENCESET_SEQ_N(ss, i),
+          spheroid);
+        if (vol == DBL_MAX)
+          return DBL_MAX;
+        result += vol;
+      }
+      return result;
+    }
+  }
+}
+
+/**
  * @ingroup meos_geo_accessor
  * @brief Return the centroid of a temporal geo as a temporal point
  * @param[in] temp Temporal geo
@@ -2565,7 +2740,8 @@ geo_cluster_dbscan(const GSERIALIZED **geoms, uint32_t ngeoms,
   double tolerance, int minpoints, int *count)
 {
   /* The out parameter is defined even when a later check fails */
-  VALIDATE_NOT_NULL(count, NULL); 
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   if (! ensure_finite(tolerance))
     return NULL;
   *count = 0;
@@ -2702,7 +2878,8 @@ geo_cluster_within(const GSERIALIZED **geoms, uint32_t ngeoms,
   double tolerance, int *count)
 {
   /* The out parameter is defined even when a later check fails */
-  VALIDATE_NOT_NULL(count, NULL); 
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   if (! ensure_finite(tolerance))
     return NULL;
   *count = 0;

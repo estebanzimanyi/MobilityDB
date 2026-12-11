@@ -58,7 +58,7 @@
 /* PostGIS */
 #include <liblwgeom.h>
 #include <liblwgeom_internal.h>  /* lwpoly_contains_point, LW_OUTSIDE */
-#include <lwgeodetic.h>  /* lwpoly_covers_point2d */
+#include <lwgeodetic.h>  /* sphere_distance */
 /* MEOS */
 #include <meos.h>
 #include <meos_geo.h>
@@ -66,6 +66,11 @@
 #include <meos_internal.h>
 #include <meos_internal_geo.h>
 #include "h3/h3index.h"
+#include "h3/h3_vertex.h"  /* H3VertexRecipe */
+#include "h3lib_literals.h"  /* the decimal literals of the grid */
+#include "h3/th3index_internal.h"  /* DggsOutline */
+#include "geo/geo_funcs.h"  /* cross_product_sign_offset, ExactSum */
+#include "geo/postgis_funcs.h"  /* geog_poly_cover_lonlat */
 #include "geo/tgeo_spatialfuncs.h"  /* ensure_srid_is_latlong */
 #include "temporal/set.h"  /* ensure_set_isof_type */
 #include "temporal/tcellindex.h"
@@ -278,17 +283,772 @@ h3_latlng_deg_to_cell(double lat_deg, double lng_deg, int32 resolution)
 }
 
 /**
- * @brief Path a segment follows between its two endpoints
- * @details A planar point moves along the straight line in longitude and
- * latitude, a geodetic one along the great circle through its endpoints, as
- * `pointsegm_interpolate` places a temporal point between two instants.
+ * @brief Return the number of a vertex in the cell owning it
+ * @details The H3 index format holds it in the three mode-dependent bits 56
+ * to 58 of a vertex (https://h3geo.org/docs/library/index/vertex)
  */
-typedef struct
+#define H3_VERTEX_NUM(vertex) ((int) (((vertex) >> 56) & 7))
+
+/**
+ * @brief Return the cell owning a vertex: the vertex with the mode of a cell
+ * (1) in its bits 59 to 62 and its bits 56 to 58 cleared
+ */
+#define H3_VERTEX_OWNER(vertex) \
+  (((vertex) & ~(UINT64CONST(0xF) << 59) & ~(UINT64CONST(7) << 56)) | \
+    (UINT64CONST(1) << 59))
+
+/**
+ * @brief Return in @p lon and @p lat the point of decision D8 of the cell
+ * walks of the integer inputs @p r: the doubles nearest the degrees H3's
+ * formula gives them, every constant of the grid read on its decimal literal
+ * (#gnomonic_face_point_nearest), the same on every machine
+ */
+static void
+h3_recipe_lonlat(const H3VertexRecipe *r, double *lon, double *lat)
 {
-  bool geodetic;          /**< True when the path is a great circle */
-  DggsLine line;          /**< Planar path: its straight line */
-  DggsArc arc;            /**< Geodetic path: its great circle */
-} H3SegmentPath;
+  GnomonicFacePoint p;
+  for (int i = 0; i < 3; i++)
+    p.center[i] = H3_FACE_CENTER[r->face][i];
+  p.axis = H3_FACE_AXIS[r->face];
+  p.rotation = r->rotate ? H3_AP7_ROT_RADS : NULL;
+  p.gnomonic = H3_RES0_U_GNOMONIC;
+  p.res = r->res;
+  p.substrate = r->substrate;
+  for (int i = 0; i < 2; i++)
+  {
+    p.p0[i] = r->p0[i];
+    p.p1[i] = r->p1[i];
+    p.e0[i] = r->e0[i];
+    p.e1[i] = r->e1[i];
+  }
+  p.crossing = r->crossing;
+  gnomonic_face_point_nearest(&p, lon, lat);
+}
+
+/** @brief Number of bits of the number of points of H3 cells a thread
+ * keeps (#h3_point_cached) */
+#define H3_POINT_CACHE_BITS 10
+
+/** @brief The points of decision D8 read last, per thread, by the H3 index
+ * naming each: a vertex by its vertex index, the center of a cell by the
+ * cell, the extra vertex of an edge bent across a face by the directed edge
+ * it is read from; the modes of the three kinds of index differ, and the
+ * index 0 names none, so an empty slot holds no point */
+static MEOS_TLS struct H3PointSlot
+{
+  H3Index key;
+  double lon, lat;
+} MEOS_H3_POINT[1 << H3_POINT_CACHE_BITS];
+
+/** @brief Address of #MEOS_H3_POINT, read once by each entry point */
+MEOS_TLS_ADDRESS(struct H3PointSlot, h3_point_table, MEOS_H3_POINT[0])
+
+/**
+ * @brief Return in @p lon and @p lat the point kept under the H3 index
+ * @p key in the table @p tab (#h3_point_table) and true, or false where its
+ * slot holds another point
+ * @details A point is a function of its index alone, and an outline, a walk
+ * and the owner of a position read the points neighbouring cells share again
+ * and again, so the ones read last are kept by their index (#MEOS_CACHE_SLOT)
+ * and answer again, as #quadbin_row_latitude keeps the latitudes of the
+ * QUADBIN rows and #s2cell_corner_lonlat the corners of the S2 cells
+ */
+static bool
+h3_point_cached(const struct H3PointSlot *tab, H3Index key, double *lon,
+  double *lat)
+{
+  const struct H3PointSlot *e =
+    &tab[MEOS_CACHE_SLOT(key, H3_POINT_CACHE_BITS)];
+  if (e->key != key)
+    return false;
+  *lon = e->lon;
+  *lat = e->lat;
+  return true;
+}
+
+/**
+ * @brief Keep in its slot of the table @p tab the point @p lon and @p lat of
+ * the H3 index @p key (#h3_point_cached)
+ */
+static void
+h3_point_keep(struct H3PointSlot *tab, H3Index key, double lon, double lat)
+{
+  struct H3PointSlot *e =
+    &tab[MEOS_CACHE_SLOT(key, H3_POINT_CACHE_BITS)];
+  e->key = key;
+  e->lon = lon;
+  e->lat = lat;
+}
+
+/**
+ * @brief Return in @p lon and @p lat the point of decision D8 of the vertex
+ * @p vertex (#h3_recipe_lonlat), kept per thread (#h3_point_cached), and
+ * true, or false for an index that is not a vertex
+ */
+static bool
+h3_vertex_lonlat(struct H3PointSlot *tab, H3Index vertex, double *lon,
+  double *lat)
+{
+  if (h3_point_cached(tab, vertex, lon, lat))
+    return true;
+  H3VertexRecipe r;
+  if (! h3_vertex_recipe(vertex, &r))
+    return false;
+  h3_recipe_lonlat(&r, lon, lat);
+  h3_point_keep(tab, vertex, *lon, *lat);
+  return true;
+}
+
+/**
+ * @brief Return in @p lon and @p lat the point of decision D8 of the vertex
+ * @p vertex and true, or false, raising the error `vertexToLatLng` gives an
+ * index that is not a vertex
+ */
+bool
+h3_vertex_point_lonlat(H3Index vertex, double *lon, double *lat)
+{
+  if (h3_vertex_lonlat(h3_point_table(), vertex, lon, lat))
+    return true;
+  /* The error the library gives an index that is not a vertex */
+  LatLng ll;
+  ensure_h3_success(vertexToLatLng(vertex, &ll));
+  return false;
+}
+
+/**
+ * @brief Return the number of points of the boundary of the cell @p cell, in
+ * the order of `cellToBoundary`, each the point of decision D8 in @p lon and
+ * @p lat, arrays of #H3_BOUNDARY_MAX values, or -1, raising the error
+ * `cellToBoundary` gives an index that is not a cell
+ */
+int
+h3_cell_boundary_lonlat(H3Index cell, double *lon, double *lat)
+{
+  H3VertexRecipe r[H3_BOUNDARY_MAX];
+  int n = h3_cell_boundary_recipes(cell, r);
+  if (n < 0)
+  {
+    /* The error the library gives an index that is not a cell */
+    CellBoundary bnd;
+    ensure_h3_success(cellToBoundary(cell, &bnd));
+    return -1;
+  }
+  for (int i = 0; i < n; i++)
+    h3_recipe_lonlat(&r[i], &lon[i], &lat[i]);
+  return n;
+}
+
+/**
+ * @brief Return the number of points of the boundary of the directed edge
+ * @p edge, 2 or 3, in the order of `directedEdgeToBoundary`, each the point
+ * of decision D8 in @p lon and @p lat, or -1, raising the error
+ * `directedEdgeToBoundary` gives an index that is not a directed edge
+ */
+int
+h3_edge_boundary_lonlat(H3Index edge, double *lon, double *lat)
+{
+  H3VertexRecipe r[3];
+  int n = h3_edge_boundary_recipes(edge, r);
+  if (n < 0)
+  {
+    /* The error the library gives an index that is not a directed edge */
+    CellBoundary bnd;
+    ensure_h3_success(directedEdgeToBoundary(edge, &bnd));
+    return -1;
+  }
+  for (int i = 0; i < n; i++)
+    h3_recipe_lonlat(&r[i], &lon[i], &lat[i]);
+  return n;
+}
+
+/**
+ * @brief Return in @p lon and @p lat the center of the cell @p cell, the
+ * doubles nearest the degrees H3's formula gives it as decision D8 states a
+ * vertex, and true, or false, raising the error `cellToLatLng` gives an
+ * index that is not a cell
+ */
+bool
+h3_cell_center_lonlat(H3Index cell, double *lon, double *lat)
+{
+  struct H3PointSlot *tab = h3_point_table();
+  if (h3_point_cached(tab, cell, lon, lat))
+    return true;
+  H3VertexRecipe r;
+  if (! h3_cell_center_recipe(cell, &r))
+  {
+    /* The error the library gives an index that is not a cell */
+    LatLng ll;
+    ensure_h3_success(cellToLatLng(cell, &ll));
+    return false;
+  }
+  h3_recipe_lonlat(&r, lon, lat);
+  h3_point_keep(tab, cell, *lon, *lat);
+  return true;
+}
+
+/**
+ * @brief Fill the outline of a cell bent across no face of the icosahedron
+ * and return true, or return false for a bent cell
+ * @details A cell whose boundary (#h3_cell_boundary_recipes, the points of
+ * `cellToBoundary`) holds no more points than the cell has edges crosses no
+ * face of the icosahedron, so its edges bend at no extra vertex, and that
+ * boundary lists the vertices of the vertex index in their order (both
+ * measured over every cell of the resolutions 0 to 5), the point k of the
+ * boundary the vertex numbered k in the cell. A vertex the cell owns is read
+ * from that boundary, another from the cell owning it (#h3_vertex_lonlat),
+ * and the cell across each edge is the one #h3_cell_vertexes states
+ * @param[in] cell Cell
+ * @param[in] tab Points kept per thread (#h3_point_table)
+ * @param[in] verts,across,n Its vertices in the vertex index, the cells
+ * across its edges, and their number
+ * @param[out] out Outline, its vertices and the cells across its edges
+ */
+static bool
+h3_cell_outline_straight(struct H3PointSlot *tab, H3Index cell,
+  const H3Index *verts, const H3Index *across, int n, DggsOutline *out)
+{
+  H3VertexRecipe r[H3_BOUNDARY_MAX];
+  if (h3_cell_boundary_recipes(cell, r) != n)
+    return false;
+  for (int k = 0; k < n; k++)
+  {
+    double *lon = &out->lon[k], *lat = &out->lat[k];
+    if (! h3_point_cached(tab, verts[k], lon, lat))
+    {
+      if (H3_VERTEX_OWNER(verts[k]) == cell)
+      {
+        h3_recipe_lonlat(&r[H3_VERTEX_NUM(verts[k])], lon, lat);
+        h3_point_keep(tab, verts[k], *lon, *lat);
+      }
+      else if (! h3_vertex_lonlat(tab, verts[k], lon, lat))
+        return false;
+    }
+    out->across[k] = across[k];
+    if (! out->across[k])
+      return false;
+  }
+  out->count = n;
+  return true;
+}
+
+/**
+ * @brief Return in the last argument the canonical outline of a cell
+ * @details Two neighbouring cells must state the vertices they share with the
+ * same doubles, so that a boundary point belongs to exactly one of them. The
+ * boundary of the library, `cellToBoundary`, does not: neighbours
+ * state a shared vertex with different doubles in 168 of the 360 pairs at
+ * resolution 0 and 16318 of the 6050520 at resolution 5. The outline reads
+ * each vertex once, from the vertex index (#h3_cell_vertexes, the indices
+ * of `cellToVertexes`), as decision D8 states it (#h3_vertex_lonlat). An
+ * edge crossing a face of the icosahedron bends at an extra vertex, which
+ * the vertex index does not
+ * name; it is read from the directed edge leaving the lower of the two cells
+ * sharing the edge (`directedEdgeToBoundary`), so both cells read it from the
+ * same edge. Each edge of the outline records the cell across it, and the
+ * outline records whether the cell lies around a pole, where it is the
+ * region between its ring and the pole. A cell bent across no face reads the
+ * cells across its edges with its vertices (#h3_cell_outline_straight).
+ * @param[in] cell Cell
+ * @param[out] out Outline, its vertices in the order of the vertex index
+ * @return False on an error of the H3 library
+ */
+static bool
+h3_cell_outline_compute(H3Index cell, DggsOutline *out)
+{
+  H3Index verts[6] = { 0 }, edge_cells[6] = { 0 };
+  if (h3_cell_vertexes(cell, verts, edge_cells) < 0)
+    return false;
+  H3Index north, south;
+  h3index_pole_cells(getResolution(cell), &north, &south);
+  out->cell = cell;
+  out->pole = cell == north ? 1 : (cell == south ? -1 : 0);
+  struct H3PointSlot *tab = h3_point_table();
+  if (h3_cell_outline_straight(tab, cell, verts, edge_cells,
+      isPentagon(cell) ? 5 : 6, out))
+    return true;
+  H3Index nbrs[7] = { 0 };
+  if (gridDisk(cell, 1, nbrs) != E_SUCCESS)
+    return false;
+  /* The vertices of each neighbour, read once */
+  H3Index nverts[7][6] = { { 0 } };
+  for (int j = 0; j < 7; j++)
+    if (nbrs[j] != 0 && nbrs[j] != cell &&
+        h3_cell_vertexes(nbrs[j], nverts[j], NULL) < 0)
+      return false;
+  int n = isPentagon(cell) ? 5 : 6;
+  out->count = 0;
+  for (int k = 0; k < n; k++)
+  {
+    double vlon, vlat;
+    if (! h3_vertex_lonlat(tab, verts[k], &vlon, &vlat))
+      return false;
+    /* The neighbour sharing the vertices k and k + 1 */
+    H3Index next = verts[(k + 1) % n], across = 0;
+    for (int j = 0; j < 7 && ! across; j++)
+    {
+      if (nbrs[j] == 0 || nbrs[j] == cell)
+        continue;
+      const H3Index *nv = nverts[j];
+      int shared = 0;
+      for (int m = 0; m < 6; m++)
+        if (nv[m] != 0 && (nv[m] == verts[k] || nv[m] == next))
+          shared++;
+      if (shared == 2)
+        across = nbrs[j];
+    }
+    if (! across)
+      return false;
+    out->lon[out->count] = vlon;
+    out->lat[out->count] = vlat;
+    out->across[out->count++] = across;
+    /* The extra vertex of the edge, from the directed edge leaving the lower
+     * of the two cells */
+    H3Index edge;
+    H3VertexRecipe r;
+    if (cellsToDirectedEdge(cell < across ? cell : across,
+          cell < across ? across : cell, &edge) != E_SUCCESS)
+      return false;
+    double *elon = &out->lon[out->count], *elat = &out->lat[out->count];
+    if (h3_point_cached(tab, edge, elon, elat))
+      out->across[out->count++] = across;
+    else
+    {
+      int extra = h3_edge_extra_recipe(edge, &r);
+      if (extra < 0)
+        return false;
+      if (extra == 1)
+      {
+        h3_recipe_lonlat(&r, elon, elat);
+        h3_point_keep(tab, edge, *elon, *elat);
+        out->across[out->count++] = across;
+      }
+    }
+  }
+  return true;
+}
+
+/** @brief Number of outlines a thread keeps, direct-mapped by cell */
+#define H3_OUTLINE_CACHE_BITS 6
+#define H3_OUTLINE_CACHE (1 << H3_OUTLINE_CACHE_BITS)
+
+/** @brief The outlines of the cells read last, per thread: the outline is a
+ * function of the cell alone, and a walk and the owner of a point read the
+ * outlines of the same few cells again and again, each point of which is
+ * stated exactly (#h3_recipe_lonlat) */
+static MEOS_TLS DggsOutline MEOS_H3_OUTLINE[H3_OUTLINE_CACHE];
+
+/**
+ * @brief Return the outline of a cell kept per thread, computed
+ * (#h3_cell_outline_compute) where its slot holds another cell, or NULL on
+ * an error of the H3 library
+ * @details The slot is read in place, valid until a cell of the same slot is
+ * read; the cells are placed by their index (#MEOS_CACHE_SLOT), which spreads
+ * the neighbours of a cell, whose indices differ in their low digits
+ */
+static DggsOutline *
+h3_cell_outline_slot(H3Index cell)
+{
+  DggsOutline *slot = &MEOS_H3_OUTLINE[MEOS_CACHE_SLOT(cell,
+    H3_OUTLINE_CACHE_BITS)];
+  if (cell == (H3Index) 0 || slot->cell != cell)
+  {
+    if (! h3_cell_outline_compute(cell, slot))
+    {
+      slot->cell = 0;
+      return NULL;
+    }
+  }
+  return slot;
+}
+
+/**
+ * @brief Return in the last argument the canonical outline of a cell, kept
+ * per thread once computed (#h3_cell_outline_slot)
+ * @param[in] cell Cell
+ * @param[out] out Outline, its vertices in the order of the vertex index
+ * @return False on an error of the H3 library
+ */
+bool
+h3_cell_outline(H3Index cell, DggsOutline *out)
+{
+  const DggsOutline *o = h3_cell_outline_slot(cell);
+  if (! o)
+    return false;
+  *out = *o;
+  return true;
+}
+
+/**
+ * @brief Return 1 if the cell left of the edge from A to B lies south of it,
+ * or east of it where it runs north-south, and 0 otherwise
+ * @details The sign of the longitude difference, then of the latitude
+ * difference, each exact, B read in the chart of A
+ */
+static int
+h3_edge_south_side(double ax, double ay, double bx, double by)
+{
+  int dx = offset_x_cmp(bx, dggs_lon_offset(ax, bx), ax);
+  if (dx != 0)
+    return dx < 0;
+  return by < ay;
+}
+
+/**
+ * @brief Return true if a cell holds the edge of its outline from the vertex
+ * k to the vertex k + 1
+ * @details A cell holds its north and west sides: an edge belongs to the cell
+ * south of it, and to the cell east of it where it runs north-south. The
+ * outline turns counter-clockwise, so the cell lies left of each edge, and
+ * the edge is a north side when it runs west. Each sign is exact on the
+ * doubles of the outline, which two neighbours share, so exactly one of the
+ * two cells holds the edge.
+ * @param[in] o Outline of the cell
+ * @param[in] k Index of the first vertex of the edge
+ */
+bool
+h3_outline_edge_held(const DggsOutline *o, int k)
+{
+  int k1 = (k + 1) % o->count;
+  return h3_edge_south_side(o->lon[k], o->lat[k], o->lon[k1], o->lat[k1]);
+}
+
+/**
+ * @brief Return true if a cell holds the vertex k of its outline
+ * @details A vertex belongs to the cell whose corner there opens south, or
+ * east where one of its edges runs due south. A convex corner opens south
+ * when the cell lies south of both its edges, a reflex one when it lies
+ * south of either; the turn of the corner is #cross_product_sign_offset on
+ * the neighbouring vertices read in the chart of the vertex, so no shifted
+ * longitude is rounded.
+ * @param[in] o Outline of the cell
+ * @param[in] k Index of the vertex
+ */
+bool
+h3_outline_vertex_held(const DggsOutline *o, int k)
+{
+  int kp = (k + o->count - 1) % o->count, kn = (k + 1) % o->count;
+  double x = o->lon[k], y = o->lat[k];
+  double px = o->lon[kp], py = o->lat[kp];
+  double nx = o->lon[kn], ny = o->lat[kn];
+  int in = h3_edge_south_side(px, py, x, y);
+  int out = h3_edge_south_side(x, y, nx, ny);
+  /* (here - prev) x (next - here), prev and next read in the chart of here */
+  int turn = cross_product_sign_offset(px, py, x, y, x, y, nx, ny,
+    - dggs_lon_offset(x, px), dggs_lon_offset(x, nx));
+  return turn > 0 ? (in && out) : (in || out);
+}
+
+/**
+ * @brief Return in @p v the geodetic position of degrees, the vector of
+ * decision D6 of the cell walks (#dggs_lonlat_vector)
+ */
+static void
+h3_lonlat_vector(double lon, double lat, double *v)
+{
+  dggs_lonlat_vector(lon, lat, v);
+}
+
+/**
+ * @brief Return in @p v the geodetic position of the vertex k of an outline,
+ * the vector of decision D6 of the cell walks (#h3_lonlat_vector)
+ */
+static void
+h3_outline_vector(const DggsOutline *o, int k, POINT3D *v)
+{
+  double d[3];
+  h3_lonlat_vector(o->lon[k], o->lat[k], d);
+  v->x = d[0];
+  v->y = d[1];
+  v->z = d[2];
+}
+
+/**
+ * @brief Return true if the cell left of the great-circle arc from @p a to
+ * @p b lies south of it, or east of it where the arc runs north-south
+ * @details The cell lies on the side the normal a x b points to, so it lies
+ * south of the arc when the z component of the normal, ax by - ay bx, is
+ * negative, an exact sign of the doubles of the two vectors; where it is 0
+ * the arc lies in a meridian plane, and the cell left of it is east of it
+ * when the arc runs south
+ */
+static bool
+h3_arc_south_side(const POINT3D *a, const POINT3D *b)
+{
+  int nz = cross_product_sign_exact(0.0, 0.0, a->x, a->y, 0.0, 0.0, b->x,
+    b->y);
+  if (nz != 0)
+    return nz < 0;
+  return b->z < a->z;
+}
+
+/**
+ * @brief Return true if a cell holds the edge of its outline from the vertex
+ * k to the vertex k + 1, the edge read as a great-circle arc
+ * @details The geodetic twin of #h3_outline_edge_held: a cell holds its north
+ * and west sides, each sign exact on the geodetic positions of the vertices,
+ * which two neighbours read from the same doubles, so exactly one of the two
+ * cells holds the edge
+ * @param[in] o Outline of the cell
+ * @param[in] k Index of the first vertex of the edge
+ */
+bool
+h3_outline_edge_held_geodetic(const DggsOutline *o, int k)
+{
+  POINT3D a, b;
+  h3_outline_vector(o, k, &a);
+  h3_outline_vector(o, (k + 1) % o->count, &b);
+  return h3_arc_south_side(&a, &b);
+}
+
+/**
+ * @brief Return true if a cell holds the vertex k of its outline, its edges
+ * read as great-circle arcs
+ * @details The geodetic twin of #h3_outline_vertex_held: the vertex belongs
+ * to the cell whose corner there opens south, or east where one of its edges
+ * runs due south; the turn of the corner is the sign of the triple product of
+ * the previous, the current and the next vertex (#triple_product_sign_exact),
+ * positive at a convex corner of an outline turning counter-clockwise
+ * @param[in] o Outline of the cell
+ * @param[in] k Index of the vertex
+ */
+bool
+h3_outline_vertex_held_geodetic(const DggsOutline *o, int k)
+{
+  POINT3D p, v, n;
+  h3_outline_vector(o, (k + o->count - 1) % o->count, &p);
+  h3_outline_vector(o, k, &v);
+  h3_outline_vector(o, (k + 1) % o->count, &n);
+  bool in = h3_arc_south_side(&p, &v);
+  bool out = h3_arc_south_side(&v, &n);
+  int turn = triple_product_sign_exact(&p, &v, &n);
+  return turn > 0 ? (in && out) : (in || out);
+}
+
+static const DggsGeodeticOps h3_geodetic_ops;
+
+/**
+ * @brief Return true if a geodetic cell holds a direction, its boundary
+ * points owned by the rule of H3 (#dggs_outline_holds_dir)
+ * @param[in] o Outline of the cell
+ * @param[in] p Direction, exact
+ */
+static bool
+h3_outline_holds_dir(const DggsOutline *o, const SphereDir *p)
+{
+  return dggs_outline_holds_dir(&h3_geodetic_ops, o, p);
+}
+
+/**
+ * @brief Return the outline of a cell, or NULL on an error of the H3
+ * library, read in place from the outlines kept per thread
+ * (#h3_cell_outline_slot): consecutive positions of a trajectory mostly lie
+ * in one cell, and reading an outline costs more than the rest of the answer
+ * for such a position
+ */
+static const DggsOutline *
+h3_cell_outline_last(H3Index cell)
+{
+  return h3_cell_outline_slot(cell);
+}
+
+/** @brief The outline of a cell for the planar walk, #h3_cell_outline_last */
+static const DggsOutline *
+h3_planar_outline(uint64 cell)
+{
+  return h3_cell_outline_last((H3Index) cell);
+}
+
+/** @brief The planar cell of a position for the planar walk,
+ * #h3_point_cell */
+static uint64
+h3_planar_point_cell(double lon, double lat, int32 resolution)
+{
+  return h3_point_cell(lon, lat, false, resolution);
+}
+
+StaticAssertDecl(DGGS_OUTLINE_MAX >= MAX_CELL_BNDRY_VERTS,
+  "an outline holds every vertex of an H3 cell boundary");
+
+/** @brief The planar walk of H3: its outlines and its owner rule, a cell
+ * holding its north and west sides (#h3_outline_edge_held,
+ * #h3_outline_vertex_held) */
+static const DggsPlanarOps h3_planar_ops =
+{
+  h3_planar_outline,
+  h3_planar_point_cell,
+  h3_outline_edge_held,
+  h3_outline_vertex_held,
+  NULL
+};
+
+/**
+ * @brief Return true if a cell holds a position of the plane of longitude
+ * and latitude, its boundary points owned by the rule of H3
+ * (#dggs_outline_holds_point)
+ * @param[in] o Outline of the cell
+ * @param[in] x,y Longitude and latitude of the position, in degrees
+ */
+bool
+h3_outline_holds_point(const DggsOutline *o, double x, double y)
+{
+  return dggs_outline_holds_point(&h3_planar_ops, o, x, y);
+}
+
+/**
+ * @brief Return true if a cell holds a position, by #h3_outline_holds_point
+ * on the outline #h3_cell_outline_last reads
+ */
+static bool
+h3_cell_holds_point(H3Index cell, double x, double y)
+{
+  const DggsOutline *o = h3_cell_outline_last(cell);
+  return o && h3_outline_holds_point(o, x, y);
+}
+
+/**
+ * @brief Return true if a geodetic cell holds a direction, by
+ * #h3_outline_holds_dir on the outline #h3_cell_outline_last reads
+ */
+static bool
+h3_cell_holds_dir(H3Index cell, const SphereDir *p)
+{
+  const DggsOutline *o = h3_cell_outline_last(cell);
+  return o && h3_outline_holds_dir(o, p);
+}
+
+static bool h3_outline_convex_geodetic(const DggsOutline *o);
+
+/**
+ * @brief Return true if a geodetic cell holds a geodetic position
+ * @details A convex cell holds a position strictly left of every edge of
+ * its ring and none strictly right of one, each side the exact sign of the
+ * triple product of the vertices of the edge and the position
+ * (#triple_product_sign_exact); a position on the circle of an edge, or a
+ * cell that is not convex, is read by #h3_outline_holds_dir, which answers
+ * the same on every position.
+ */
+static bool
+h3_cell_holds_vec(H3Index cell, const double *p)
+{
+  const DggsOutline *o = h3_cell_outline_last(cell);
+  if (! o)
+    return false;
+  if (h3_outline_convex_geodetic(o))
+  {
+    POINT3D q = { p[0], p[1], p[2] }, a, b;
+    bool zero = false;
+    int n = o->count;
+    h3_outline_vector(o, 0, &a);
+    for (int k = 0; k < n; k++)
+    {
+      h3_outline_vector(o, (k + 1) % n, &b);
+      int s = triple_product_sign_exact(&a, &b, &q);
+      if (s < 0)
+        return false;
+      zero |= (s == 0);
+      a = b;
+    }
+    if (! zero)
+      return true;
+  }
+  SphereDir *d = sphere_dir_make(p);
+  bool result = h3_outline_holds_dir(o, d);
+  sphere_dir_free(d);
+  return result;
+}
+
+/*****************************************************************************
+ * The meeting of a geodetic cell with a box of longitudes and latitudes
+ *****************************************************************************/
+
+/**
+ * @brief Return true if a geodetic H3 cell shares a position with a geodetic
+ * box, as #dggs_cell_meets_box decides it for the cells of any grid, on the
+ * outlines and the owner rule of H3 (#h3_geodetic_ops). The QUADBIN twin is
+ * #quadbin_cell_meets_box.
+ * @param[in] cell Cell
+ * @param[in] box Box, geodetic
+ * @param[in] border_inc True when the box contains its upper bounds
+ */
+bool
+h3_cell_meets_box(H3Index cell, const STBox *box, bool border_inc)
+{
+  return dggs_cell_meets_box(&h3_geodetic_ops, (uint64) cell, box,
+    border_inc);
+}
+
+/** @brief Number of rings around the cell of the library a position is
+ * looked for in */
+#define H3_POINT_CELL_RINGS 16
+
+/**
+ * @brief Return the cell holding a position, looked for from an estimate,
+ * or 0 when none is found
+ * @details The estimate is asked first, then the cells around it, ring by
+ * ring, until one holds the position: the direction @p p when given
+ * (#h3_cell_holds_dir), else the geodetic position @p v when given
+ * (#h3_cell_holds_vec), else the planar position (@p lon, @p lat)
+ * (#h3_cell_holds_point)
+ */
+static H3Index
+h3_cell_around(H3Index c0, double lon, double lat, const double *v,
+  const SphereDir *p)
+{
+#define H3_HOLDS(h) (p ? h3_cell_holds_dir((h), p) : \
+  v ? h3_cell_holds_vec((h), v) : h3_cell_holds_point((h), lon, lat))
+  if (c0 == (H3Index) 0 || H3_HOLDS(c0))
+    return c0;
+  int64_t size;
+  if (maxGridDiskSize(H3_POINT_CELL_RINGS, &size) != E_SUCCESS)
+    return (H3Index) 0;
+  H3Index *cells = palloc(sizeof(H3Index) * (size_t) size);
+  int *dist = palloc(sizeof(int) * (size_t) size);
+  H3Index result = (H3Index) 0;
+  for (int k = 1; k <= H3_POINT_CELL_RINGS && ! result; k++)
+  {
+    int64_t sz;
+    if (maxGridDiskSize(k, &sz) != E_SUCCESS)
+      break;
+    memset(cells, 0, sizeof(H3Index) * (size_t) sz);
+    if (gridDiskDistances(c0, k, cells, dist) != E_SUCCESS)
+      break;
+    for (int64_t i = 0; i < sz && ! result; i++)
+      if (cells[i] != (H3Index) 0 && dist[i] == k && H3_HOLDS(cells[i]))
+        result = cells[i];
+  }
+  pfree(cells); pfree(dist);
+  return result;
+#undef H3_HOLDS
+}
+
+/**
+ * @brief Return the cell of a given resolution holding a position, or 0
+ * when none is found
+ * @details A cell is its outline in the model of the position: a planar
+ * cell its straight-edged outline (#h3_outline_holds_point), which departs
+ * from the cell of the library, whose edges are not straight in longitude
+ * and latitude; a geodetic cell the region of the sphere its outline bounds
+ * with great-circle arcs (#h3_outline_holds_dir), the position read as its
+ * geodetic vector (#lonlat_vector_nearest), which the library, reading its
+ * own trigonometry in doubles, places in a neighbour near an edge. The cell
+ * of the library (#h3_latlng_deg_to_cell) is the estimate, and the cells
+ * around it, ring by ring, are asked in turn until one holds the position
+ * (#h3_cell_around). Near a pole a straight-edged cell spans many degrees of
+ * longitude, so the owner may lie rings away from the estimate.
+ * @param[in] lon,lat Longitude and latitude of the position, in degrees
+ * @param[in] geodetic True when the position is geodetic
+ * @param[in] resolution H3 resolution
+ */
+H3Index
+h3_point_cell(double lon, double lat, bool geodetic, int32 resolution)
+{
+  H3Index c0 = h3_latlng_deg_to_cell(lat, lon, resolution);
+  if (! geodetic)
+    return h3_cell_around(c0, lon, lat, NULL, NULL);
+  double d[3];
+  h3_lonlat_vector(lon, lat, d);
+  return h3_cell_around(c0, lon, lat, d, NULL);
+}
 
 /**
  * @brief Return the length in degrees of the path between two positions
@@ -313,209 +1073,104 @@ h3_segment_length_deg(double lon1, double lat1, double lon2, double lat2,
 }
 
 /**
- * @brief Return in the last argument the path between two positions
- * @return False when the path has no length, since it then leaves no cell
+ * @brief Return the microsecond at which a geodetic segment crosses the
+ * great circle of an edge, as the offset from the start of the segment,
+ * truncated, its points given in degrees (#dggs_geodetic_edge_offset on
+ * their geodetic positions, #h3_lonlat_vector)
  */
+int64
+h3_geodetic_edge_offset(double x0, double y0, double x1, double y1, int64 D,
+  double ax, double ay, double bx, double by, double f, bool *whole)
+{
+  double p0[3], p1[3], a[3], b[3];
+  h3_lonlat_vector(x0, y0, p0);
+  h3_lonlat_vector(x1, y1, p1);
+  h3_lonlat_vector(ax, ay, a);
+  h3_lonlat_vector(bx, by, b);
+  return dggs_geodetic_edge_offset(p0, p1, D, a, b, f, whole);
+}
+
+/** @brief Return true if a cell is convex on the sphere
+ * (#dggs_outline_convex_geodetic) */
 static bool
-h3_segment_path_init(double lon1, double lat1, double lon2, double lat2,
-  bool geodetic, H3SegmentPath *path)
+h3_outline_convex_geodetic(const DggsOutline *o)
 {
-  memset(path, 0, sizeof(H3SegmentPath));
-  path->geodetic = geodetic;
-  if (! geodetic)
-    return dggs_line_init(lon1, lat1, lon2, lat2, &path->line);
-  return dggs_arc_init(lon1, lat1, lon2, lat2, &path->arc);
+  return dggs_outline_convex_geodetic(&h3_geodetic_ops, o);
 }
 
-/**
- * @brief Return true if the boundary of a cell is convex
- * @details A cell is a hexagon or a pentagon whose edges are arcs of great
- * circles, and it is convex unless it spans two faces of the icosahedron,
- * where its boundary bends at the vertices it crosses between them and holds
- * more vertices than the cell has edges
- */
+/** @brief The outline of a cell for the geodetic walk, into the caller's
+ * copy (#h3_cell_outline) */
 static bool
-h3_cell_is_convex(H3Index cell, const CellBoundary *bnd)
+h3_geo_outline_copy(uint64 cell, DggsOutline *out)
 {
-  return bnd->numVerts == (isPentagon(cell) ? 5 : 6);
+  return h3_cell_outline((H3Index) cell, out);
 }
 
-/**
- * @brief Planes of the edges of a convex cell, as #dggs_cell_edge_planes
- * states them
- */
-typedef struct
+/** @brief The geodetic position of the vertex k of an outline
+ * (#h3_outline_vector) */
+static void
+h3_geo_vector(const DggsOutline *o, int k, double *v)
 {
-  H3Index cell;                             /**< Cell, or 0 when none */
-  int count;                                /**< Number of edges */
-  double normals[3 * MAX_CELL_BNDRY_VERTS]; /**< Inward unit normals */
-  double origins[3 * MAX_CELL_BNDRY_VERTS]; /**< A position of each plane */
-} H3CellPlanes;
-
-/** @brief Planes of the last convex cell asked for, per thread */
-static MEOS_TLS H3CellPlanes h3_last_planes = { .cell = 0 };
-
-/**
- * @brief Return the planes of the edges of a convex cell, or NULL for a cell
- * bent across a face of the icosahedron
- * @details The planes are a function of the cell alone, so those of the last
- * cell asked for answer again for the same cell: consecutive segments of a
- * trajectory mostly lie in one cell, and reading its boundary and turning it
- * into planes costs more than the rest of the answer for such a segment
- * @param[in] cell Cell
- */
-static const H3CellPlanes *
-h3_cell_planes(H3Index cell)
-{
-  if (h3_last_planes.cell == cell)
-    return &h3_last_planes;
-  CellBoundary bnd;
-  if (cellToBoundary(cell, &bnd) != E_SUCCESS ||
-      ! h3_cell_is_convex(cell, &bnd))
-    return NULL;
-  double lons[MAX_CELL_BNDRY_VERTS], lats[MAX_CELL_BNDRY_VERTS];
-  for (int i = 0; i < bnd.numVerts; i++)
-  {
-    lons[i] = bnd.verts[i].lng;
-    lats[i] = bnd.verts[i].lat;
-  }
-  /* cppcheck-suppress uninitvar */
-  dggs_cell_edge_planes(lons, lats, bnd.numVerts, h3_last_planes.normals,
-    h3_last_planes.origins);
-  h3_last_planes.count = bnd.numVerts;
-  h3_last_planes.cell = cell;
-  return &h3_last_planes;
+  POINT3D q;
+  h3_outline_vector(o, k, &q);
+  v[0] = q.x; v[1] = q.y; v[2] = q.z;
 }
 
-/**
- * @brief Return where the path of a segment leaves a cell, and in the last
- * argument the edge of the cell boundary it crosses there
- * @details A geodetic path leaves where its great circle first leaves the
- * hemisphere of an edge, found in closed form by
- * #dggs_arc_hemisphere_exit_param, or for a bent cell where it first crosses
- * an edge, by #dggs_arc_exit_param. A
- * planar path is a straight line in longitude and latitude, which a cell edge
- * is not, so its exit is searched for along it by #dggs_line_exit_param. The
- * exit lies strictly ahead of `tmin`, or at `tmin` for a path on the boundary
- * there and heading out, and never on an edge the path entered the cell
- * through. A cell spanning two faces of the icosahedron bends at the vertices
- * where it crosses between them, so a crossing counts there where it lies on
- * its edge.
- * @param[in] cell Cell
- * @param[in] bnd Boundary of the cell
- * @param[in] entry Mask of the edges of @p bnd the path entered the cell
- * through
- * @param[in] path Path of the segment
- * @param[in] tmin Parameter at which the path entered the cell
- * @param[out] edge Edge of @p bnd crossed at the exit
- * @return the path parameter of the exit, or a value above 1 when the path
- * ends inside the cell
- */
-static double
-h3_cell_exit_param(H3Index cell, const CellBoundary *bnd, uint32 entry,
-  const H3SegmentPath *path, double tmin, int *edge)
+/** @brief The geodetic cell of a position for the geodetic walk
+ * (#h3_point_cell) */
+static uint64
+h3_geo_point_cell(double lon, double lat, int32 resolution)
 {
-  double lons[MAX_CELL_BNDRY_VERTS], lats[MAX_CELL_BNDRY_VERTS];
-  for (int i = 0; i < bnd->numVerts; i++)
-  {
-    lons[i] = bnd->verts[i].lng;
-    lats[i] = bnd->verts[i].lat;
-  }
-  bool convex = h3_cell_is_convex(cell, bnd);
-  if (path->geodetic)
-    return convex ?
-      dggs_arc_hemisphere_exit_param(&path->arc, lons, lats, bnd->numVerts,
-        tmin, entry, edge) :
-      dggs_arc_exit_param(&path->arc, lons, lats, bnd->numVerts, tmin, entry,
-        edge);
-  return dggs_line_exit_param(&path->line, lons, lats, bnd->numVerts, tmin,
-    convex, entry, edge);
+  return h3_point_cell(lon, lat, true, resolution);
 }
 
-/**
- * @brief Return true if a directed edge of the grid holds a vertex of a cell
- * boundary
- * @details The boundary of a cell and the boundary of each of its directed
- * edges state a shared vertex by the same computation, so a vertex of one is
- * a vertex of the other exactly
- */
-static bool
-h3_edge_holds_vertex(const CellBoundary *edge, const LatLng *vertex)
+/** @brief The cell holding a direction, searched around a cell
+ * (#h3_cell_around) */
+static uint64
+h3_geo_dir_around(uint64 cell, const SphereDir *p)
 {
-  for (int k = 0; k < edge->numVerts; k++)
-    if (memcmp(&edge->verts[k], vertex, sizeof(LatLng)) == 0)
-      return true;
-  return false;
+  return h3_cell_around((H3Index) cell, 0.0, 0.0, NULL, p);
 }
 
-/**
- * @brief Return the cell lying across an edge of the boundary of a cell, or 0
- * when the position across that edge holds no cell
- * @details The GRID states which cells adjoin a cell, and the walk steps to
- * the one across the edge it crosses by asking it: the directed edges of the
- * cell name its neighbours, and the boundary of a directed edge shares both
- * vertices of exactly the boundary edge it runs along, which is the match
- * #h3_cell_entry_edges makes to read the edges a neighbour is reached
- * through. The neighbour is the destination of that directed edge.
- *
- * A POSITION CONSTRUCTED ACROSS THE EDGE AND HANDED BACK TO #latLngToCell
- * states the neighbour only as closely as the construction lands: a centre
- * reflected through the midpoint of an edge carries the rounding of the
- * vertices, of the reflection, and of the angles it is turned back into, and
- * at a CORNER, where three cells meet within a last place of one another, the
- * cell holding that position is decided by that rounding. The grid's own
- * adjacency is exact and answers with no position at all, as
- * #s2cell_edge_neighbors answers for an S2 cell and a step of one tile
- * answers for a quadbin one.
- * @param[in] cell Cell the walk stands in
- * @param[in] bnd Boundary of @p cell
- * @param[in] edge Edge of @p bnd, from vertex @p edge to the one after it
- */
-static H3Index
-h3_cell_across_edge(H3Index cell, const CellBoundary *bnd, int edge)
+/** @brief The cell and its neighbours, the disk of radius 1 */
+static int
+h3_geo_neighbours(uint64 cell, uint64 *out, int max)
 {
-  H3Index edges[6];
-  if (originToDirectedEdges(cell, edges) != E_SUCCESS)
-    return (H3Index) 0;
-  const LatLng *v0 = &bnd->verts[edge];
-  const LatLng *v1 = &bnd->verts[(edge + 1) % bnd->numVerts];
-  for (int k = 0; k < 6; k++)
-  {
-    CellBoundary eb;
-    if (edges[k] == (H3Index) 0 ||
-        directedEdgeToBoundary(edges[k], &eb) != E_SUCCESS)
-      continue;
-    if (! h3_edge_holds_vertex(&eb, v0) || ! h3_edge_holds_vertex(&eb, v1))
-      continue;
-    H3Index ends[2];
-    if (directedEdgeToCells(edges[k], ends) != E_SUCCESS)
-      return (H3Index) 0;
-    return ends[1];
-  }
-  return (H3Index) 0;
-}
-
-/**
- * @brief Return the mask of the edges of the boundary of a cell it shares
- * with a neighbour, bit `i` for the edge from vertex `i`
- * @details The edges shared with a neighbour are those of the directed edge
- * from the cell to it; a cell bent across a face of the icosahedron states
- * that edge in two pieces
- */
-static uint32
-h3_cell_entry_edges(H3Index cell, const CellBoundary *bnd, H3Index neighbour)
-{
-  H3Index dedge;
-  CellBoundary eb;
-  if (cellsToDirectedEdge(cell, neighbour, &dedge) != E_SUCCESS ||
-      directedEdgeToBoundary(dedge, &eb) != E_SUCCESS)
+  H3Index disk[7] = { 0 };
+  if (max < 7 || gridDisk((H3Index) cell, 1, disk) != E_SUCCESS)
     return 0;
-  uint32 mask = 0;
-  for (int i = 0; i < bnd->numVerts; i++)
-    if (h3_edge_holds_vertex(&eb, &bnd->verts[i]) &&
-        h3_edge_holds_vertex(&eb, &bnd->verts[(i + 1) % bnd->numVerts]))
-      mask |= 1u << i;
-  return mask;
+  for (int i = 0; i < 7; i++)
+    out[i] = (uint64) disk[i];
+  return 7;
+}
+
+/** @brief The geodetic walk of H3: its outlines, the vectors of decision D6
+ * of their vertices, and its owner rule, a cell holding its north and west
+ * sides (#h3_outline_edge_held_geodetic, #h3_outline_vertex_held_geodetic) */
+static const DggsGeodeticOps h3_geodetic_ops =
+{
+  h3_planar_outline,
+  h3_geo_outline_copy,
+  h3_geo_vector,
+  h3_geo_point_cell,
+  h3_geo_dir_around,
+  h3_geo_neighbours,
+  h3_outline_edge_held_geodetic,
+  h3_outline_vertex_held_geodetic
+};
+
+/**
+ * @brief Fill `cells` with every cell a geodetic segment crosses, and
+ * `enter` with the fraction of the segment at which it reaches each
+ * (#dggs_segment_cells_geodetic on the table of H3)
+ */
+static int
+h3_segment_cells_geodetic(double lon1, double lat1, double lon2, double lat2,
+  int32 resolution, H3Index *cells, double *enter, DggsEdgeCross *cross,
+  int maxout)
+{
+  return dggs_segment_cells_geodetic(&h3_geodetic_ops, lon1, lat1, lon2,
+    lat2, resolution, (uint64 *) cells, enter, cross, maxout);
 }
 
 /**
@@ -539,78 +1194,35 @@ h3_cell_entry_edges(H3Index cell, const CellBoundary *bnd, H3Index neighbour)
  * four tiles passes one of the two side tiles for no length.
  *
  * The walk follows the path the point moves along: the straight line in
- * longitude and latitude of a planar point, the great circle of a geodetic
- * one. A geodetic crossing is found on the sphere, where a path across the
+ * longitude and latitude of a planar point, walked on the straight-edged
+ * outlines of the cells by exact signs (#dggs_segment_cells_planar), the
+ * great circle of a geodetic one on the boundaries of the library. A
+ * geodetic crossing is found on the sphere, where a path across the
  * antimeridian or over a pole is an arc like any other.
  * @param[in] lon1,lat1,lon2,lat2 Segment endpoints in degrees
  * @param[in] geodetic True when the segment is geodetic
  * @param[in] resolution H3 resolution
  * @param[out] cells,enter Arrays of at least `maxout` entries; `enter[0]` is
  *   always 0, the parameter of the first endpoint
- * @param[in] maxout Capacity of both arrays
+ * @param[out] cross Array of at least `maxout` entries, or NULL; for a
+ *   planar segment, the crossing into each cell after the first
+ *   (#dggs_segment_cells_planar)
+ * @param[in] maxout Capacity of the arrays
  * @return Number of cells written, or 0 when the first lookup fails
  */
 int
 h3_segment_cells(double lon1, double lat1, double lon2, double lat2,
-  bool geodetic, int32 resolution, H3Index *cells, double *enter, int maxout)
+  bool geodetic, int32 resolution, H3Index *cells, double *enter,
+  DggsEdgeCross *cross, int maxout)
 {
   assert(cells); assert(enter);
   if (maxout < 1)
     return 0;
-  H3Index cur = h3_latlng_deg_to_cell(lat1, lon1, resolution);
-  if (cur == (H3Index) 0)
-    return 0;
-  cells[0] = cur; enter[0] = 0.0;
-  int n = 1;
-
-  H3SegmentPath path;
-  if (! h3_segment_path_init(lon1, lat1, lon2, lat2, geodetic, &path))
-    return n;
-  /* A great circle meets a convex cell in a single arc, so a geodetic path
-   * whose far endpoint lies in the same cell as its near one never leaves it
-   * and there is no boundary to find. That is the common case wherever the
-   * positions are closer together than a cell is wide, and reading the
-   * boundary for it costs more than the whole answer is worth. A straight
-   * line in longitude and latitude is no great circle: between two positions
-   * of one cell it bows off the arc joining them and can leave the cell and
-   * come back. It stays inside where both endpoints lie deeper inside every
-   * edge than it can bow, which #dggs_line_stays_in_planes reads from the
-   * planes of the edges without searching the path; any other planar path is
-   * followed until it ends inside the cell it stands in */
-  H3Index end = h3_latlng_deg_to_cell(lat2, lon2, resolution);
-  if (end == cur)
-  {
-    if (geodetic)
-      return n;
-    const H3CellPlanes *planes = h3_cell_planes(cur);
-    if (planes && dggs_line_stays_in_planes(&path.line, planes->normals,
-        planes->origins, planes->count))
-      return n;
-  }
-
-  double t = 0.0;
-  H3Index prev = (H3Index) 0;
-  while (n < maxout && (! geodetic || cur != end))
-  {
-    CellBoundary bnd;
-    if (cellToBoundary(cur, &bnd) != E_SUCCESS || bnd.numVerts < 3)
-      break;
-    uint32 entry = prev ? h3_cell_entry_edges(cur, &bnd, prev) : 0;
-    int edge = -1;
-    double texit = h3_cell_exit_param(cur, &bnd, entry, &path, t, &edge);
-    if (texit > 1.0 || edge < 0)
-      break;                 /* the segment ends inside this cell */
-    H3Index next = h3_cell_across_edge(cur, &bnd, edge);
-    if (next == (H3Index) 0)
-      break;
-    cells[n] = next;
-    enter[n] = texit;
-    n++;
-    prev = cur;
-    cur = next;
-    t = texit;
-  }
-  return n;
+  if (! geodetic)
+    return dggs_segment_cells_planar(&h3_planar_ops, lon1, lat1, lon2,
+      lat2, resolution, cells, enter, cross, maxout);
+  return h3_segment_cells_geodetic(lon1, lat1, lon2, lat2, resolution, cells,
+    enter, cross, maxout);
 }
 
 /*****************************************************************************
@@ -641,7 +1253,7 @@ segment_to_cells_into(double lon1, double lat1, double lon2, double lat2,
   H3Index *cells = palloc(sizeof(H3Index) * (size_t) maxout);
   double *enter = palloc(sizeof(double) * (size_t) maxout);
   while ((ncells = h3_segment_cells(lon1, lat1, lon2, lat2, geodetic,
-      resolution, cells, enter, maxout)) == maxout)
+      resolution, cells, enter, NULL, maxout)) == maxout)
   {
     if (maxout >= H3_MAX_COVER_CELLS)
     {
@@ -655,7 +1267,7 @@ segment_to_cells_into(double lon1, double lat1, double lon2, double lat2,
   }
   for (int k = 0; k < ncells; k++)
     h3_buf_push(out, cells[k]);
-  h3_buf_push(out, h3_latlng_deg_to_cell(lat2, lon2, resolution));
+  h3_buf_push(out, h3_point_cell(lon2, lat2, geodetic, resolution));
   pfree(cells); pfree(enter);
 }
 
@@ -669,7 +1281,7 @@ pointarray_to_cells_into(const POINTARRAY *pa, bool geodetic,
   if (pa == NULL || pa->npoints == 0)
     return;
   const POINT2D *p = getPoint2d_cp(pa, 0);
-  h3_buf_push(out, h3_latlng_deg_to_cell(p->y, p->x, resolution));
+  h3_buf_push(out, h3_point_cell(p->x, p->y, geodetic, resolution));
   for (uint32_t i = 0; i + 1 < pa->npoints && ! out->overflow; i++)
   {
     const POINT2D *p0 = getPoint2d_cp(pa, i);
@@ -683,18 +1295,21 @@ pointarray_to_cells_into(const POINTARRAY *pa, bool geodetic,
  * @brief Return true if a polygon holds the centre of a cell
  * @details A planar polygon reads its edges as straight lines in longitude
  * and latitude, a geodetic one as arcs of great circles, the paths the walk
- * of its rings follows
+ * of its rings follows, exactly on the degrees of the centre
+ * @param[in] poly Polygon
+ * @param[in] cover The polygon read for the positions it covers where it is
+ * geodetic, NULL where it is planar
+ * @param[in] cell Cell
  */
 static bool
-polygon_holds_cell_centre(const LWPOLY *poly, bool geodetic, H3Index cell)
+polygon_holds_cell_centre(const LWPOLY *poly, const GeogPolyCover *cover,
+  H3Index cell)
 {
-  LatLng ll;
-  if (cellToLatLng(cell, &ll) != E_SUCCESS)
-    return false;
   POINT2D pt;
-  pt.x = radsToDegs(ll.lng); pt.y = radsToDegs(ll.lat);
-  if (geodetic)
-    return lwpoly_covers_point2d(poly, &pt);
+  if (! h3_cell_center_lonlat(cell, &pt.x, &pt.y))
+    return false;
+  if (cover)
+    return geog_poly_cover_lonlat(cover, pt.x, pt.y) == 1;
   return lwpoly_contains_point(poly, &pt) != LW_OUTSIDE;
 }
 
@@ -794,9 +1409,10 @@ polygon_to_cells_into(LWPOLY *poly, bool geodetic, int32 resolution,
     return;
 
   /* (b) The cells the rings enclose, one component at a time */
-  if (geodetic)
-    /* The geodetic point-in-polygon test reads the box of the polygon */
-    lwgeom_add_bbox(lwpoly_as_lwgeom(poly));
+  /* A geodetic polygon is read once for the centres it is asked to cover */
+  GeogPolyCover *cover = geodetic ? geog_poly_cover_make(poly) : NULL;
+  if (geodetic && ! cover)
+    return;
   h3_cellset ring, seen;
   h3_cellset_init(&ring, nbnd);
   h3_cellset_init(&seen, nbnd * 4);
@@ -823,7 +1439,7 @@ polygon_to_cells_into(LWPOLY *poly, bool geodetic, int32 resolution,
       if (seed == (H3Index) 0 || h3_cellset_contains(&ring, seed) ||
           ! h3_cellset_add(&seen, seed))
         continue;
-      bool inside = polygon_holds_cell_centre(poly, geodetic, seed);
+      bool inside = polygon_holds_cell_centre(poly, cover, seed);
       if (inside)
         h3_buf_push(out, seed);
       stack.count = 0;
@@ -851,6 +1467,7 @@ polygon_to_cells_into(LWPOLY *poly, bool geodetic, int32 resolution,
   pfree(stack.cells);
   h3_cellset_free(&seen);
   h3_cellset_free(&ring);
+  geog_poly_cover_free(cover);
 }
 
 /**
@@ -868,7 +1485,7 @@ lwgeom_to_cells_into(LWGEOM *geom, bool geodetic, int32 resolution,
     case POINTTYPE:
     {
       const POINT2D *p = getPoint2d_cp(((const LWPOINT *) geom)->point, 0);
-      h3_buf_push(out, h3_latlng_deg_to_cell(p->y, p->x, resolution));
+      h3_buf_push(out, h3_point_cell(p->x, p->y, geodetic, resolution));
       break;
     }
     case LINETYPE:
@@ -1002,8 +1619,11 @@ h3index_cell_to_cover(H3Index cell, int32 resolution)
     return NULL;
   }
 
-  CellBoundary bnd;
-  if (cellToBoundary(cell, &bnd) != E_SUCCESS || bnd.numVerts < 3)
+  double lon[H3_BOUNDARY_MAX], lat[H3_BOUNDARY_MAX];
+  int n = h3_cell_boundary_lonlat(cell, lon, lat);
+  if (n < 0)
+    return NULL;
+  if (n < 3)
   {
     meos_error(ERROR, MEOS_ERR_INTERNAL_TYPE_ERROR, "h3 library error");
     return NULL;
@@ -1012,13 +1632,9 @@ h3index_cell_to_cover(H3Index cell, int32 resolution)
   h3_buf_init(&buf, 2 * MAX_CELL_BNDRY_VERTS);
   /* The edges of a cell are arcs of great circles, the path the geodetic
    * walk follows, and the last edge closes the boundary on its first vertex */
-  for (int i = 0; i < bnd.numVerts && ! buf.overflow; i++)
-  {
-    const LatLng *v0 = &bnd.verts[i];
-    const LatLng *v1 = &bnd.verts[(i + 1) % bnd.numVerts];
-    segment_to_cells_into(radsToDegs(v0->lng), radsToDegs(v0->lat),
-      radsToDegs(v1->lng), radsToDegs(v1->lat), true, resolution, &buf);
-  }
+  for (int i = 0; i < n && ! buf.overflow; i++)
+    segment_to_cells_into(lon[i], lat[i], lon[(i + 1) % n], lat[(i + 1) % n],
+      true, resolution, &buf);
   if (buf.overflow)
   {
     h3_buf_free(&buf);
@@ -1054,6 +1670,26 @@ ever_eq_h3indexset_th3index(const Set *cells, const Temporal *th3idx)
 
 /**
  * @ingroup meos_h3_comp
+ * @brief Return true if a temporal H3 cell is always equal to a cell of an H3
+ * cell set
+ * @details Returns 1 if every value of @p th3idx is a cell of
+ * @p cells, 0 if one is not, and -1 on error: the walk stops at the first
+ * instant the set does not contain (#tcellindex_always_in_set)
+ * @param[in] cells The candidate H3 cell set (T_H3INDEX).
+ * @param[in] th3idx The th3index temporal value.
+ * @csqlfn #Always_eq_h3indexset_th3index()
+ * @errval -1
+ */
+int
+always_eq_h3indexset_th3index(const Set *cells, const Temporal *th3idx)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_H3INDEXSET(cells, -1); VALIDATE_TH3INDEX(th3idx, -1);
+  return tcellindex_always_in_set(th3idx, cells) ? 1 : 0;
+}
+
+/**
+ * @ingroup meos_h3_comp
  * @brief Return true if a temporal H3 cell is ever equal to a cell of an H3
  * cell set
  * @details Returns 1 if any cell of @p cells appears among the values of
@@ -1072,6 +1708,26 @@ ever_eq_th3index_h3indexset(const Temporal *th3idx, const Set *cells)
   /* Ensure the validity of the arguments */
   VALIDATE_TH3INDEX(th3idx, -1); VALIDATE_H3INDEXSET(cells, -1);
   return tcellindex_ever_in_set(th3idx, cells) ? 1 : 0;
+}
+
+/**
+ * @ingroup meos_h3_comp
+ * @brief Return true if a temporal H3 cell is always equal to a cell of an H3
+ * cell set
+ * @details Returns 1 if every value of @p th3idx is a cell of
+ * @p cells, 0 if one is not, and -1 on error: the walk stops at the first
+ * instant the set does not contain (#tcellindex_always_in_set)
+ * @param[in] th3idx The th3index temporal value.
+ * @param[in] cells The candidate H3 cell set (T_H3INDEX).
+ * @csqlfn #Always_eq_th3index_h3indexset()
+ * @errval -1
+ */
+int
+always_eq_th3index_h3indexset(const Temporal *th3idx, const Set *cells)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_TH3INDEX(th3idx, -1); VALIDATE_H3INDEXSET(cells, -1);
+  return tcellindex_always_in_set(th3idx, cells) ? 1 : 0;
 }
 
 /*****************************************************************************/

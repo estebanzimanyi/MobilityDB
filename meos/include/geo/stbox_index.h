@@ -90,6 +90,8 @@ extern bool stbox_gist_inner_consistent(const STBox *key, const STBox *query,
 extern bool stbox_index_recheck(StrategyNumber strategy);
 
 extern void stbox_adjust(void *bbox1, void *bbox2);
+extern double stbox_size(const void *bbox);
+extern double stbox_query_size(const void *bbox, const void *query);
 extern double stbox_penalty(void *bbox1, void *bbox2);
 extern STboxNode *stboxnode_copy(const STboxNode *box);
 extern int stbox_index_dims(int16 flags);
@@ -123,6 +125,7 @@ extern bool after8D(const STboxNode *nodebox, const STBox *query);
 extern bool overAfter8D(const STboxNode *nodebox, const STBox *query);
 extern double stbox_index_distance_bound(double dist, const STBox *box1,
   const STBox *box2);
+extern double stbox_index_distance(const STBox *box1, const STBox *box2);
 extern double distance_stbox_nodebox(const STBox *query,
   const STboxNode *nodebox);
 extern void tspatial_spgist_get_stbox(Datum value, MeosType type,

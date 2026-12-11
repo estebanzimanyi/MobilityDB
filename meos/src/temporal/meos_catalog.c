@@ -181,6 +181,7 @@ static const struct
   [T_TPCPATCH]        = { "tpcpatch",       "TPCPatch" },
   [T_TPCBOX]          = { "tpcbox",         "TPCBox" },
   [T_RAQUET]          = { "raquet",         "RaQuet" },
+  [T_RASTER]          = { "raster",         "Raster" },
   [T_POSECHAIN]       = { "posechain",      "PoseChain" },
   [T_POSECHAINSET]    = { "posechainset",   "PoseChainSet" },
   [T_TPOSECHAIN]      = { "tposechain",     "TPoseChain" },
@@ -239,6 +240,8 @@ static const char *MEOS_OPER_NAMES[] =
   [TEMPCONTAINS_OP] = "#@>",
   [TEMPCONTAINED_OP] = "<@#",
 #endif /* JSON */
+  [EVEROVERLAPS_OP] = "?&&",
+  [ALWAYSOVERLAPS_OP] = "%&&",
 };
 
 /**
@@ -530,6 +533,8 @@ meostype_from_string(const char *name)
 /**
  * @brief Fetch the operator number from its name
  * @arg[in] str Name of the type
+ * @note An operator of a family the build leaves out has no name, so its
+ * entry of #MEOS_OPER_NAMES is skipped
  */
 MeosOper
 meosoper_from_string(const char *str)
@@ -537,7 +542,7 @@ meosoper_from_string(const char *str)
   int n = sizeof(MEOS_OPER_NAMES) / sizeof(char *);
   for (int i = 0; i < n; i++)
   {
-    if (strcmp(MEOS_OPER_NAMES[i], str) == 0)
+    if (MEOS_OPER_NAMES[i] && strcmp(MEOS_OPER_NAMES[i], str) == 0)
       return i;
   }
   return UNKNOWN_OP;
@@ -1354,7 +1359,7 @@ temptype_supports_linear(MeosType type)
   bool result = (type == T_TDOUBLE2 || type == T_TDOUBLE3 || type == T_TDOUBLE4 ||
     type == T_TFLOAT || type == T_TGEOMPOINT || type == T_TGEOGPOINT ||
     type == T_TNPOINT || type == T_TPOSE || type == T_TPOSECHAIN ||
-    type == T_TCBUFFER ||
+    type == T_TCBUFFER || type == T_TPCPOINT ||
     type == T_TRGEOMETRY);
   return result;
 }

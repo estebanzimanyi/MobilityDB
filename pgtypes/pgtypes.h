@@ -488,13 +488,17 @@ PGTYPES_INTERNAL_END
 extern TimeADT plus_time_interval(TimeADT time, Interval *interv);
 extern TimeTzADT *plus_timetz_interval(const TimeTzADT *timetz, const Interval *interv);
 extern Numeric time_extract(TimeADT time, const text *units);
+extern TimeADT time_from_parts(int64 us);
 extern TimeADT time_make(int tm_hour, int tm_min, double sec);
 extern Interval *time_to_interval(TimeADT time);
+extern bool time_to_parts(TimeADT time, int64 *us);
 extern TimeTzADT *time_to_timetz(TimeADT time);
 extern TimeADT timestamp_to_time(Timestamp ts);
 extern TimeADT timestamptz_to_time(TimestampTz tztz);
 extern TimeTzADT *timestamptz_to_timetz(TimestampTz tztz);
 extern bool timetz_overlaps(const TimeTzADT *ts1, const TimeTzADT *te1, const TimeTzADT *ts2, const TimeTzADT *te2);
+extern TimeTzADT *timetz_from_parts(int64 us, int32 offset);
+extern bool timetz_to_parts(const TimeTzADT *timetz, int64 *us, int32 *offset);
 extern TimeADT timetz_to_time(const TimeTzADT *timetz);
 extern Numeric timetz_extract(const TimeTzADT *timetz, const text *units);
  
@@ -698,6 +702,8 @@ extern Jsonb *pg_jsonb_strip_nulls (const Jsonb *jb, bool strip_in_arrays);
 /* Comparison functions */
 
 extern int pg_jsonb_cmp(const Jsonb *jb1, const Jsonb *jb2);
+extern size_t jsonb_sortkey_size(const Jsonb *jb);
+extern uint8_t *jsonb_sortkey_put(const Jsonb *jb, uint8_t *out);
 extern bool pg_jsonb_eq(const Jsonb *jb1, const Jsonb *jb2);
 extern bool pg_jsonb_le(const Jsonb *jb1, const Jsonb *jb2);
 extern bool pg_jsonb_lt(const Jsonb *jb1, const Jsonb *jb2);
@@ -712,7 +718,7 @@ extern char *pg_jsonpath_out(const JsonPath *jp);
 extern JsonPath *pg_jsonpath_copy(const JsonPath *jp);
 
 extern int pg_jsonb_path_exists(const Jsonb *jb, const JsonPath *jp, const Jsonb *vars, bool silent, bool tz);
-extern bool pg_jsonb_path_match(const Jsonb *jb, const JsonPath *jp, const Jsonb *vars, bool silent, bool tz);
+extern int pg_jsonb_path_match(const Jsonb *jb, const JsonPath *jp, const Jsonb *vars, bool silent, bool tz);
 extern Jsonb *pg_jsonb_path_query_array(const Jsonb *jb, const JsonPath *jp, const Jsonb *vars, bool silent, bool tz);
 extern Jsonb *pg_jsonb_path_query_first(const Jsonb *jb, const JsonPath *jp, const Jsonb *vars, bool silent, bool tz);
 extern Jsonb **pg_jsonb_path_query_all(const Jsonb *jb, const JsonPath *jp, const Jsonb *vars, bool silent, bool tz, int *count);

@@ -58,6 +58,7 @@
 #include <meos_geo.h>
 #include <meos_h3.h>
 #include <meos_quadbin.h>
+#include <meos_rgeo.h>
 #include <meos_s2cell.h>
 
 #define MAXT 4000
@@ -166,12 +167,20 @@ tempcorpus_shapes(tempcorpus_in in, const char *prefix, const char *a,
 #undef TEMPCORPUS_ADD
 }
 
+/** Whether MEOS_TEST_SMALL is set, as a run under valgrind sets it, read as
+ * cellcover_test.c reads it for its #nsegments */
+static bool small = false;
+
 /* Build the corpus of a temporal type over every triple of its values and
- * check it */
+ * check it; where MEOS_TEST_SMALL is set, over its first two values only,
+ * which build every shape and reach the same functions on a corpus whose
+ * pairs are 64 times fewer */
 static void
 tempcorpus_family(const char *name, tempcorpus_in in, const char *prefix,
   const char **vals, int nv, bool linear, bool step)
 {
+  if (small && nv > 2)
+    nv = 2;
   for (int a = 0; a < nv; a++)
     for (int b = 0; b < nv; b++)
       for (int c = 0; c < nv; c++)
@@ -189,6 +198,7 @@ int main(void)
   meos_initialize();
   meos_initialize_timezone("UTC");
   meos_initialize_noexit_error_handler();
+  small = (getenv("MEOS_TEST_SMALL") != NULL);
 
   const char *bools[] = {"f", "t"};
   tempcorpus_family("tbool", tbool_in, "", bools, 2, false, true);
@@ -223,10 +233,13 @@ int main(void)
   tempcorpus_family("ts2cell", ts2cell_in, "", s2cells, 4, false, true);
 
   /* A null value or a null size is reported rather than dereferenced, and a
-   * temporal type without a sort key is reported */
+   * temporal geometry and a temporal rigid geometry, whose values are ordered
+   * by value, have a sort key */
   size_t size;
   Temporal *temp = tint_in("[1@2001-01-01, 2@2001-01-02]");
   Temporal *geom = tgeometry_in("Polygon((0 0,1 0,1 1,0 0))@2001-01-01");
+  Temporal *rigid = trgeometry_in(
+    "Polygon((1 1,2 2,3 1,1 1));Pose(Point(1 2),0.5)@2001-01-01");
   meos_errno_reset();
   uint8_t *key = temporal_sortkey(NULL, &size);
   printf("temporal_sortkey(NULL, size): %s, errno %d\n", key ? "a key" : "NULL",
@@ -238,16 +251,23 @@ int main(void)
     meos_errno());
   assert(key == NULL && meos_errno() == MEOS_ERR_INVALID_ARG);
   meos_errno_reset();
+  key = temporal_sortkey(rigid, &size);
+  printf("temporal_sortkey(trgeometry, size): %s, errno %d\n",
+    key ? "a key" : "NULL", meos_errno());
+  assert(key != NULL && meos_errno() == 0);
+  free(key);
+  meos_errno_reset();
   key = temporal_sortkey(geom, &size);
   printf("temporal_sortkey(tgeometry, size): %s, errno %d\n",
     key ? "a key" : "NULL", meos_errno());
-  assert(key == NULL && meos_errno() == MEOS_ERR_INVALID_ARG_TYPE);
+  assert(key != NULL && meos_errno() == 0);
+  free(key);
   meos_errno_reset();
   key = temporal_sortkey(temp, &size);
   printf("temporal_sortkey(tint, size): %s of %zu bytes, errno %d\n",
     key ? "a key" : "NULL", size, meos_errno());
   assert(key != NULL && meos_errno() == 0);
-  free(key); free(geom); free(temp);
+  free(key); free(rigid); free(geom); free(temp);
 
   printf("%ld pair(s) ordered or equated otherwise than their comparison\n",
     failures);

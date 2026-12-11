@@ -64,6 +64,9 @@
 #include "temporal/temporal.h"
 #include "temporal/tinstant.h"
 #include "temporal/tsequence.h"
+#include "temporal/tsequenceset.h"
+#include "temporal/tcellindex.h"
+#include "geo/geo_funcs.h"
 #include "raster/raquet.h"
 #include "raster/raster_quadbin.h"
 
@@ -340,6 +343,11 @@ typedef struct
   bool undomainable;
   double xmin, xmax, ymin, ymax;   /**< Tile bounds in lon/lat */
   double top_merc, bot_merc;       /**< Tile bounds in Mercator metres */
+  bool exact;                      /**< Whether the pixels are QUADBIN tiles,
+                                        the width and height powers of 2 */
+  double ncols, nrows;             /**< Columns and rows of those tiles over
+                                        the world */
+  double col0, row0;               /**< Column and row of the first pixel */
 } RaquetSampleState;
 
 /**
@@ -471,6 +479,82 @@ raster_affine_cross(const double *gt, double x1, double y1, double x2,
 }
 
 /**
+ * @brief Return the side of a position of the grid line @p k of a grid that
+ * is the affine map of its geotransform, exactly, see #grid_line_side()
+ */
+int
+raster_affine_side(const double *gt, double x, double y, int axis, int k)
+{
+  return grid_line_side(x, y, gt, axis, (double) k);
+}
+
+/**
+ * @brief Return the microsecond at which a segment crosses the grid line
+ * @p k of a grid that is the affine map of its geotransform, exactly, see
+ * #segment_grid_line_cross_offset()
+ */
+int64
+raster_affine_offset(const double *gt, double x1, double y1, double x2,
+  double y2, int64 D, int axis, double k, bool *whole)
+{
+  return segment_grid_line_cross_offset(x1, y1, x2, y2, D, gt, axis, k,
+    whole);
+}
+
+/**
+ * @brief Return the longitude of the column line @p k of a Raquet tile whose
+ * pixels are QUADBIN tiles, or the latitude of its row line @p k
+ * @details The pixels of a tile of 2^b columns of a QUADBIN cell of zoom z
+ * are the QUADBIN tiles of zoom z + b, and their bounds are the doubles that
+ * place a QUADBIN tile: a column line at the exact longitude x / n 360 - 180
+ * and a row line at the double nearest the latitude of the Mercator ordinate
+ * 1 - 2 y / n (#mercator_lat_nearest), n a power of 2
+ */
+static double
+raquet_line(const RaquetSampleState *state, int axis, double k)
+{
+  if (axis == 0)
+    return (state->col0 + k) / state->ncols * 360.0 - 180.0;
+  return mercator_lat_nearest(1.0 - 2.0 * (state->row0 + k) / state->nrows);
+}
+
+/**
+ * @brief Raquet side callback: the sign of the grid coordinate of a position
+ * less the grid line @p k, from the bounds of #raquet_line compared as
+ * doubles, a pixel holding its west and north bounds, as a QUADBIN tile does
+ */
+static int
+raquet_side(const void *ctxp, double x, double y, int axis, int k)
+{
+  const RaquetSampleState *state = (const RaquetSampleState *) ctxp;
+  double line = raquet_line(state, axis, k);
+  /* The rows grow southward, so a row coordinate exceeds the line where the
+   * latitude lies below it */
+  if (axis == 0)
+    return (x > line) - (x < line);
+  return (line > y) - (line < y);
+}
+
+/**
+ * @brief Raquet offset callback: the microsecond at which a segment crosses
+ * the meridian or the parallel of the grid line @p k, dated by
+ * #segment_edge_cross_offset on the bound of #raquet_line, as
+ * #tquadbin_cross_offset dates the crossing of a QUADBIN tile
+ */
+static int64
+raquet_offset(const void *ctxp, double x1, double y1, double x2, double y2,
+  int64 D, int axis, double k, bool *whole)
+{
+  const RaquetSampleState *state = (const RaquetSampleState *) ctxp;
+  double line = raquet_line(state, axis, k);
+  if (axis == 0)
+    return segment_edge_cross_offset(x1, y1, x2, y2, D, line, 0.0, 0.0, line,
+      1.0, 0.0, whole);
+  return segment_edge_cross_offset(x1, y1, x2, y2, D, 0.0, line, 0.0, 1.0,
+    line, 0.0, whole);
+}
+
+/**
  * @brief Fill the grid descriptor of a Raquet tile
  * @details Mirrors #dggs_cellops(), which answers the descriptor of a DGGS:
  * an engine states its grid in one place, and every sampling entry point
@@ -486,6 +570,10 @@ raquet_gridops(RaquetSampleState *state, RasterGridOps *ops)
   ops->point = NULL;
   ops->data = NULL;
   ops->cross = &raquet_cross;
+  /* A tile whose sides are powers of 2 reads its pixels as QUADBIN tiles,
+   * exactly; another reads them from its grid coordinates */
+  ops->side = state->exact ? &raquet_side : NULL;
+  ops->offset = state->exact ? &raquet_offset : NULL;
   ops->ctx = state;
   ops->width = state->width;
   ops->height = state->height;
@@ -575,6 +663,14 @@ raster_tile_value_quadbin(const Temporal *traj, const uint8_t *pixels,
   state.nodata = nodata;
   state.has_nodata = has_nodata;
   state.undomainable = false;
+  /* The pixels of a tile whose sides are powers of 2 are the QUADBIN tiles
+   * of that many more zoom levels */
+  state.exact = (width & (width - 1)) == 0 && (height & (height - 1)) == 0;
+  double n = (double) (UINT64_C(1) << tz);
+  state.ncols = n * (double) width;
+  state.nrows = n * (double) height;
+  state.col0 = (double) tx * (double) width;
+  state.row0 = (double) ty * (double) height;
 
   RasterGridOps ops;
   raquet_gridops(&state, &ops);
@@ -612,6 +708,37 @@ raster_cell_index(double g, int n)
 }
 
 /**
+ * @brief Return the index along an axis of the pixel holding a position, a
+ * position outside the grid naming the index just outside it, see
+ * #raster_cell_index()
+ * @details On a grid whose engine decides the side of a grid line exactly
+ * (the affine map of a geotransform, #raster_affine_side, or the QUADBIN
+ * tiles of a Raquet tile) the index read from the grid coordinate in doubles
+ * is an estimate, corrected against the exact side of the position of each
+ * grid line, so a position on a line or an ulp beside it lies in the pixel
+ * that holds it: a pixel holds the lines of its lower column and row.
+ * Another grid reads the index from the grid coordinate
+ * @param[in] ops Grid
+ * @param[in] x,y Position
+ * @param[in] g Grid coordinate of the position along the axis
+ * @param[in] axis 0 for the columns, 1 for the rows
+ * @param[in] n Number of pixels along the axis
+ */
+static int
+raster_axis_index(const RasterGridOps *ops, double x, double y, double g,
+  int axis, int n)
+{
+  int c = raster_cell_index(g, n);
+  if (! ops->side)
+    return c;
+  while (c >= 0 && ops->side(ops->ctx, x, y, axis, c) < 0)
+    c--;
+  while (c < n && ops->side(ops->ctx, x, y, axis, c + 1) >= 0)
+    c++;
+  return c;
+}
+
+/**
  * @brief Return the value of the pixel a position falls in
  * @details The function returns false when the position lies outside the
  * pre-filter box, outside the pixel grid, or on a nodata pixel.
@@ -620,13 +747,16 @@ static bool
 raster_sample_at(const RasterGridOps *ops, double x, double y,
   double *value)
 {
+  /* The box pre-filters a grid whose pixel is read from its coordinates;
+   * on a grid decided exactly, whose box is rounded, the exact index decides */
   const STBox *box = &ops->box;
-  if (x < box->xmin || x > box->xmax || y < box->ymin || y > box->ymax)
+  if (! ops->side &&
+      (x < box->xmin || x > box->xmax || y < box->ymin || y > box->ymax))
     return false;
   double gcol, grow;
   ops->grid(ops->ctx, x, y, &gcol, &grow);
-  int col = raster_cell_index(gcol, ops->width);
-  int row = raster_cell_index(grow, ops->height);
+  int col = raster_axis_index(ops, x, y, gcol, 0, ops->width);
+  int row = raster_axis_index(ops, x, y, grow, 1, ops->height);
   /* The half-open pixel convention: a position on the far edge of the grid
    * belongs to the cell beyond it */
   if (col < 0 || col >= ops->width || row < 0 || row >= ops->height)
@@ -693,80 +823,6 @@ raster_run_push(RasterRun *run, double value, TimestampTz t)
 }
 
 /**
- * @brief Close a run at a timestamp and append it to the answer
- * @details The last value of the run holds up to @p t. A run whose upper
- * bound is exclusive ends on the value it holds before @p t, so a value the
- * trip reaches at @p t itself, which it holds for no time before the run
- * ends, is not part of the run, and a run holding only such a value holds no
- * time at all and is not part of the answer.
- */
-static void
-raster_run_close(RasterRun *run, TimestampTz t, bool upper_inc,
-  RasterAnswer *answer)
-{
-  if (run->count == 0)
-    return;
-  bool lower_inc = run->lower_inc;
-  if (! upper_inc)
-  {
-    while (run->count > 1 && run->insts[run->count - 1]->t >= t)
-      pfree(run->insts[--run->count]);
-    if (run->insts[0]->t >= t)
-    {
-      pfree(run->insts[0]);
-      pfree(run->insts);
-      run->insts = NULL;
-      run->count = run->size = 0;
-      return;
-    }
-  }
-  const TInstant *last = run->insts[run->count - 1];
-  if (last->t < t)
-    raster_run_push(run, DatumGetFloat8(tinstant_value_p(last)), t);
-  else if (run->count == 1)
-    /* A run of one instant holds it */
-    lower_inc = upper_inc = true;
-  if (answer->count >= answer->size)
-  {
-    answer->size *= 2;
-    answer->seqs = repalloc(answer->seqs,
-      sizeof(TSequence *) * (size_t) answer->size);
-  }
-  answer->seqs[answer->count++] = tsequence_make_free(run->insts, run->count,
-    lower_inc, upper_inc, STEP, NORMALIZE);
-  run->insts = NULL;
-  run->count = run->size = 0;
-  return;
-}
-
-/**
- * @brief Enter in a run the pixel a trajectory reaches at a timestamp
- * @details A pixel holding the value the run already holds continues it,
- * and a pixel holding another value starts a new piece of the step function
- * at the instant the trip reaches it. A cell outside the grid or a nodata
- * pixel carries no value: the value the run carried holds until here and the
- * run closes on it, and the next run starts at the next pixel the trip
- * reaches that carries a value.
- */
-static void
-raster_run_enter(RasterRun *run, const RasterGridOps *ops, int col, int row,
-  TimestampTz t, RasterAnswer *answer)
-{
-  double value;
-  if (col >= 0 && col < ops->width && row >= 0 && row < ops->height &&
-      ops->pixel(ops->ctx, col, row, &value))
-  {
-    if (run->count == 0 ||
-        DatumGetFloat8(tinstant_value_p(run->insts[run->count - 1])) != value)
-      raster_run_push(run, value, t);
-    return;
-  }
-  raster_run_close(run, t, false, answer);
-  run->lower_inc = true;
-  return;
-}
-
-/**
  * @brief Return the parameter at which a segment reaches the grid line @p k
  * of an axis, or DBL_MAX when no parameter answers it
  * @param[in] ops Grid the segment crosses
@@ -787,25 +843,225 @@ raster_cross_param(const RasterGridOps *ops, const POINT2D *p1,
 }
 
 /**
+ * @brief Return the key of a pixel named by its column and its row, each
+ * from -1 to the number of pixels along its axis, as the visits of a walk
+ * carry it
+ */
+static Datum
+raster_pixel_key(int col, int row)
+{
+  return Int64GetDatum(((int64) (col + 1) << 32) | (int64) (uint32) (row + 1));
+}
+
+/**
+ * @brief Append to the visits of a trajectory the pixel it enters at a
+ * timestamp, the previous visit ending there
+ * @details The visits of a raster walk as #tquadbin_visit_append states those
+ * of the QUADBIN walk: a pixel holds exactly the microseconds whose exact
+ * position lies in it, and the timestamp is the microsecond of the crossing,
+ * truncated, which the pixel entered holds when @p entered and the pixel
+ * left holds otherwise. A crossing landing before the previous one, which the
+ * truncation of two crossings within one microsecond gives, lands on it
+ */
+static void
+raster_visit_append(DggsVisit **visits, int *count, int *size, Datum key,
+  TimestampTz t, bool entered)
+{
+  DggsVisit *prev = &(*visits)[*count - 1];
+  if (t < prev->lower)
+    t = prev->lower;
+  prev->upper = t;
+  prev->upper_inc = ! entered;
+  if (*count == *size)
+  {
+    *size *= 2;
+    *visits = repalloc(*visits, sizeof(DggsVisit) * (size_t) *size);
+  }
+  DggsVisit *v = &(*visits)[(*count)++];
+  v->cell = key;
+  v->lower = t;
+  v->lower_inc = entered;
+  return;
+}
+
+/**
+ * @brief Return the microsecond at which a segment crosses the grid line
+ * @p k of an axis, as the offset from the start of the segment, truncated
+ * @details On a grid whose engine dates a crossing exactly (the affine map
+ * of a geotransform, #raster_affine_offset, or the QUADBIN tiles of a Raquet
+ * tile) the crossing is dated by the truncation of its exact parameter.
+ * Another grid reads the parameter in doubles (#raster_cross_param)
+ * @param[in] ops Grid the segment crosses
+ * @param[in] p1,p2 Endpoints of the segment
+ * @param[in] g1,g2 Grid coordinates of the endpoints
+ * @param[in] D Duration of the segment in microseconds
+ * @param[in] axis 0 for a column line, 1 for a row line
+ * @param[in] k Grid line
+ * @param[out] whole True when the segment lies on the line exactly at the
+ * microsecond returned
+ */
+static int64
+raster_cross_offset(const RasterGridOps *ops, const POINT2D *p1,
+  const POINT2D *p2, const double *g1, const double *g2, int64 D, int axis,
+  int k, bool *whole)
+{
+  if (ops->offset)
+    return ops->offset(ops->ctx, p1->x, p1->y, p2->x, p2->y, D, axis, k,
+      whole);
+  double s = raster_cross_param(ops, p1, p2, g1, g2, axis, (double) k);
+  *whole = false;
+  if (s == DBL_MAX)
+    return D;
+  double ds = (double) D * fmin(fmax(s, 0.0), 1.0);
+  int64 off = (int64) ds;
+  if (off > D)
+    off = D;
+  *whole = ((double) off == ds);
+  return off;
+}
+
+/**
+ * @brief Return the microsecond nearest to the instant at which a segment
+ * crosses the grid line @p k of an axis, as the offset from the start of the
+ * segment, a tie going to the even timestamp
+ * @details On a grid whose engine dates a crossing exactly, the crossing over
+ * the 2D half microseconds of the segment, truncated (#raster_cross_offset),
+ * is m2, so the crossing lies at m2 / 2 where the segment lies on the line
+ * then and between m2 / 2 and (m2 + 1) / 2 otherwise: the nearest microsecond
+ * is (m2 + 1) / 2 rounded down, and a crossing at m2 / 2 with m2 odd lies
+ * halfway between two microseconds, a tie going to the even timestamp, the
+ * parity that of @p lower plus the offset, as #floatsegm_crossing_search
+ * dates the crossing of two float segments. Another grid, or a segment of
+ * 2^52 microseconds or more, reads it from the parameter @p s in doubles, as
+ * #raster_cross_offset does
+ * @param[in] ops Grid the segment crosses
+ * @param[in] p1,p2 Endpoints of the segment
+ * @param[in] lower Timestamp of the start of the segment
+ * @param[in] D Duration of the segment in microseconds
+ * @param[in] axis 0 for a column line, 1 for a row line
+ * @param[in] k Grid line, a multiple of 1/2
+ * @param[in] s Parameter of the crossing in doubles
+ */
+static int64
+raster_cross_nearest(const RasterGridOps *ops, const POINT2D *p1,
+  const POINT2D *p2, TimestampTz lower, int64 D, int axis, double k, double s)
+{
+  if (ops->offset && D < (INT64CONST(1) << 52))
+  {
+    bool whole;
+    int64 m2 = ops->offset(ops->ctx, p1->x, p1->y, p2->x, p2->y, 2 * D, axis,
+      k, &whole);
+    int64 m = (m2 + 1) / 2;
+    if (whole && (m2 % 2) != 0 && ((lower + m) & 1) != 0)
+      m--;
+    return m;
+  }
+  return llrint((double) D * fmin(fmax(s, 0.0), 1.0));
+}
+
+/**
+ * @brief Append a temporal float to the sequences of an answer, which takes
+ * its sequences over
+ */
+static void
+raster_answer_add(RasterAnswer *answer, Temporal *temp)
+{
+  if (! temp)
+    return;
+  int count = (temp->subtype == TSEQUENCE) ? 1 :
+    ((TSequenceSet *) temp)->count;
+  while (answer->count + count > answer->size)
+  {
+    answer->size *= 2;
+    answer->seqs = repalloc(answer->seqs,
+      sizeof(TSequence *) * (size_t) answer->size);
+  }
+  if (temp->subtype == TSEQUENCE)
+  {
+    answer->seqs[answer->count++] = (TSequence *) temp;
+    return;
+  }
+  const TSequenceSet *ss = (const TSequenceSet *) temp;
+  for (int i = 0; i < ss->count; i++)
+    answer->seqs[answer->count++] = tsequence_copy(TSEQUENCESET_SEQ_N(ss, i));
+  pfree(temp);
+  return;
+}
+
+/**
+ * @brief Append to an answer the values the pixels of the visits of a walk
+ * hold, as the sequences of a step temporal float
+ * @details Each pixel holds its value over its visit, and the visits of one
+ * stretch over pixels carrying a value become the step function
+ * #dggs_visits_to_temporal makes of the visits of a cell walk, the value of
+ * each pixel standing for its cell: two pixels of one value meeting are one
+ * piece, and a crossing whose instant the pixel left holds starts a sequence
+ * after it. A visit outside the grid or over a pixel carrying no value ends
+ * the stretch where it holds a microsecond, and a visit holding none, which
+ * the walk gives a pixel crossed between two microseconds, is no part of it
+ * @param[in] ops Grid the values are read from
+ * @param[in] visits,count Visits of the walk, their cells the keys of
+ * #raster_pixel_key
+ * @param[in,out] answer Sequences of the answer, appended to
+ */
+static void
+raster_visits_answer(const RasterGridOps *ops, const DggsVisit *visits,
+  int count, RasterAnswer *answer)
+{
+  DggsVisit *run = palloc(sizeof(DggsVisit) * (size_t) count);
+  int n = 0;
+  for (int i = 0; i < count; i++)
+  {
+    DggsVisit v = visits[i];
+    int64 key = DatumGetInt64(v.cell);
+    int col = (int) (key >> 32) - 1, row = (int) (key & 0xFFFFFFFF) - 1;
+    double value;
+    if (col >= 0 && col < ops->width && row >= 0 && row < ops->height &&
+        ops->pixel(ops->ctx, col, row, &value))
+    {
+      v.cell = Float8GetDatum(value);
+      run[n++] = v;
+      continue;
+    }
+    bool holds = ! ((v.lower == v.upper && ! (v.lower_inc && v.upper_inc)) ||
+      (v.upper - v.lower == 1 && ! v.lower_inc && ! v.upper_inc));
+    if (holds && n > 0)
+    {
+      raster_answer_add(answer, dggs_visits_to_temporal(run, n, T_TFLOAT));
+      n = 0;
+    }
+  }
+  if (n > 0)
+    raster_answer_add(answer, dggs_visits_to_temporal(run, n, T_TFLOAT));
+  pfree(run);
+  return;
+}
+
+/**
  * @brief Return the values a raster holds along a linearly interpolated
  * sequence, as the sequences of a step temporal float
  * @details A trajectory moving between two instants passes over the pixels
  * between them, and their values belong to the answer as much as the values
  * under the instants themselves. Each segment is therefore TRAVERSED pixel by
- * pixel. The grid coordinates of a position are monotonic along a straight
- * segment, affine in it for a PostGIS raster or a GDAL file and with the row
- * following the Mercator ordinate for a Raquet tile, so the parameter at
- * which the segment reaches the next column line and the next row line is
- * solved directly. Stepping to the nearer of the two moves to an adjacent
- * pixel every time, and to the diagonal one where the segment passes through
- * a pixel corner, so the walk cannot pass over a pixel, and each value is
- * read from the instant the trip reaches the pixel holding it, which is step
- * interpolation. A walk sampling the segment at a spacing has neither
- * property at any spacing: a segment clips a pixel corner over an
+ * pixel, as the QUADBIN walk traverses its tiles: a pixel holds exactly the
+ * microseconds whose exact position lies in it, and the lines of its lower
+ * column and row. The grid coordinates of a position are monotonic along a
+ * straight segment, so the segment crosses the next column line and the next
+ * row line once each, and each crossing is dated by the truncation of its
+ * exact parameter (#raster_cross_offset); a crossing at a microsecond comes
+ * before one after it, and stepping to the earlier of the two moves to an
+ * adjacent pixel every time, to the diagonal one where the segment passes
+ * through a pixel corner, so the walk cannot pass over a pixel. The pixel
+ * entered holds the instant of a crossing exactly at a microsecond when it
+ * holds the line crossed, and the pixel left holds it otherwise, so a
+ * crossing between two microseconds leaves the earlier one to the pixel
+ * left, the pixel entered starting after it; a corner held by a third pixel
+ * holds that instant alone. A walk sampling the segment at a spacing has
+ * neither property at any spacing: a segment clips a pixel corner over an
  * arbitrarily short chord.
  *
  * A position outside the raster or over a nodata pixel carries no value and
- * ends the run, so a trip leaving and re-entering the raster answers one
+ * ends the sequence, so a trip leaving and re-entering the raster answers one
  * sequence per visit.
  * @param[in] seq Trajectory sequence with linear interpolation
  * @param[in] ops Grid the values are read from
@@ -815,7 +1071,6 @@ static void
 tpointseq_raster_value_traverse(const TSequence *seq, const RasterGridOps *ops,
   RasterAnswer *answer)
 {
-  RasterRun run = {NULL, 0, 0, seq->period.lower_inc};
   /* The positions are read, never kept, and the instants that hold them
    * outlive this call, so they are borrowed rather than copied */
   const TInstant *inst1 = TSEQUENCE_INST_N(seq, 0);
@@ -823,10 +1078,14 @@ tpointseq_raster_value_traverse(const TSequence *seq, const RasterGridOps *ops,
     (const GSERIALIZED *) DatumGetPointer(tinstant_value_p(inst1)));
   double g1[2];
   ops->grid(ops->ctx, p1->x, p1->y, &g1[0], &g1[1]);
-  int col = raster_cell_index(g1[0], ops->width);
-  int row = raster_cell_index(g1[1], ops->height);
+  int col = raster_axis_index(ops, p1->x, p1->y, g1[0], 0, ops->width);
+  int row = raster_axis_index(ops, p1->x, p1->y, g1[1], 1, ops->height);
   /* The trip starts in the pixel holding its first position */
-  raster_run_enter(&run, ops, col, row, inst1->t, answer);
+  int vsize = seq->count + 1, nvisits = 1;
+  DggsVisit *visits = palloc(sizeof(DggsVisit) * (size_t) vsize);
+  visits[0].cell = raster_pixel_key(col, row);
+  visits[0].lower = inst1->t;
+  visits[0].lower_inc = seq->period.lower_inc;
 
   for (int i = 1; i < seq->count; i++)
   {
@@ -835,77 +1094,89 @@ tpointseq_raster_value_traverse(const TSequence *seq, const RasterGridOps *ops,
       (const GSERIALIZED *) DatumGetPointer(tinstant_value_p(inst2)));
     double g2[2];
     ops->grid(ops->ctx, p2->x, p2->y, &g2[0], &g2[1]);
-    int ecol = raster_cell_index(g2[0], ops->width);
-    int erow = raster_cell_index(g2[1], ops->height);
-    /* A segment whose two ends lie on the same side outside the grid along
-     * one axis lies there along its whole length, since the grid coordinate
-     * is monotonic along it, and meets no pixel */
-    bool outside = (col == ecol && (col < 0 || col >= ops->width)) ||
-      (row == erow && (row < 0 || row >= ops->height));
-    if (! outside)
+    int ecol = raster_axis_index(ops, p2->x, p2->y, g2[0], 0, ops->width);
+    int erow = raster_axis_index(ops, p2->x, p2->y, g2[1], 1, ops->height);
+    int64 D = inst2->t - inst1->t;
+    int stepc = (ecol > col) ? 1 : ((ecol < col) ? -1 : 0);
+    int stepr = (erow > row) ? 1 : ((erow < row) ? -1 : 0);
+    /* One step for each column line and each row line the segment crosses
+     * bounds the walk */
+    int guard = abs(ecol - col) + abs(erow - row);
+    while ((col != ecol || row != erow) && guard-- > 0)
     {
-      int stepc = (ecol > col) ? 1 : ((ecol < col) ? -1 : 0);
-      int stepr = (erow > row) ? 1 : ((erow < row) ? -1 : 0);
-      double dt = (double) (inst2->t - inst1->t);
-      double s_prev = 0.0;
-      /* One step for each column line and each row line the segment
-       * crosses bounds the walk */
-      int guard = abs(ecol - col) + abs(erow - row);
-      while ((col != ecol || row != erow) && guard-- > 0)
+      /* The next column line and row line, each crossing keyed so that one
+       * exactly at a microsecond precedes one after it */
+      int kc = (stepc > 0) ? col + 1 : col, kr = (stepr > 0) ? row + 1 : row;
+      bool wc = false, wr = false;
+      int64 oc = 0, orr = 0, keyc = INT64_MAX, keyr = INT64_MAX;
+      if (col != ecol)
       {
-        double sc = (col == ecol) ? DBL_MAX :
-          raster_cross_param(ops, p1, p2, g1, g2, 0,
-            (double) ((stepc > 0) ? col + 1 : col));
-        double sr = (row == erow) ? DBL_MAX :
-          raster_cross_param(ops, p1, p2, g1, g2, 1,
-            (double) ((stepr > 0) ? row + 1 : row));
-        if (sc == DBL_MAX && sr == DBL_MAX)
-          break;
-        double s;
-        if (sc < sr)
-        {
-          col += stepc;
-          s = sc;
-        }
-        else if (sr < sc)
-        {
-          row += stepr;
-          s = sr;
-        }
+        oc = raster_cross_offset(ops, p1, p2, g1, g2, D, 0, kc, &wc);
+        keyc = 2 * oc + (wc ? 0 : 1);
+      }
+      if (row != erow)
+      {
+        orr = raster_cross_offset(ops, p1, p2, g1, g2, D, 1, kr, &wr);
+        keyr = 2 * orr + (wr ? 0 : 1);
+      }
+      bool bc = (keyc <= keyr), br = (keyr <= keyc);
+      int ncol = bc ? col + stepc : col, nrow = br ? row + stepr : row;
+      bool whole = bc ? wc : wr;
+      TimestampTz t = inst1->t + (bc ? oc : orr);
+      Datum next = raster_pixel_key(ncol, nrow);
+      if (bc && br && whole)
+      {
+        /* Through a corner at a microsecond: the pixel holding the corner,
+         * the one of its lower column and row, holds that instant */
+        int ocol = (stepc > 0) ? ncol : col, orow = (stepr > 0) ? nrow : row;
+        if (ocol == ncol && orow == nrow)
+          raster_visit_append(&visits, &nvisits, &vsize, next, t, true);
+        else if (ocol == col && orow == row)
+          raster_visit_append(&visits, &nvisits, &vsize, next, t, false);
         else
         {
-          /* The segment passes through a pixel corner, touching the two
-           * pixels beside it at that point alone */
-          col += stepc;
-          row += stepr;
-          s = sc;
+          raster_visit_append(&visits, &nvisits, &vsize,
+            raster_pixel_key(ocol, orow), t, true);
+          raster_visit_append(&visits, &nvisits, &vsize, next, t, false);
         }
-        /* Rounding may place a crossing a hair before the previous one or
-         * past the end of the segment */
-        if (s < s_prev)
-          s = s_prev;
-        if (s > 1.0)
-          s = 1.0;
-        s_prev = s;
-        raster_run_enter(&run, ops, col, row,
-          inst1->t + (TimestampTz) (dt * s), answer);
       }
-      /* The end of the segment lies in the pixel holding its position */
-      if (col != ecol || row != erow)
-        raster_run_enter(&run, ops, ecol, erow, inst2->t, answer);
+      else
+        raster_visit_append(&visits, &nvisits, &vsize, next, t,
+          whole && ((bc && stepc > 0) || (br && stepr > 0)));
+      col = ncol;
+      row = nrow;
+    }
+    /* The end of the segment lies in the pixel holding its position */
+    if (col != ecol || row != erow)
+    {
+      raster_visit_append(&visits, &nvisits, &vsize,
+        raster_pixel_key(ecol, erow), inst2->t, true);
+      col = ecol;
+      row = erow;
     }
     /* The next segment starts where this one ends */
-    col = ecol;
-    row = erow;
     inst1 = inst2;
     p1 = p2;
     g1[0] = g2[0];
     g1[1] = g2[1];
   }
-  /* The last value holds to the end of the trip, which the closing instant
-   * states: a sequence reaches no further than its last instant */
-  raster_run_close(&run, TSEQUENCE_INST_N(seq, seq->count - 1)->t,
-    seq->period.upper_inc, answer);
+
+  /* The last pixel holds to the end of the trip. A crossing dated at the
+   * first or the last instant of the trip holds that instant only where the
+   * trip does, as the QUADBIN walk states it */
+  TimestampTz tstart = TSEQUENCE_INST_N(seq, 0)->t;
+  TimestampTz tend = TSEQUENCE_INST_N(seq, seq->count - 1)->t;
+  visits[nvisits - 1].upper = tend;
+  visits[nvisits - 1].upper_inc = seq->period.upper_inc;
+  for (int i = 0; i < nvisits; i++)
+  {
+    if (visits[i].lower == tstart)
+      visits[i].lower_inc &= seq->period.lower_inc;
+    if (visits[i].upper == tend)
+      visits[i].upper_inc &= seq->period.upper_inc;
+  }
+  raster_visits_answer(ops, visits, nvisits, answer);
+  pfree(visits);
   return;
 }
 
@@ -989,6 +1260,30 @@ raster_half_joins(const RasterGridOps *ops, int hc0, int hr0, int hc1,
 }
 
 /**
+ * @brief Read the value at the grid coordinates @p g with the polynomial of
+ * a half-pixel square, @p g clamped into the square
+ * @details The square holds its lower lines and not its upper ones, so a
+ * position on an upper line is read a hair inside, at the largest double
+ * below it, as a read at a parameter is (#raster_half_read)
+ */
+static bool
+raster_half_read_at(const RasterGridOps *ops, double *g, int hc, int hr,
+  double *value)
+{
+  const int h[2] = {hc, hr};
+  for (int axis = 0; axis < 2; axis++)
+  {
+    double lo = 0.5 * h[axis];
+    double hi = nextafter(0.5 * (h[axis] + 1), lo);
+    if (g[axis] < lo)
+      g[axis] = lo;
+    else if (g[axis] > hi)
+      g[axis] = hi;
+  }
+  return ops->point(ops->ctx, g[0], g[1], value);
+}
+
+/**
  * @brief Return the value a half-pixel square reads at the parameter @p s of
  * a segment
  * @details The position is held inside the square, so that at an end of the
@@ -1006,17 +1301,7 @@ raster_half_read(const RasterGridOps *ops, const double *g1, const double *g2,
   double s, int hc, int hr, double *value)
 {
   double g[2] = {g1[0] + s * (g2[0] - g1[0]), g1[1] + s * (g2[1] - g1[1])};
-  const int h[2] = {hc, hr};
-  for (int axis = 0; axis < 2; axis++)
-  {
-    double lo = 0.5 * h[axis];
-    double hi = nextafter(0.5 * (h[axis] + 1), lo);
-    if (g[axis] < lo)
-      g[axis] = lo;
-    else if (g[axis] > hi)
-      g[axis] = hi;
-  }
-  return ops->point(ops->ctx, g[0], g[1], value);
+  return raster_half_read_at(ops, g, hc, hr, value);
 }
 
 /**
@@ -1027,14 +1312,15 @@ raster_half_read(const RasterGridOps *ops, const double *g1, const double *g2,
  * polynomial of degree two in time: linear where the segment runs along a
  * grid axis or where d is zero, and otherwise reaching one extremum. The
  * values at the ends and at the middle of the piece state the polynomial,
- * and the extremum, when it falls inside the piece, is read at its instant,
- * as #tfloat_arithop_turnpt() places the extremum of the product of two
- * temporal floats.
+ * and the extremum, when it falls inside the piece, is read there and dated
+ * at the microsecond nearest to it, as #tfloat_arithop_turnpt() places the
+ * extremum of the product of two temporal floats.
+ * @param[in] tb Instant dating the end of the piece
  */
 static void
 raster_half_turnpt(const RasterGridOps *ops, const double *g1,
   const double *g2, double sa, double sb, int hc, int hr, TimestampTz t1,
-  double dt, RasterRun *run)
+  double dt, TimestampTz tb, RasterRun *run)
 {
   double fa, fm, fb;
   if (! (sb > sa) ||
@@ -1048,15 +1334,14 @@ raster_half_turnpt(const RasterGridOps *ops, const double *g1,
     return;
   double b = fb - fa - d;
   double u = -b / (2.0 * d);
-  if (u <= MEOS_EPSILON || u >= 1.0 - MEOS_EPSILON)
+  if (! (u > 0.0 && u < 1.0))
     /* The extremum lies outside the piece */
     return;
   double s = sa + u * (sb - sa);
-  TimestampTz t = t1 + (TimestampTz) (dt * s);
-  /* An extremum that rounds onto an instant already stated or onto the end
-   * of the piece holds no time of its own */
-  if ((run->count > 0 && t <= run->insts[run->count - 1]->t) ||
-      t >= t1 + (TimestampTz) (dt * sb))
+  TimestampTz t = t1 + llrint(dt * s);
+  /* An extremum dated at an instant already stated or at the end of the
+   * piece holds no time of its own */
+  if ((run->count > 0 && t <= run->insts[run->count - 1]->t) || t >= tb)
     return;
   double value;
   if (raster_half_read(ops, g1, g2, s, hc, hr, &value))
@@ -1109,6 +1394,11 @@ raster_run_close_linear(RasterRun *run, bool upper_inc, RasterAnswer *answer)
  * value at the instants of the trip, at every line it crosses and at every
  * extremum between them, and is linear between those. It is the value itself
  * wherever the trip runs along a grid axis, where the polynomial is linear.
+ * The value at a line is the one the trip reads on the line, at its exact
+ * crossing, and the crossing is dated at its nearest microsecond
+ * (#raster_cross_nearest), so the values of a row or a column in arithmetic
+ * progression lie on one segment and the answer holds none of their
+ * crossings.
  *
  * The value is continuous across the lines through the pixel centres, and
  * across a pixel edge unless a pixel read there holds no data. There it may
@@ -1147,7 +1437,8 @@ tpointseq_raster_point_traverse(const TSequence *seq, const RasterGridOps *ops,
     ops->grid(ops->ctx, p2->x, p2->y, &g2[0], &g2[1]);
     int hce = raster_half_index(g2[0], ops->width);
     int hre = raster_half_index(g2[1], ops->height);
-    double dt = (double) (inst2->t - inst1->t);
+    int64 D = inst2->t - inst1->t;
+    double dt = (double) D;
     double s_prev = 0.0;
     /* A segment lying on one side outside the grid along its whole length
      * meets no square, see #tpointseq_raster_value_traverse() */
@@ -1161,12 +1452,14 @@ tpointseq_raster_point_traverse(const TSequence *seq, const RasterGridOps *ops,
       int guard = abs(hce - hc) + abs(hre - hr);
       while ((hc != hce || hr != hre) && guard-- > 0)
       {
+        /* The next column line and row line, of pixel edges or of pixel
+         * centres */
+        double kc = 0.5 * ((stepc > 0) ? hc + 1 : hc);
+        double kr = 0.5 * ((stepr > 0) ? hr + 1 : hr);
         double sc = (hc == hce) ? DBL_MAX :
-          raster_cross_param(ops, p1, p2, g1, g2, 0,
-            0.5 * ((stepc > 0) ? hc + 1 : hc));
+          raster_cross_param(ops, p1, p2, g1, g2, 0, kc);
         double sr = (hr == hre) ? DBL_MAX :
-          raster_cross_param(ops, p1, p2, g1, g2, 1,
-            0.5 * ((stepr > 0) ? hr + 1 : hr));
+          raster_cross_param(ops, p1, p2, g1, g2, 1, kr);
         if (sc == DBL_MAX && sr == DBL_MAX)
           break;
         /* A segment passing through a corner of the squares crosses both
@@ -1180,14 +1473,24 @@ tpointseq_raster_point_traverse(const TSequence *seq, const RasterGridOps *ops,
           s = s_prev;
         if (s > 1.0)
           s = 1.0;
+        /* The crossing is dated at its nearest microsecond and read on the
+         * line it crosses, the value of the exact crossing */
+        TimestampTz t = inst1->t + ((sc <= sr) ?
+          raster_cross_nearest(ops, p1, p2, inst1->t, D, 0, kc, s) :
+          raster_cross_nearest(ops, p1, p2, inst1->t, D, 1, kr, s));
+        double gx[2] = {g1[0] + s * (g2[0] - g1[0]),
+          g1[1] + s * (g2[1] - g1[1])};
+        if (sc <= sr)
+          gx[0] = kc;
+        if (sr <= sc)
+          gx[1] = kr;
         if (in)
-          raster_half_turnpt(ops, g1, g2, s_prev, s, hc, hr, inst1->t, dt,
+          raster_half_turnpt(ops, g1, g2, s_prev, s, hc, hr, inst1->t, dt, t,
             &run);
-        TimestampTz t = inst1->t + (TimestampTz) (dt * s);
         bool in1 = raster_half_value(ops, hc1, hr1);
         if (in && in1 && raster_half_joins(ops, hc, hr, hc1, hr1))
         {
-          if (raster_half_read(ops, g1, g2, s, hc1, hr1, &value))
+          if (raster_half_read_at(ops, gx, hc1, hr1, &value))
             raster_run_push(&run, value, t);
         }
         else
@@ -1196,12 +1499,13 @@ tpointseq_raster_point_traverse(const TSequence *seq, const RasterGridOps *ops,
            * it enters from the crossing on */
           if (in)
           {
-            if (raster_half_read(ops, g1, g2, s, hc, hr, &value))
+            double gl[2] = {gx[0], gx[1]};
+            if (raster_half_read_at(ops, gl, hc, hr, &value))
               raster_run_push(&run, value, t);
             raster_run_close_linear(&run, false, answer);
           }
           run.lower_inc = true;
-          if (in1 && raster_half_read(ops, g1, g2, s, hc1, hr1, &value))
+          if (in1 && raster_half_read_at(ops, gx, hc1, hr1, &value))
             raster_run_push(&run, value, t);
         }
         hc = hc1;
@@ -1225,7 +1529,7 @@ tpointseq_raster_point_traverse(const TSequence *seq, const RasterGridOps *ops,
     if (in)
     {
       raster_half_turnpt(ops, g1, g2, s_prev, 1.0, hc, hr, inst1->t, dt,
-        &run);
+        inst2->t, &run);
       if (ops->point(ops->ctx, g2[0], g2[1], &value))
         raster_run_push(&run, value, inst2->t);
     }
@@ -1240,11 +1544,87 @@ tpointseq_raster_point_traverse(const TSequence *seq, const RasterGridOps *ops,
 }
 
 /**
+ * @brief Add to the answer the values a step sequence reads from a raster
+ * grid
+ * @details A step sequence holds its position from one instant up to the
+ * next, so the value it reads at an instant holds up to the next instant:
+ * it is read at its instants, as #tpointseq_raster_value_traverse reads a
+ * linear one along its segments, and as there a run ends where the grid
+ * answers no value, here at an instant on a nodata pixel or outside the
+ * grid, the last value of the run holding up to that instant, excluded.
+ * The first run takes the lower bound of the sequence and the last run its
+ * upper bound
+ * @param[in] seq Step sequence of a temporal geometry point
+ * @param[in] ops Grid the values are read from
+ * @param[in,out] answer Sequences of the answer, which the runs are added to
+ */
+static void
+tpointseq_step_raster_value(const TSequence *seq, const RasterGridOps *ops,
+  RasterAnswer *answer)
+{
+  int n = seq->count;
+  TInstant **insts = palloc(sizeof(TInstant *) * (size_t) (n + 1));
+  int count = 0, first = 0;
+  double last = 0.0;
+  for (int i = 0; i <= n; i++)
+  {
+    const TInstant *inst = i < n ? TSEQUENCE_INST_N(seq, i) : NULL;
+    double pixval;
+    bool has = false;
+    if (inst)
+    {
+      /* Borrowed: the sampling reads the point and keeps nothing */
+      const POINT2D *p = GSERIALIZED_POINT2D_P(
+        (const GSERIALIZED *) DatumGetPointer(tinstant_value_p(inst)));
+      has = raster_sample_at(ops, p->x, p->y, &pixval);
+    }
+    if (has)
+    {
+      if (count == 0)
+        first = i;
+      insts[count++] = tinstant_make(Float8GetDatum(pixval), T_TFLOAT,
+        inst->t);
+      last = pixval;
+      continue;
+    }
+    if (count == 0)
+      continue;
+    /* The run ends here: at an instant with no value, up to which its last
+     * value holds, or at the end of the sequence */
+    bool lower_inc = (first == 0) ? seq->period.lower_inc : true;
+    bool upper_inc;
+    if (inst)
+    {
+      insts[count++] = tinstant_make(Float8GetDatum(last), T_TFLOAT, inst->t);
+      upper_inc = false;
+    }
+    else
+      upper_inc = seq->period.upper_inc;
+    if (count == 1 && ! (lower_inc && upper_inc))
+    {
+      /* One instant excluded at either end holds no time */
+      pfree(insts[0]);
+      pfree(insts);
+    }
+    else
+      raster_answer_add(answer, (Temporal *) tsequence_make_free(insts, count,
+        lower_inc, upper_inc, STEP, NORMALIZE));
+    insts = palloc(sizeof(TInstant *) * (size_t) (n + 1));
+    count = 0;
+  }
+  pfree(insts);
+  return;
+}
+
+/**
  * @brief Return the values of a raster read along a trajectory
  * @details The pixel access is delegated to the grid descriptor so that the
  * one algorithm serves any raster engine: a PostGIS raster is read through
  * the vendored raster core, a raster file through GDAL, a Raquet tile from
- * its own pixel array.
+ * its own pixel array. A linear sequence is read along its segments by
+ * #tpointseq_raster_value_traverse, a step sequence at its instants by
+ * #tpointseq_step_raster_value, each keeping the bounds and the gaps of the
+ * sequence, and a discrete trajectory at its instants.
  * @param[in] traj Trajectory (temporal geometry point)
  * @param[in] ops Grid the values are read from
  * @return A temporal float, or @p NULL when no instant of @p traj falls
@@ -1260,9 +1640,12 @@ raster_value_sampler(const Temporal *traj, const RasterGridOps *ops)
 
   /* A trajectory that moves between its instants passes over the pixels
    * between them, so the traversal reads those too; one that holds its
-   * position, or that states nothing between its instants, is read at the
-   * instants */
-  if (MEOS_FLAGS_GET_INTERP(traj->flags) == LINEAR)
+   * position from one instant to the next is read at its instants, each
+   * value holding up to the next; both are read sequence by sequence, so
+   * their bounds and their gaps are kept. One that states nothing between
+   * its instants is read at the instants */
+  interpType interp = MEOS_FLAGS_GET_INTERP(traj->flags);
+  if (interp == LINEAR || interp == STEP)
   {
     const TSequence **seqs;
     int nseqs_in;
@@ -1284,7 +1667,9 @@ raster_value_sampler(const Temporal *traj, const RasterGridOps *ops)
     answer.seqs = palloc(sizeof(TSequence *) * (size_t) answer.size);
     for (int i = 0; i < nseqs_in; i++)
     {
-      if (ops->point)
+      if (interp == STEP)
+        tpointseq_step_raster_value(seqs[i], ops, &answer);
+      else if (ops->point)
         tpointseq_raster_point_traverse(seqs[i], ops, &answer);
       else
         tpointseq_raster_value_traverse(seqs[i], ops, &answer);
@@ -1333,7 +1718,7 @@ raster_value_sampler(const Temporal *traj, const RasterGridOps *ops)
     return NULL;
   }
   return (Temporal *) tsequence_make_free(result_insts, ninsts, true, true,
-    MEOS_FLAGS_GET_INTERP(traj->flags) == STEP ? STEP : DISCRETE, NORMALIZE);
+    DISCRETE, NORMALIZE);
 }
 
 /*****************************************************************************
@@ -1342,16 +1727,68 @@ raster_value_sampler(const Temporal *traj, const RasterGridOps *ops)
  *****************************************************************************/
 
 /**
- * @brief Return a trajectory restricted to the instants where the sampled
- * raster pixel value falls inside a float span
- * @details Equivalent to, with
- * @p v = #raster_value_sampler(traj, ops):
+ * @brief Return a trajectory restricted to the times where the values it
+ * reads from a raster fall inside or outside a float span
+ * @details Equivalent to, with @p v the values read along @p traj:
  * @code
  * atTime(traj, getTime(atSpan(v, vspan)))
+ * atTime(traj, getTime(minusSpan(v, vspan)))
  * @endcode
- * composed here in C on top of #tnumber_restrict_span, #temporal_time and
- * #temporal_restrict_tstzspanset, so that every caller supplying a @p sample
- * callback gets the restriction.
+ * the restrictions of every raster form, one raster, one Raquet tile or an
+ * array of tiles, read from their values this way
+ * @param[in] traj Trajectory (temporal geometry point)
+ * @param[in] v Values read along @p traj, freed here, or @p NULL when the
+ * trajectory reads none
+ * @param[in] vspan Float value range
+ * @param[in] atfunc True for the times inside @p vspan, false for those
+ * outside it
+ * @return A trajectory restricted to the qualifying times, or @p NULL when
+ * none qualify
+ */
+Temporal *
+raster_values_restrict(const Temporal *traj, Temporal *v, const Span *vspan,
+  bool atfunc)
+{
+  if (! v)
+    return NULL;
+  Temporal *v1 = tnumber_restrict_span(v, vspan, atfunc ? REST_AT :
+    REST_MINUS);
+  pfree(v);
+  if (! v1)
+    return NULL;
+  SpanSet *ss = temporal_time(v1);
+  pfree(v1);
+  Temporal *result = temporal_restrict_tstzspanset(traj, ss, REST_AT);
+  pfree(ss);
+  return result;
+}
+
+/**
+ * @brief Return true if the values a trajectory reads from a raster ever, or
+ * always, fall inside a float span
+ * @details A trajectory reading no value answers false for both
+ * @param[in] v Values read along a trajectory, freed here, or @p NULL when
+ * the trajectory reads none
+ * @param[in] vspan Float value range
+ * @param[in] ever True for ever, false for always
+ * @return 1 if the values ever, or always, fall inside @p vspan, 0 if not
+ */
+int
+raster_values_ever(Temporal *v, const Span *vspan, bool ever)
+{
+  if (! v)
+    return 0;
+  Temporal *v1 = tnumber_restrict_span(v, vspan, ever ? REST_AT : REST_MINUS);
+  pfree(v);
+  bool result = ever ? (v1 != NULL) : (v1 == NULL);
+  if (v1)
+    pfree(v1);
+  return result ? 1 : 0;
+}
+
+/**
+ * @brief Return a trajectory restricted to the instants where the sampled
+ * raster pixel value falls inside a float span
  * @param[in] traj Trajectory (temporal geometry point)
  * @param[in] ops Grid the values are read from
  * @param[in] vspan Float value range (inclusive bounds)
@@ -1365,29 +1802,13 @@ raster_at_value_sampler(const Temporal *traj,
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(traj, NULL); VALIDATE_NOT_NULL((void *) ops, NULL);
   VALIDATE_NOT_NULL(vspan, NULL);
-
-  Temporal *v = raster_value_sampler(traj, ops);
-  if (! v)
-    return NULL;
-  Temporal *v1 = tnumber_restrict_span(v, vspan, REST_AT);
-  pfree(v);
-  if (! v1)
-    return NULL;
-  SpanSet *ss = temporal_time(v1);
-  pfree(v1);
-  Temporal *result = temporal_restrict_tstzspanset(traj, ss, REST_AT);
-  pfree(ss);
-  return result;
+  return raster_values_restrict(traj, raster_value_sampler(traj, ops), vspan,
+    true);
 }
 
 /**
  * @brief Return a trajectory restricted to the instants where the sampled
  * raster pixel value falls outside a float span
- * @details Equivalent to, with
- * @p v = #raster_value_sampler(traj, ops):
- * @code
- * atTime(traj, getTime(minusSpan(v, vspan)))
- * @endcode
  * @param[in] traj Trajectory (temporal geometry point)
  * @param[in] ops Grid the values are read from
  * @param[in] vspan Float value range to exclude
@@ -1401,19 +1822,8 @@ raster_minus_value_sampler(const Temporal *traj,
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(traj, NULL); VALIDATE_NOT_NULL((void *) ops, NULL);
   VALIDATE_NOT_NULL(vspan, NULL);
-
-  Temporal *v = raster_value_sampler(traj, ops);
-  if (! v)
-    return NULL;
-  Temporal *v1 = tnumber_restrict_span(v, vspan, REST_MINUS);
-  pfree(v);
-  if (! v1)
-    return NULL;
-  SpanSet *ss = temporal_time(v1);
-  pfree(v1);
-  Temporal *result = temporal_restrict_tstzspanset(traj, ss, REST_AT);
-  pfree(ss);
-  return result;
+  return raster_values_restrict(traj, raster_value_sampler(traj, ops), vspan,
+    false);
 }
 
 /**
@@ -1432,16 +1842,7 @@ eraster_value_sampler(const Temporal *traj,
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(traj, -1); VALIDATE_NOT_NULL((void *) ops, -1);
   VALIDATE_NOT_NULL(vspan, -1);
-
-  Temporal *v = raster_value_sampler(traj, ops);
-  if (! v)
-    return 0;
-  Temporal *v1 = tnumber_restrict_span(v, vspan, REST_AT);
-  pfree(v);
-  bool result = (v1 != NULL);
-  if (v1)
-    pfree(v1);
-  return result ? 1 : 0;
+  return raster_values_ever(raster_value_sampler(traj, ops), vspan, true);
 }
 
 /**
@@ -1460,17 +1861,7 @@ araster_value_sampler(const Temporal *traj,
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(traj, -1); VALIDATE_NOT_NULL((void *) ops, -1);
   VALIDATE_NOT_NULL(vspan, -1);
-
-  Temporal *v = raster_value_sampler(traj, ops);
-  if (! v)
-    return 0;
-  Temporal *v1 = tnumber_restrict_span(v, vspan, REST_MINUS);
-  pfree(v);
-  bool result = (v1 == NULL);
-  if (v1)
-    pfree(v1);
-  return result ? 1 : 0;
+  return raster_values_ever(raster_value_sampler(traj, ops), vspan, false);
 }
-
 
 /*****************************************************************************/

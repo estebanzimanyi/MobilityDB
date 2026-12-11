@@ -517,6 +517,60 @@ posechain_as_ewkt(const PoseChain *pc, int maxdd, size_t *size_out)
   return posechain_wkt_out(pc, true, maxdd, size_out);
 }
 
+/**
+ * @brief Return the (Extended) Well-Known Text (WKT or EWKT) representation
+ * of an array of pose chains, each written by #posechain_as_text or #posechain_as_ewkt
+ * @param[in] posechainarr Array of pose chains
+ * @param[in] count Number of elements in the input array
+ * @param[in] maxdd Maximum number of decimal digits
+ * @param[in] extended True when the output is in EWKT
+ */
+static char **
+posechainarr_wkt_out(const PoseChain **posechainarr, int count, int maxdd, bool extended)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(posechainarr, NULL);
+  if (! ensure_positive(count) || ! ensure_not_negative(maxdd))
+    return NULL;
+
+  char **result = palloc(sizeof(char *) * count);
+  size_t size_out;
+  for (int i = 0; i < count; i++)
+    result[i] = extended ? posechain_as_ewkt(posechainarr[i], maxdd, &size_out) :
+      posechain_as_text(posechainarr[i], maxdd, &size_out);
+  return result;
+}
+
+/**
+ * @ingroup meos_posechain_base_inout
+ * @brief Return the Well-Known Text (WKT) representation of an array of
+ * pose chains
+ * @param[in] posechainarr Array of pose chains
+ * @param[in] count Number of elements in the input array
+ * @param[in] maxdd Maximum number of decimal digits
+ * @csqlfn #Spatialarr_as_text()
+ */
+char **
+posechainarr_as_text(const PoseChain **posechainarr, int count, int maxdd)
+{
+  return posechainarr_wkt_out(posechainarr, count, maxdd, false);
+}
+
+/**
+ * @ingroup meos_posechain_base_inout
+ * @brief Return the Extended Well-Known Text (EWKT) representation of an
+ * array of pose chains
+ * @param[in] posechainarr Array of pose chains
+ * @param[in] count Number of elements in the input array
+ * @param[in] maxdd Maximum number of decimal digits
+ * @csqlfn #Spatialarr_as_ewkt()
+ */
+char **
+posechainarr_as_ewkt(const PoseChain **posechainarr, int count, int maxdd)
+{
+  return posechainarr_wkt_out(posechainarr, count, maxdd, true);
+}
+
 /*****************************************************************************/
 
 /**
@@ -840,8 +894,11 @@ posechain_pose_n(const PoseChain *pc, int n)
 Pose **
 posechain_poses(const PoseChain *pc, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(pc, NULL); VALIDATE_NOT_NULL(count, NULL);
+  VALIDATE_NOT_NULL(pc, NULL);
   Pose **result = palloc(sizeof(Pose *) * pc->count);
   for (int i = 0; i < pc->count; i++)
     result[i] = posechain_link_pose(pc, i, i == 0);
@@ -980,6 +1037,40 @@ posechainsegm_locate(const PoseChain *start, const PoseChain *end,
     return -1.0;
 
   long double result = -1.0;
+  /* A 2D chain: a link that does not move equals the value's link, and every
+   * link that moves lies at one ratio, compared exactly (#pose_ratio_cmp) */
+  PoseRatio first;
+  bool have = false, exact2d = true, on = true;
+  for (int i = 0; i < start->count && on; i++)
+  {
+    Pose *pose1 = posechain_link_pose(start, i, i == 0);
+    Pose *pose2 = posechain_link_pose(end, i, i == 0);
+    Pose *pose = posechain_link_pose(value, i, i == 0);
+    if (MEOS_FLAGS_GET_Z(pose1->flags))
+      exact2d = false;
+    else if (pose1->data[0] == pose2->data[0] &&
+        pose1->data[1] == pose2->data[1] && pose1->data[2] == pose2->data[2])
+      on = pose->data[0] == pose1->data[0] && pose->data[1] ==
+        pose1->data[1] && pose->data[2] == pose1->data[2];
+    else
+    {
+      PoseRatio r;
+      on = pose2dsegm_ratio(pose1, pose2, pose, &r);
+      if (on && ! have)
+      {
+        first = r;
+        have = true;
+      }
+      else if (on)
+        on = pose_ratio_cmp(&first, &r) == 0;
+    }
+    pfree(pose1); pfree(pose2); pfree(pose);
+    if (! exact2d)
+      break;
+  }
+  if (exact2d)
+    return (on && have) ? pose_ratio_value(&first) : -1.0;
+
   for (int i = 0; i < start->count; i++)
   {
     Pose *pose1 = posechain_link_pose(start, i, i == 0);
@@ -1005,13 +1096,10 @@ posechainsegm_locate(const PoseChain *start, const PoseChain *end,
  * (#pose_collinear)
  * @param[in] pc1,pc2,pc3 Pose chains
  * @param[in] t1,t2,t3 Timestamps of the values, in increasing order
- * @param[in] constructed True when the middle value is constructed, false
- * when the three values are input values
  */
 bool
 posechain_collinear(const PoseChain *pc1, const PoseChain *pc2,
-  const PoseChain *pc3, TimestampTz t1, TimestampTz t2, TimestampTz t3,
-  bool constructed)
+  const PoseChain *pc3, TimestampTz t1, TimestampTz t2, TimestampTz t3)
 {
   assert(pc1); assert(pc2); assert(pc3);
   if (pc1->count != pc2->count || pc1->count != pc3->count)
@@ -1022,7 +1110,7 @@ posechain_collinear(const PoseChain *pc1, const PoseChain *pc2,
     Pose *pose1 = posechain_link_pose(pc1, i, i == 0);
     Pose *pose2 = posechain_link_pose(pc2, i, i == 0);
     Pose *pose3 = posechain_link_pose(pc3, i, i == 0);
-    result = pose_collinear(pose1, pose2, pose3, t1, t2, t3, constructed);
+    result = pose_collinear(pose1, pose2, pose3, t1, t2, t3);
     pfree(pose1); pfree(pose2); pfree(pose3);
   }
   return result;
@@ -1078,6 +1166,8 @@ posechain_set_srid_intl(PoseChain *pc, int32_t srid)
 /**
  * @ingroup meos_posechain_base_srid
  * @brief Return a pose chain with its outer frame set to an SRID
+ * @details The invalid SRID is refused and any other SRID is clamped as
+ * #geo_set_srid clamps it
  * @param[in] pc Pose chain
  * @param[in] srid SRID
  * @csqlfn #Posechain_set_srid()
@@ -1090,7 +1180,7 @@ posechain_set_srid(const PoseChain *pc, int32_t srid)
   if (! ensure_srid_valid(srid))
     return NULL;
   PoseChain *result = posechain_copy(pc);
-  posechain_set_srid_intl(result, srid);
+  posechain_set_srid_intl(result, clamp_srid(srid));
   return result;
 }
 
@@ -1234,17 +1324,17 @@ distance_posechain_posechain(const PoseChain *pc1, const PoseChain *pc2)
  * @details A pose chain answers for the pose its composition gives, as
  * #distance_pose_stbox answers for that pose
  * @param[in] pc Pose chain
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @errval -1.0
  * @csqlfn #NAD_posechain_stbox() #NAD_stbox_posechain()
  */
 double
-distance_posechain_stbox(const PoseChain *pc, const STBox *box)
+distance_posechain_stbox(const PoseChain *pc, const STBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(pc, -1.0); VALIDATE_NOT_NULL(box, -1.0);
+  VALIDATE_NOT_NULL(pc, -1.0); VALIDATE_NOT_NULL(bbox, -1.0);
   Pose *pose = posechain_to_pose(pc);
-  double result = distance_pose_stbox(pose, box);
+  double result = distance_pose_stbox(pose, bbox);
   pfree(pose);
   return result;
 }

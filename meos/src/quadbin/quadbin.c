@@ -59,6 +59,7 @@
 #include <inttypes.h>
 /* PostgreSQL */
 #include <postgres.h>
+#include <utils/memutils.h>  /* MaxAllocSize */
 /* MEOS */
 #include <meos.h>
 #include <meos_internal.h>
@@ -69,6 +70,8 @@
 #include "temporal/tcellindex.h"
 #include "temporal/type_inout.h"
 #include "temporal/type_util.h"
+#include "geo/geo_funcs.h"  /* cross_product_sign, mercator_lat_nearest */
+#include "geo/stbox.h"      /* geodstbox_area */
 
 /*****************************************************************************
  * Input/output
@@ -451,8 +454,10 @@ quadbin_cell_tile(Quadbin cell, uint32_t *x, uint32_t *y, uint32_t *z)
 int *
 quadbin_cell_to_tile(Quadbin cell, int *count)
 {
-  /* Ensure the validity of the arguments */
+  /* The out parameter is defined even when a later check fails */
   VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
   uint32_t x, y, z;
   quadbin_cell_tile(cell, &x, &y, &z);
   int *result = palloc(sizeof(int) * 3);
@@ -524,56 +529,75 @@ quadbin_get_resolution(Quadbin cell)
  * @ingroup meos_quadbin
  * @brief Return the parent of a quadbin cell at a coarser resolution
  * @param[in] cell Quadbin cell
- * @param[in] parent_resolution Target resolution (<= resolution of @p cell)
+ * @param[in] resolution Target resolution (<= resolution of @p cell)
  * @return The parent cell
  * @errval 0
  * @csqlfn #Quadbin_cell_to_parent()
  */
 Quadbin
-quadbin_cell_to_parent(Quadbin cell, uint32_t parent_resolution)
+quadbin_cell_to_parent(Quadbin cell, uint32_t resolution)
 {
   /* Ensure the validity of the arguments */
-  uint32_t resolution = quadbin_get_resolution(cell);
-  if (parent_resolution > resolution)
+  uint32_t cell_resolution = quadbin_get_resolution(cell);
+  if (resolution > cell_resolution)
   {
     meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
       "The parent resolution must not be finer than the resolution of the cell");
     return 0;
   }
   return (cell & ~(UINT64_C(0x1F) << 52)) |
-    ((uint64_t) parent_resolution << 52) |
-    (QUADBIN_FOOTER >> (parent_resolution << 1));
+    ((uint64_t) resolution << 52) |
+    (QUADBIN_FOOTER >> (resolution << 1));
 }
 
 /**
  * @ingroup meos_quadbin
  * @brief Return the (exactly four-per-level) children of a quadbin cell
+ * @details The children of a cell number 4 to the power of the levels
+ * between the two resolutions, and an array of more than the largest
+ * allocation PostgreSQL makes, 14 levels finer or more, is refused
  * @param[in] cell Quadbin cell
- * @param[in] children_resolution Target resolution (> resolution of @p cell)
+ * @param[in] resolution Target resolution, finer than the resolution
+ * of @p cell and at most 26
  * @param[out] count Number of children returned
- * @return A palloc'd array of children cells, or NULL on invalid resolution
+ * @return A palloc'd array of children cells
+ * @errval NULL
  */
 Quadbin *
-quadbin_cell_to_children(Quadbin cell, uint32_t children_resolution,
+quadbin_cell_to_children(Quadbin cell, uint32_t resolution,
   int *count)
 {
-  /* Ensure the validity of the arguments */
+  /* The out parameter is defined even when a later check fails */
   VALIDATE_NOT_NULL(count, NULL);
-
-  uint32_t resolution = (cell >> 52) & 0x1F;
-  if (children_resolution > QUADBIN_MAX_RESOLUTION ||
-      children_resolution <= resolution)
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  uint32_t cell_resolution = (cell >> 52) & 0x1F;
+  if (resolution > QUADBIN_MAX_RESOLUTION ||
+      resolution <= cell_resolution)
   {
-    *count = 0;
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "The children resolution must be finer than the cell resolution %u and "
+      "at most %d: %u", cell_resolution, QUADBIN_MAX_RESOLUTION,
+      resolution);
     return NULL;
   }
-
-  uint32_t resolution_diff = children_resolution - resolution;
+  /* The children are 4 to the power of the levels between the resolutions,
+   * an array refused, as #skiplist_make bounds its capacity, beyond the
+   * largest allocation PostgreSQL makes */
+  uint32_t resolution_diff = resolution - cell_resolution;
   uint64_t block_range = UINT64_C(1) << (resolution_diff << 1);
-  uint32_t block_shift = 52 - (children_resolution << 1);
+  if (block_range > MaxAllocSize / sizeof(Quadbin))
+  {
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "The %" PRIu64 " children of a cell of resolution %u at resolution %u "
+      "exceed the largest array MEOS allocates", block_range, cell_resolution,
+      resolution);
+    return NULL;
+  }
+  uint32_t block_shift = 52 - (resolution << 1);
 
   uint64_t child_base = (cell & ~(UINT64_C(0x1F) << 52)) |
-    ((uint64_t) children_resolution << 52);
+    ((uint64_t) resolution << 52);
   child_base = child_base & ~((block_range - 1) << block_shift);
 
   Quadbin *children = palloc(sizeof(Quadbin) * block_range);
@@ -590,9 +614,11 @@ quadbin_cell_to_children(Quadbin cell, uint32_t children_resolution,
  * CARTO reference states: a column does not wrap at the antimeridian and a
  * row does not cross a pole
  * @param[in] cell Quadbin cell
- * @param[in] direction One of "up", "down", "left", "right"
- * @return The sibling cell, or 0 on an unknown direction or where the sibling
- * would lie beyond an edge of the grid
+ * @param[in] direction One of "up", "down", "left", "right", in any case, as
+ * `cell_sibling` of the CARTO reference reads it
+ * @return The sibling cell, or 0 where the sibling would lie beyond an edge of
+ * the grid
+ * @errval 0
  * @csqlfn #Quadbin_cell_sibling()
  */
 Quadbin
@@ -606,16 +632,21 @@ quadbin_cell_sibling(Quadbin cell, const char *direction)
   /* The column and row of the sibling, in long as the tile indices of
    * quadbin_tile_index, so that one beyond an edge is outside the grid */
   long last = (1L << z) - 1, col = x, row = y;
-  if (strcmp(direction, "up") == 0)
+  if (pg_strcasecmp(direction, "up") == 0)
     row -= 1;
-  else if (strcmp(direction, "down") == 0)
+  else if (pg_strcasecmp(direction, "down") == 0)
     row += 1;
-  else if (strcmp(direction, "left") == 0)
+  else if (pg_strcasecmp(direction, "left") == 0)
     col -= 1;
-  else if (strcmp(direction, "right") == 0)
+  else if (pg_strcasecmp(direction, "right") == 0)
     col += 1;
   else
+  {
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "The direction of a sibling must be up, down, left or right: \"%s\"",
+      direction);
     return 0;
+  }
   if (col < 0 || col > last || row < 0 || row > last)
     return 0;
   return quadbin_tile_to_cell(col, row, z);
@@ -633,16 +664,23 @@ quadbin_cell_sibling(Quadbin cell, const char *direction)
  * row does not cross a pole, so the ring of a cell within @p k of an edge is
  * clipped to the grid, the columns and rows kept in it as #quadbin_tile_index
  * keeps a tile
+ * @note A ring of more cells than the largest allocation PostgreSQL makes
+ * holds, a radius of 5793 or more away from the edges, is refused
  * @param[in] cell Quadbin cell
  * @param[in] k Ring radius (Chebyshev distance, >= 0)
  * @param[out] count Number of cells returned, at most (2k+1)^2
  * @return A palloc'd array of cells
+ * @errval NULL
  */
 Quadbin *
 quadbin_k_ring(Quadbin cell, int k, int *count)
 {
-  /* Ensure the validity of the arguments */
+  /* The out parameter is defined even when a later check fails */
   VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  if (! ensure_not_negative(k))
+    return NULL;
 
   uint32_t x, y, z;
   quadbin_cell_tile(cell, &x, &y, &z);
@@ -652,7 +690,19 @@ quadbin_k_ring(Quadbin cell, int k, int *count)
   long last = (1L << z) - 1, col = x, row = y, r = Min(k, last);
   long xmin = Max(col - r, 0), xmax = Min(col + r, last);
   long ymin = Max(row - r, 0), ymax = Min(row + r, last);
-  int n = (int) ((xmax - xmin + 1) * (ymax - ymin + 1));
+  /* The cells of the ring, in 64 bits as the children of
+   * #quadbin_cell_to_children are counted, and an array refused as that
+   * function refuses one beyond the largest allocation PostgreSQL makes */
+  int64 width = xmax - xmin + 1, height = ymax - ymin + 1;
+  int64 cells = width * height, max_cells = MaxAllocSize / sizeof(Quadbin);
+  if (cells > max_cells)
+  {
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "The %" PRId64 " cells within %d of a cell of resolution %u exceed the "
+      "largest array MEOS allocates", cells, k, z);
+    return NULL;
+  }
+  int n = cells;
   Quadbin *result = palloc(sizeof(Quadbin) * n);
   int idx = 0;
   for (long yy = ymin; yy <= ymax; yy++)
@@ -702,8 +752,9 @@ quadbin_grid_distance(Quadbin origin, Quadbin dest)
 #endif
 
 /** Latitude of the Web-Mercator limit, beyond which the first and the last
- * rows of the grid extend */
-#define QUADBIN_MAX_LATITUDE  85.051128779806604
+ * rows of the grid extend: the double nearest atan(sinh(pi)) in degrees, the
+ * latitude of the row 1 (#mercator_lat_nearest) */
+#define QUADBIN_MAX_LATITUDE  85.05112877980659
 
 /**
  * @brief Set the fractional tile column and row of a lon/lat position in the
@@ -738,16 +789,88 @@ quadbin_tile_index(double f, double n)
   return t;
 }
 
+/** @brief Number of entries of #quadbin_lat_cache, a power of 2 */
+#define QUADBIN_LAT_CACHE_BITS 10
+#define QUADBIN_LAT_CACHE (1 << QUADBIN_LAT_CACHE_BITS)
+
+/** @brief The latitudes of rows read last, per thread, by the bits of their
+ * row */
+static MEOS_TLS struct
+{
+  uint64_t bits;
+  double lat;
+  bool used;
+} quadbin_lat_cache[QUADBIN_LAT_CACHE];
+
 /**
  * @brief Return the latitude of the row boundary `y` of the grid of `n` tiles
  * a side
  * @details The boundary is read as #quadbin_cell_bounding_box reads the
- * latitudes of a cell
+ * latitudes of a cell: the double nearest atan(sinh(pi r)) in degrees of the
+ * row r = 1 - 2 y / n, exact in doubles as n is a power of 2
+ * (#mercator_lat_nearest), so every platform reads the same boundary. The
+ * latitude is a function of the row alone, and a box, a point and a walk
+ * read the rows neighbouring tiles share again and again, so the ones read
+ * last are kept by their row and answer again, as #s2cell_corner_uv keeps
+ * the coordinates of the S2 corners
  */
 static double
 quadbin_row_latitude(double y, double n)
 {
-  return 180.0 / M_PI * atan(sinh(M_PI * (1.0 - 2.0 * y / n)));
+  double r = 1.0 - 2.0 * y / n;
+  uint64_t bits;
+  memcpy(&bits, &r, sizeof(bits));
+  int k = MEOS_CACHE_SLOT(bits, QUADBIN_LAT_CACHE_BITS);
+  if (! quadbin_lat_cache[k].used || quadbin_lat_cache[k].bits != bits)
+  {
+    quadbin_lat_cache[k].lat = mercator_lat_nearest(r);
+    quadbin_lat_cache[k].bits = bits;
+    quadbin_lat_cache[k].used = true;
+  }
+  return quadbin_lat_cache[k].lat;
+}
+
+/**
+ * @brief Return the longitude of the column boundary `x` of the grid of `n`
+ * tiles a side
+ * @details The boundary is read as #quadbin_cell_bounding_box reads the
+ * longitudes of a cell, a value exact in doubles
+ */
+static double
+quadbin_col_longitude(double x, double n)
+{
+  return x / n * 360.0 - 180.0;
+}
+
+/**
+ * @brief Set the column and the row of the tile holding a lon/lat position in
+ * the grid of `n` tiles a side
+ * @details A tile holds its west and north bounds, the last row its south
+ * bound too, and a position beyond the latitude limit lies in the first or the
+ * last row, as #quadbin_cell_edge_held states the rule. The bounds are the
+ * doubles of #quadbin_cell_bounding_box, compared with the position as they
+ * are: the fractional coordinates of #quadbin_tile_coords round, and give
+ * the tile only to within one tile of the one holding the position
+ */
+static void
+quadbin_point_tile(double longitude, double latitude, double n, long *tx,
+  long *ty)
+{
+  double xf, yf;
+  quadbin_tile_coords(longitude, latitude, n, &xf, &yf);
+  long x = quadbin_tile_index(xf, n), y = quadbin_tile_index(yf, n);
+  long maxt = (long) n - 1;
+  while (x > 0 && longitude < quadbin_col_longitude((double) x, n))
+    x--;
+  while (x < maxt && longitude >= quadbin_col_longitude((double) x + 1.0, n))
+    x++;
+  while (y > 0 && latitude > quadbin_row_latitude((double) y, n))
+    y--;
+  while (y < maxt && latitude <= quadbin_row_latitude((double) y + 1.0, n))
+    y++;
+  *tx = x;
+  *ty = y;
+  return;
 }
 
 /**
@@ -762,10 +885,9 @@ quadbin_point_to_cell(double longitude, double latitude, uint32_t resolution)
   if (resolution == 0)
     return quadbin_tile_to_cell(0, 0, 0);
   double n = (double) (UINT64_C(1) << resolution);
-  double xf, yf;
-  quadbin_tile_coords(longitude, latitude, n, &xf, &yf);
-  return quadbin_tile_to_cell((uint32_t) quadbin_tile_index(xf, n),
-    (uint32_t) quadbin_tile_index(yf, n), resolution);
+  long tx, ty;
+  quadbin_point_tile(longitude, latitude, n, &tx, &ty);
+  return quadbin_tile_to_cell((uint32_t) tx, (uint32_t) ty, resolution);
 }
 
 
@@ -1140,11 +1262,9 @@ quadbin_segment_cells(double lon1, double lat1, double lon2, double lat2,
     return quadbin_arc_cells(lon1, lat1, lon2, lat2, resolution, cells, enter,
       maxout);
   double n = (double) (UINT64_C(1) << resolution);
-  double x0, y0, x1, y1;
-  quadbin_tile_coords(lon1, lat1, n, &x0, &y0);
-  quadbin_tile_coords(lon2, lat2, n, &x1, &y1);
-  long tx = quadbin_tile_index(x0, n), ty = quadbin_tile_index(y0, n);
-  long ex = quadbin_tile_index(x1, n), ey = quadbin_tile_index(y1, n);
+  long tx, ty, ex, ey;
+  quadbin_point_tile(lon1, lat1, n, &tx, &ty);
+  quadbin_point_tile(lon2, lat2, n, &ex, &ey);
   cells[0] = quadbin_tile_to_cell((uint32_t) tx, (uint32_t) ty, resolution);
   enter[0] = 0.0;
   int count = 1;
@@ -1157,30 +1277,41 @@ quadbin_segment_cells(double lon1, double lat1, double lon2, double lat2,
   {
     /* The parameters at which the path reaches the next column boundary and
      * the next row boundary in the direction it travels */
-    double tcol = HUGE_VAL, trow = HUGE_VAL;
+    double tcol = HUGE_VAL, trow = HUGE_VAL, cx = 0.0, cy = 0.0;
     if (tx != ex && dlon != 0.0)
     {
-      double bx = (double) ((stepx > 0) ? tx + 1 : tx);
-      tcol = (bx / n * 360.0 - 180.0 - lon1) / dlon;
+      cx = quadbin_col_longitude((double) ((stepx > 0) ? tx + 1 : tx), n);
+      tcol = (cx - lon1) / dlon;
     }
     if (ty != ey && dlat != 0.0)
     {
-      double by = (double) ((stepy > 0) ? ty + 1 : ty);
-      trow = (quadbin_row_latitude(by, n) - lat1) / dlat;
+      cy = quadbin_row_latitude((double) ((stepy > 0) ? ty + 1 : ty), n);
+      trow = (cy - lat1) / dlat;
     }
     if (tcol == HUGE_VAL && trow == HUGE_VAL)
       break;
-    /* The crossings follow one another along the path, an order the
-     * rounding of the two boundary forms does not reverse */
-    double tnext = (tcol < trow) ? tcol : trow;
+    /* The path reaches the column bound first when the corner where the two
+     * bounds meet lies on one side of it, the row bound first when it lies
+     * on the other, and both at once when it passes through the corner: the
+     * sign of a cross product on the input doubles decides it exactly, where
+     * the two quotients round to the same parameter or to a reversed order */
+    int order;
+    if (tcol == HUGE_VAL)
+      order = -1;
+    else if (trow == HUGE_VAL)
+      order = 1;
+    else
+      order = cross_product_sign(lon1, lat1, lon2, lat2, lon1, lat1, cx, cy) *
+        ((dlon > 0.0) ? 1 : -1) * ((dlat > 0.0) ? 1 : -1);
+    double tnext = (order > 0) ? tcol : ((order < 0) ? trow : fmin(tcol, trow));
     if (tnext < t)
       tnext = t;
     if (tnext > 1.0)
       tnext = 1.0;
     t = tnext;
-    if (tcol < trow)
+    if (order > 0)
       tx += stepx;
-    else if (trow < tcol)
+    else if (order < 0)
       ty += stepy;
     else
     {
@@ -1224,15 +1355,16 @@ quadbin_cell_point(Quadbin cell, double *longitude, double *latitude)
   quadbin_cell_tile(cell, &x, &y, &z);
   double n = (double) (UINT64_C(1) << z);
   *longitude = (x + 0.5) / n * 360.0 - 180.0;
-  double yr = M_PI * (1.0 - 2.0 * (y + 0.5) / n);
-  *latitude = 180.0 / M_PI * atan(sinh(yr));
+  *latitude = quadbin_row_latitude(y + 0.5, n);
 }
 
 /**
  * @brief Return the lon/lat bounding box (xmin, ymin, xmax, ymax) of a cell
  * @details Out-parameter kernel shared by the geometry boundary projection
  * cellToBoundary (via quadbin_cell_to_geom in quadbin_geo.c) and the
- * stbox(quadbin) cast (via quadbin_set_stbox).
+ * stbox(quadbin) cast (via quadbin_set_stbox). The first and the last rows
+ * hold every latitude beyond the limit of Web Mercator, so their boxes reach
+ * the poles, and the tiles of a zoom cover the sphere.
  * @param[in] cell Quadbin cell
  * @param[out] xmin Minimum X coordinate
  * @param[out] ymin Minimum Y coordinate
@@ -1248,13 +1380,65 @@ quadbin_cell_bounding_box(Quadbin cell, double *xmin, double *ymin,
   uint32_t x, y, z;
   quadbin_cell_tile(cell, &x, &y, &z);
   double n = (double) (UINT64_C(1) << z);
-  *xmin = (double) x / n * 360.0 - 180.0;
-  *xmax = (double) (x + 1) / n * 360.0 - 180.0;
-  /* y grows southward: tile y -> ymax, tile y+1 -> ymin */
-  double yr_top = M_PI * (1.0 - 2.0 * (double) y / n);
-  double yr_bot = M_PI * (1.0 - 2.0 * (double) (y + 1) / n);
-  *ymax = 180.0 / M_PI * atan(sinh(yr_top));
-  *ymin = 180.0 / M_PI * atan(sinh(yr_bot));
+  *xmin = quadbin_col_longitude((double) x, n);
+  *xmax = quadbin_col_longitude((double) x + 1.0, n);
+  /* y grows southward: tile y -> ymax, tile y+1 -> ymin; the first and the
+   * last rows hold every latitude beyond the limit of the grid, so they
+   * extend to the poles (decision D5 of the cell walks) */
+  *ymax = y == 0 ? 90.0 : quadbin_row_latitude((double) y, n);
+  *ymin = (uint64) y + 1 == (UINT64_C(1) << z) ? -90.0 :
+    quadbin_row_latitude((double) y + 1.0, n);
+}
+
+/**
+ * @brief Return true if the tile of a cell is in the last row of its zoom,
+ * the southernmost
+ */
+static bool
+quadbin_cell_last_row(Quadbin cell)
+{
+  uint32_t x, y, z;
+  quadbin_cell_tile(cell, &x, &y, &z);
+  return (uint64) y + 1 == (UINT64_C(1) << z);
+}
+
+/**
+ * @brief Return true if a QUADBIN tile holds the edge of its ring from the
+ * vertex k to the vertex k + 1
+ * @details A tile holds the part of its ring facing the lower index
+ * coordinates, rows counting southward: its west and north edges. The ring
+ * of #quadbin_cell_to_geom runs south-west, south-east, north-east,
+ * north-west, so these are the edges from the vertices 3 and 2. The tiles of
+ * the last row extend to the south pole (decision D5 of the cell walks), the
+ * boundary of the grid, so they also hold their south edge, the edge from the
+ * vertex 0. The decision reads the index alone.
+ * @param[in] cell QUADBIN cell
+ * @param[in] k Index of the first vertex of the edge, 0 to 3
+ */
+bool
+quadbin_cell_edge_held(Quadbin cell, int k)
+{
+  if (k == 2 || k == 3)
+    return true;
+  return k == 0 && quadbin_cell_last_row(cell);
+}
+
+/**
+ * @brief Return true if a QUADBIN tile holds the vertex k of its ring
+ * @details A tile holds its north-west corner, the vertex 3 of the ring of
+ * #quadbin_cell_to_geom, and a tile of the last row also its south-west
+ * corner on the south pole, the vertex 0. The columns wrap at the
+ * antimeridian, so every corner is the north-west or, on the south pole, the
+ * south-west corner of exactly one tile. The decision reads the index alone.
+ * @param[in] cell QUADBIN cell
+ * @param[in] k Index of the vertex, 0 to 3
+ */
+bool
+quadbin_cell_vertex_held(Quadbin cell, int k)
+{
+  if (k == 3)
+    return true;
+  return k == 0 && quadbin_cell_last_row(cell);
 }
 
 /**
@@ -1267,13 +1451,11 @@ quadbin_cell_area(Quadbin cell)
 {
   double xmin, ymin, xmax, ymax;
   quadbin_cell_bounding_box(cell, &xmin, &ymin, &xmax, &ymax);
-  /* Spherical quadrangle area: R^2 * |lon2-lon1| * |sin(lat2)-sin(lat1)| */
-  const double R = 6371007.180918475; /* authalic radius (m) */
-  double dlon = (xmax - xmin) * M_PI / 180.0;
-  double s1 = sin(ymin * M_PI / 180.0);
-  double s2 = sin(ymax * M_PI / 180.0);
-  double a = R * R * dlon * fabs(s2 - s1);
-  return a;
+  /* The zone area of the cell on the authalic sphere of WGS 84, the radius
+   * H3 measures its cells on (#geodstbox_area) */
+  SPHEROID s;
+  spheroid_init(&s, 6371007.180918475, 6371007.180918475);
+  return geodstbox_area(xmin, xmax, ymin, ymax, &s, true);
 }
 
 /*****************************************************************************

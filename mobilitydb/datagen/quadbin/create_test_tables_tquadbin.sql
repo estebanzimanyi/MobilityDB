@@ -32,8 +32,7 @@
  * @brief Build the test tables for the static and temporal QUADBIN cell index
  * types
  * @details This is the OFFLINE regeneration job that produces the frozen
- * pg_dump
- * fixture test/quadbin/data/load_quadbin.sql.xz; it is NOT part of the
+ * fixture test/quadbin/data/<table>.data; it is NOT part of the
  * mobilitydb_datagen extension (only the random_* helpers are). The geodetic
  * spatiotemporal box operand (tbl_geodstbox) used by the bounding-box operator
  * tests is provided by the shared geo/point fixture, so it is NOT regenerated
@@ -70,30 +69,30 @@ FROM generate_series(perc+1, size) AS k;
 
 DROP TABLE IF EXISTS tbl_tquadbin_inst;
 CREATE TABLE tbl_tquadbin_inst AS
-SELECT k, random_tquadbin_inst(0, 10, '2001-01-01', '2001-12-31') AS inst
+SELECT k, random_tquadbin_inst(0, 10, '2001-01-01', '2001-12-31') AS temp
 FROM generate_series(1, size) k;
 
 DROP TABLE IF EXISTS tbl_tquadbin_discseq;
 CREATE TABLE tbl_tquadbin_discseq AS
-SELECT k, random_tquadbin_discseq(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10) AS ti
+SELECT k, random_tquadbin_discseq(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10) AS temp
 FROM generate_series(1, size) k;
 
-DROP TABLE IF EXISTS tbl_tquadbin_seq;
-CREATE TABLE tbl_tquadbin_seq AS
-SELECT k, random_tquadbin_seq(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10) AS seq
+DROP TABLE IF EXISTS tbl_tquadbin_contseq;
+CREATE TABLE tbl_tquadbin_contseq AS
+SELECT k, random_tquadbin_seq(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10) AS temp
 FROM generate_series(1, size) k;
 
 DROP TABLE IF EXISTS tbl_tquadbin_seqset;
 CREATE TABLE tbl_tquadbin_seqset AS
-SELECT k, random_tquadbin_seqset(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10, 1, 10) AS ss
+SELECT k, random_tquadbin_seqset(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10, 1, 10) AS temp
 FROM generate_series(1, size) AS k;
 
 DROP TABLE IF EXISTS tbl_tquadbin;
 CREATE TABLE tbl_tquadbin(k, temp) AS
-(SELECT k, inst FROM tbl_tquadbin_inst LIMIT size / 4) UNION ALL
-(SELECT k + size / 4, ti FROM tbl_tquadbin_discseq LIMIT size / 4) UNION ALL
-(SELECT k + size / 2, seq FROM tbl_tquadbin_seq LIMIT size / 4) UNION ALL
-(SELECT k + size / 4 * 3, ss FROM tbl_tquadbin_seqset LIMIT size / 4);
+(SELECT k, temp FROM tbl_tquadbin_inst LIMIT size / 4) UNION ALL
+(SELECT k + size / 4, temp FROM tbl_tquadbin_discseq LIMIT size / 4) UNION ALL
+(SELECT k + size / 2, temp FROM tbl_tquadbin_contseq LIMIT size / 4) UNION ALL
+(SELECT k + size / 4 * 3, temp FROM tbl_tquadbin_seqset LIMIT size / 4);
 
 ------------------------------------------------------------------------------
 -- Planar spatiotemporal box at SRID 4326 (operand for the bounding-box
@@ -112,16 +111,22 @@ SELECT k, random_stbox(-170, 170, -80, 80, '2001-01-01', '2001-12-31', 10, 10,
 FROM generate_series(1, size) k;
 
 ------------------------------------------------------------------------------
--- Large temporal QUADBIN cell index table for the index-operator tests. It
--- must be big enough that the planner chooses a GiST/SP-GiST index scan over a
--- sequential scan, otherwise the index tests exercise nothing. The threshold
--- is around 10 000 rows; size * 100 + 100 keeps a small margin above it
--- (10 100 at the default size of 100).
+-- The tables of the index tests: big enough that the planner chooses a
+-- GiST/SP-GiST index scan over a sequential scan, otherwise the index tests
+-- exercise nothing. The threshold is around 10 000 rows; size * 100 + 100
+-- keeps a small margin above it (10 100 at the default size of 100). The four
+-- quarters of a temporal table are the four subtypes, as in its table above,
+-- each made by the call that makes the table of that subtype.
 ------------------------------------------------------------------------------
 
 DROP TABLE IF EXISTS tbl_tquadbin_big;
 CREATE TABLE tbl_tquadbin_big(k, temp) AS
-SELECT k, random_tquadbin_seq(0, 10, '2001-01-01', '2001-12-31', 10, 5, 10) AS temp
+SELECT k, CASE (k - 1) * 4 / (size * 100 + 100)
+  WHEN 0 THEN random_tquadbin_inst(0, 10, '2001-01-01', '2001-12-31')
+  WHEN 1 THEN random_tquadbin_discseq(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10)
+  WHEN 2 THEN random_tquadbin_seq(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10)
+  ELSE random_tquadbin_seqset(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10, 1, 10)
+  END AS temp
 FROM generate_series(1, size * 100 + 100) k;
 
 -------------------------------------------------------------------------------
@@ -135,7 +140,7 @@ SELECT * FROM tbl_quadbin LIMIT 3;
 SELECT * FROM tbl_quadbinset LIMIT 3;
 SELECT * FROM tbl_tquadbin_inst LIMIT 3;
 SELECT * FROM tbl_tquadbin_discseq LIMIT 3;
-SELECT * FROM tbl_tquadbin_seq LIMIT 3;
+SELECT * FROM tbl_tquadbin_contseq LIMIT 3;
 SELECT * FROM tbl_tquadbin_seqset LIMIT 3;
 SELECT * FROM tbl_tquadbin LIMIT 3;
 */

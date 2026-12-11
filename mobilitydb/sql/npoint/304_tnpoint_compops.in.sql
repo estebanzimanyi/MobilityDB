@@ -49,6 +49,7 @@ CREATE FUNCTION eEqual(npoint, tnpoint)
 CREATE OPERATOR ?= (
   LEFTARG = npoint, RIGHTARG = tnpoint,
   PROCEDURE = eEqual,
+  COMMUTATOR = ?=,
   NEGATOR = %<>,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -62,6 +63,7 @@ CREATE FUNCTION aEqual(npoint, tnpoint)
 CREATE OPERATOR %= (
   LEFTARG = npoint, RIGHTARG = tnpoint,
   PROCEDURE = aEqual,
+  COMMUTATOR = %=,
   NEGATOR = ?<>,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -74,6 +76,7 @@ CREATE FUNCTION eNotEqual(npoint, tnpoint)
 CREATE OPERATOR ?<> (
   LEFTARG = npoint, RIGHTARG = tnpoint,
   PROCEDURE = eNotEqual,
+  COMMUTATOR = ?<>,
   NEGATOR = %=,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -86,7 +89,32 @@ CREATE FUNCTION aNotEqual(npoint, tnpoint)
 CREATE OPERATOR %<> (
   LEFTARG = npoint, RIGHTARG = tnpoint,
   PROCEDURE = aNotEqual,
+  COMMUTATOR = %<>,
   NEGATOR = ?=,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+
+CREATE FUNCTION eOverlaps(stbox, tnpoint)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Ever_overlaps_stbox_tnpoint'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR ?&& (
+  LEFTARG = stbox, RIGHTARG = tnpoint,
+  PROCEDURE = eOverlaps,
+  COMMUTATOR = ?&&,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+
+CREATE FUNCTION aOverlaps(stbox, tnpoint)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Always_overlaps_stbox_tnpoint'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR %&& (
+  LEFTARG = stbox, RIGHTARG = tnpoint,
+  PROCEDURE = aOverlaps,
+  COMMUTATOR = %&&,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
 
@@ -101,6 +129,7 @@ CREATE FUNCTION eEqual(tnpoint, npoint)
 CREATE OPERATOR ?= (
   LEFTARG = tnpoint, RIGHTARG = npoint,
   PROCEDURE = eEqual,
+  COMMUTATOR = ?=,
   NEGATOR = %<>,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -114,6 +143,7 @@ CREATE FUNCTION aEqual(tnpoint, npoint)
 CREATE OPERATOR %= (
   LEFTARG = tnpoint, RIGHTARG = npoint,
   PROCEDURE = aEqual,
+  COMMUTATOR = %=,
   NEGATOR = ?<>,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -126,6 +156,7 @@ CREATE FUNCTION eNotEqual(tnpoint, npoint)
 CREATE OPERATOR ?<> (
   LEFTARG = tnpoint, RIGHTARG = npoint,
   PROCEDURE = eNotEqual,
+  COMMUTATOR = ?<>,
   NEGATOR = %=,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -138,7 +169,32 @@ CREATE FUNCTION aNotEqual(tnpoint, npoint)
 CREATE OPERATOR %<> (
   LEFTARG = tnpoint, RIGHTARG = npoint,
   PROCEDURE = aNotEqual,
+  COMMUTATOR = %<>,
   NEGATOR = ?=,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+
+CREATE FUNCTION eOverlaps(tnpoint, stbox)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Ever_overlaps_tnpoint_stbox'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR ?&& (
+  LEFTARG = tnpoint, RIGHTARG = stbox,
+  PROCEDURE = eOverlaps,
+  COMMUTATOR = ?&&,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+
+CREATE FUNCTION aOverlaps(tnpoint, stbox)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Always_overlaps_tnpoint_stbox'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR %&& (
+  LEFTARG = tnpoint, RIGHTARG = stbox,
+  PROCEDURE = aOverlaps,
+  COMMUTATOR = %&&,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
 
@@ -153,6 +209,7 @@ CREATE FUNCTION eEqual(tnpoint, tnpoint)
 CREATE OPERATOR ?= (
   LEFTARG = tnpoint, RIGHTARG = tnpoint,
   PROCEDURE = eEqual,
+  COMMUTATOR = ?=,
   NEGATOR = %<>,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -166,6 +223,7 @@ CREATE FUNCTION aEqual(tnpoint, tnpoint)
 CREATE OPERATOR %= (
   LEFTARG = tnpoint, RIGHTARG = tnpoint,
   PROCEDURE = aEqual,
+  COMMUTATOR = %=,
   NEGATOR = ?<>,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -178,6 +236,7 @@ CREATE FUNCTION eNotEqual(tnpoint, tnpoint)
 CREATE OPERATOR ?<> (
   LEFTARG = tnpoint, RIGHTARG = tnpoint,
   PROCEDURE = eNotEqual,
+  COMMUTATOR = ?<>,
   NEGATOR = %=,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -190,7 +249,32 @@ CREATE FUNCTION aNotEqual(tnpoint, tnpoint)
 CREATE OPERATOR %<> (
   LEFTARG = tnpoint, RIGHTARG = tnpoint,
   PROCEDURE = aNotEqual,
+  COMMUTATOR = %<>,
   NEGATOR = ?=,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+
+CREATE FUNCTION eOverlaps(tnpoint, tnpoint)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Ever_overlaps_tnpoint_tnpoint'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR ?&& (
+  LEFTARG = tnpoint, RIGHTARG = tnpoint,
+  PROCEDURE = eOverlaps,
+  COMMUTATOR = ?&&,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+
+CREATE FUNCTION aOverlaps(tnpoint, tnpoint)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Always_overlaps_tnpoint_tnpoint'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR %&& (
+  LEFTARG = tnpoint, RIGHTARG = tnpoint,
+  PROCEDURE = aOverlaps,
+  COMMUTATOR = %&&,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
 

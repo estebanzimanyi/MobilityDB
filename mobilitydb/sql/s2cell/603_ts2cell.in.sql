@@ -264,16 +264,22 @@ CREATE FUNCTION ts2cellInst(ts2cell)
   RETURNS ts2cell
   AS 'MODULE_PATHNAME', 'Temporal_as_tinstant'
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
--- The function is not strict
-CREATE FUNCTION ts2cellSeq(ts2cell, text DEFAULT NULL)
+CREATE FUNCTION ts2cellSeq(ts2cell)
   RETURNS ts2cell
   AS 'MODULE_PATHNAME', 'Temporal_as_tsequence'
-  LANGUAGE C IMMUTABLE PARALLEL SAFE;
--- The function is not strict
-CREATE FUNCTION ts2cellSeqSet(ts2cell, text DEFAULT NULL)
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION ts2cellSeq(ts2cell, text)
+  RETURNS ts2cell
+  AS 'MODULE_PATHNAME', 'Temporal_as_tsequence'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION ts2cellSeqSet(ts2cell)
   RETURNS ts2cell
   AS 'MODULE_PATHNAME', 'Temporal_as_tsequenceset'
-  LANGUAGE C IMMUTABLE PARALLEL SAFE;
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION ts2cellSeqSet(ts2cell, text)
+  RETURNS ts2cell
+  AS 'MODULE_PATHNAME', 'Temporal_as_tsequenceset'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE FUNCTION setInterp(ts2cell, text)
   RETURNS ts2cell
@@ -309,6 +315,24 @@ CREATE FUNCTION scaleTime(ts2cell, interval)
 CREATE FUNCTION shiftScaleTime(ts2cell, interval, interval)
   RETURNS ts2cell
   AS 'MODULE_PATHNAME', 'Temporal_shift_scale_time'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION occurrence(ts2cell, ref timestamptz, origin timestamptz)
+  RETURNS ts2cell
+  AS 'MODULE_PATHNAME', 'Temporal_occurrence'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION occurrenceOrigins(ts2cell, ref timestamptz, origins tstzset,
+  period tstzspan)
+  RETURNS tstzset
+  AS 'MODULE_PATHNAME', 'Temporal_occurrence_origins'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION occurrences(ts2cell, ref timestamptz, origins tstzset,
+  period tstzspan)
+  RETURNS TABLE(origin timestamptz, occurrence ts2cell)
+  AS 'MODULE_PATHNAME', 'Temporal_occurrences'
+  SUPPORT temporal_occurrences_supportfn
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 CREATE FUNCTION tprecision(ts2cell, duration interval,
   torigin timestamptz DEFAULT '2000-01-03')

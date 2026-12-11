@@ -1,0 +1,56 @@
+-----------------------------------------------------------------------
+-- Boolean functions and operators
+-- N.B. The names and, or, not are reserved words
+-----------------------------------------------------------------------
+SELECT COUNT(*) FROM tbl_tbool WHERE TRUE & temp IS NOT NULL;
+ count 
+-------
+    96
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tbool WHERE temp & TRUE IS NOT NULL;
+ count 
+-------
+    96
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tbool t1, tbl_tbool t2 WHERE t1.temp & t2.temp IS NOT NULL;
+ count 
+-------
+   124
+(1 row)
+
+-------------------------------------------------------------------------------
+SELECT COUNT(*) FROM tbl_tbool WHERE TRUE | temp IS NOT NULL;
+ count 
+-------
+    96
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tbool WHERE temp | TRUE IS NOT NULL;
+ count 
+-------
+    96
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tbool t1, tbl_tbool t2 WHERE t1.temp | t2.temp IS NOT NULL;
+ count 
+-------
+   124
+(1 row)
+
+-------------------------------------------------------------------------------
+SELECT COUNT(*) FROM tbl_tbool WHERE ~ temp IS NOT NULL;
+ count 
+-------
+    96
+(1 row)
+
+-------------------------------------------------------------------------------
+SELECT MAX(duration(whenTrue(temp #> 5))) FROM tbl_tfloat;
+               max                
+----------------------------------
+ @ 3 hours 36 mins 45.567923 secs
+(1 row)
+
+-------------------------------------------------------------------------------

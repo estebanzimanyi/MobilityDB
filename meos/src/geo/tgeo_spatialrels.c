@@ -59,6 +59,7 @@
 #include "geo/postgis_funcs.h"
 #include "geo/tgeo.h"
 #include "geo/tgeo_distance.h"
+#include "geo/tgeo_restrict.h"
 #include "geo/tgeo_spatialfuncs.h"
 #include "geo/tgeo_tempspatialrels.h"
 
@@ -125,7 +126,7 @@ datum_geo_disjoint2d(Datum geom1, Datum geom2)
 Datum
 datum_geom_disjoint3d(Datum geom1, Datum geom2)
 {
-  return BoolGetDatum(! geom_intersects3d(DatumGetGserializedP(geom1),
+  return BoolGetDatum(! geom_intersects3d_intl(DatumGetGserializedP(geom1),
     DatumGetGserializedP(geom2)));
 }
 
@@ -171,7 +172,7 @@ datum_geo_intersects2d(Datum geom1, Datum geom2)
 Datum
 datum_geom_intersects3d(Datum geom1, Datum geom2)
 {
-  return BoolGetDatum(geom_intersects3d(DatumGetGserializedP(geom1),
+  return BoolGetDatum(geom_intersects3d_intl(DatumGetGserializedP(geom1),
     DatumGetGserializedP(geom2)));
 }
 
@@ -195,7 +196,7 @@ datum_geog_intersects(Datum geog1, Datum geog2)
 Datum
 datum_geom_dwithin2d(Datum geom1, Datum geom2, Datum dist)
 {
-  return BoolGetDatum(geom_dwithin2d(DatumGetGserializedP(geom1),
+  return BoolGetDatum(geom_dwithin2d_intl(DatumGetGserializedP(geom1),
     DatumGetGserializedP(geom2), DatumGetFloat8(dist)));
 }
 
@@ -228,7 +229,7 @@ datum_pt_dwithin2d(Datum point1, Datum point2, Datum dist)
 Datum
 datum_geom_dwithin3d(Datum geom1, Datum geom2, Datum dist)
 {
-  return BoolGetDatum(geom_dwithin3d(DatumGetGserializedP(geom1),
+  return BoolGetDatum(geom_dwithin3d_intl(DatumGetGserializedP(geom1),
     DatumGetGserializedP(geom2), DatumGetFloat8(dist)));
 }
 
@@ -252,7 +253,7 @@ Datum
 datum_geom_relate_pattern(Datum geom1, Datum geom2, Datum p)
 {
   return BoolGetDatum(geom_relate_pattern(DatumGetGserializedP(geom1),
-    DatumGetGserializedP(geom2), (char *) DatumGetPointer(p)));
+    DatumGetGserializedP(geom2), (const char *) DatumGetPointer(p)));
 }
 
 /**
@@ -534,7 +535,7 @@ spatialrel_tgeo_geo_box(const Temporal *temp, const GSERIALIZED *gs,
   }
   if (op == SREL_COVERS)
   {
-    uint8_t type = gserialized_get_type(gs);
+    uint32_t type = gserialized_get_type(gs);
     bool exact = tpoint_type(temp->temptype) && type != CIRCSTRINGTYPE &&
       type != COMPOUNDTYPE && type != CURVEPOLYTYPE &&
       type != MULTICURVETYPE && type != MULTISURFACETYPE &&
@@ -738,6 +739,9 @@ ea_spatialrel_seq(const TSequence *seq, const GSERIALIZED *gs,
  * @param[in] invert True if the arguments should be inverted
  * @note Mixed 2D/3D allowed
  * @note The function assumes that all validity tests have been previously done
+ * @pre The geometry is not empty, as #ea_contains_tgeo_geo_common,
+ * #ea_covers_tgeo_geo_common, #ea_intersects_tgeo_geo_intl and
+ * #ea_touches_tgeo_geo_intl ensure
  */
 int
 ea_spatialrel_tspatial_geo(const Temporal *temp, const GSERIALIZED *gs,
@@ -745,6 +749,7 @@ ea_spatialrel_tspatial_geo(const Temporal *temp, const GSERIALIZED *gs,
 {
   /* Ensure the validity of the arguments */
   assert(temp); assert(gs); assert(func);
+  assert(! gserialized_is_empty(gs));
   /* Walk the instants and stop at the first decisive one, so the work is
    * bounded by the answer rather than by the size of the temporal value */
   int result = 0;
@@ -878,23 +883,20 @@ ea_spatialrel_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2,
  * @param[in] gs Geometry
  * @param[in] traj Trajectory of a temporal point
  * @param[in] patt Relate pattern of the geometry and the trajectory
- * @param[in] covers True to test that the geometry covers the trajectory
- * instead of a relate pattern
  * @param[in] ever True for one part, false for every part
  */
 static bool
-geo_traj_relate(const GSERIALIZED *gs, const GSERIALIZED *traj, char *patt,
-  bool covers, bool ever)
+geo_traj_relate(const GSERIALIZED *gs, const GSERIALIZED *traj,
+  const char *patt, bool ever)
 {
   if (gserialized_get_type(traj) != COLLECTIONTYPE)
-    return covers ? geom_covers(gs, traj) : geom_relate_pattern(gs, traj, patt);
+    return geom_relate_pattern(gs, traj, patt);
   LWCOLLECTION *coll = lwgeom_as_lwcollection(lwgeom_from_gserialized(traj));
   bool result = ! ever;
   for (uint32_t i = 0; i < coll->ngeoms; i++)
   {
     GSERIALIZED *part = geo_serialize(lwcollection_getsubgeom(coll, i));
-    bool res = covers ? geom_covers(gs, part) :
-      geom_relate_pattern(gs, part, patt);
+    bool res = geom_relate_pattern(gs, part, patt);
     pfree(part);
     if (ever == res)
     {
@@ -904,6 +906,90 @@ geo_traj_relate(const GSERIALIZED *gs, const GSERIALIZED *traj, char *patt,
   }
   lwcollection_free(coll);
   return result;
+}
+
+/**
+ * @brief Return 1 if a temporal point ever/always contains, or covers, a
+ * geometry, 0 if not, and -1 on error
+ * @details The ever and always twin of #tpoint_contains_geo: a point contains
+ * and covers a geometry exactly where the geometry is one point
+ * (#geo_is_one_point) and the point is at it, which is where the point
+ * intersects it, and any other geometry nowhere
+ * @param[in] temp Temporal point
+ * @param[in] gs Geometry
+ * @param[in] ever True for the ever semantics, false for the always semantics
+ */
+static int
+ea_tpoint_contains_geo(const Temporal *temp, const GSERIALIZED *gs, bool ever)
+{
+  return geo_is_one_point(gs) ? ea_intersects_tgeo_geo_intl(temp, gs, ever) :
+    0;
+}
+
+/**
+ * @brief Return 1 if a polygonal geography ever/always covers, contains or
+ * touches a temporal geography point, 0 if not, and -1 on error
+ * @details The periods of the relationship, decided exactly on the degrees
+ * and dated as the restriction of the point to the geography dates its
+ * crossings (#tgeogpoint_geog_periods): it holds ever where they hold an
+ * instant, and always where they hold every instant of the point
+ * @param[in] temp Temporal geography point
+ * @param[in] gs Geography, not empty
+ * @param[in] ever True for the ever semantics, false for the always semantics
+ * @param[in] rel Relationship: #COVERS, #CONTAINS or #TOUCHES
+ * @pre The arguments are valid
+ */
+static int
+ea_relate_geog_tgeogpoint(const Temporal *temp, const GSERIALIZED *gs,
+  bool ever, spatialRel rel)
+{
+  int last_errno = meos_errno_reset();
+  SpanSet *periods;
+  if (! tgeogpoint_geog_periods(temp, gs, rel, &periods))
+    return lifting_result_int(-1, last_errno);
+  int result;
+  if (! periods)
+    result = 0;
+  else if (ever)
+    result = 1;
+  else
+  {
+    SpanSet *time = temporal_time(temp);
+    result = contains_spanset_spanset(periods, time) ? 1 : 0;
+    pfree(time);
+  }
+  if (periods)
+    pfree(periods);
+  return lifting_result_int(result, last_errno);
+}
+
+/**
+ * @brief Return 1 if a polygonal geography and a temporal geography point
+ * ever/always satisfy a spatial relationship, 0 if not, and -1 on error,
+ * the arguments validated as those of a temporal geometry and a geometry
+ * @details A temporal geography that is not a point is refused by
+ * #tgeogpoint_geog_periods
+ * @param[in] temp Temporal geography
+ * @param[in] gs Geography
+ * @param[in] ever True for the ever semantics, false for the always semantics
+ * @param[in] invert True when the temporal point is the first argument
+ * @param[in] rel Spatial relationship, COVERS, CONTAINS or TOUCHES
+ * @param[in] relname Name of the relationship, for the error message
+ */
+static int
+ea_relate_geog_tgeogpoint_valid(const Temporal *temp, const GSERIALIZED *gs,
+  bool ever, bool invert, spatialRel rel, const char *relname)
+{
+  /* Ensure the validity of the arguments: a temporal geography point covers
+   * or contains a geography only where the geography is its position */
+  if (! ensure_valid_tgeo_geo(temp, gs) || ! ensure_has_not_Z_geo(gs) ||
+      ! ensure_has_not_Z(temp->temptype, temp->flags) ||
+      (rel != TOUCHES && ! ensure_geog_rel_tgeo(invert, relname)))
+    return -1;
+  /* An empty geography relates to nothing */
+  if (gserialized_is_empty(gs))
+    return 0;
+  return ea_relate_geog_tgeogpoint(temp, gs, ever, rel);
 }
 
 /**
@@ -934,19 +1020,29 @@ int
 ea_contains_tgeo_geo_common(const Temporal *temp, const GSERIALIZED *gs, bool ever,
   bool invert)
 {
+  /* A geography contains a temporal geography point exactly on the degrees */
+  if (! ensure_not_null((void *) temp))
+    return -1;
+  if (MEOS_FLAGS_GET_GEODETIC(temp->flags) &&
+      tpoint_type(temp->temptype))
+    return ea_relate_geog_tgeogpoint_valid(temp, gs, ever, invert, CONTAINS,
+      "contains");
   /* Ensure the validity of the arguments */
   if (! ensure_valid_tgeo_geo(temp, gs) ||
       ! ensure_not_geodetic_geo(gs) || ! ensure_has_not_Z_geo(gs) ||
       ! ensure_has_not_Z(temp->temptype, temp->flags))
     return -1;
+  /* An empty geometry contains nothing and nothing contains it */
+  if (gserialized_is_empty(gs))
+    return 0;
 
   if (tpoint_type(temp->temptype))
   {
     if (! invert)
-      return geo_is_one_point(gs) ? ea_intersects_tgeo_geo(temp, gs, ever) : 0;
+      return ea_tpoint_contains_geo(temp, gs, ever);
     GSERIALIZED *traj = tpoint_trajectory(temp, UNARY_UNION_NO);
     bool result = geo_traj_relate(gs, traj,
-      ever ? "T********" : "T**FF*FF*", false, ever);
+      ever ? "T********" : "T**FF*FF*", ever);
     pfree(traj);
     return result ? 1 : 0;
   }
@@ -1089,6 +1185,30 @@ acontains_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2)
  *****************************************************************************/
 
 /**
+ * @brief Ensure that a temporal geography value covering or containing a
+ * geography is not asked for: it does so only where the geography is its
+ * position, a meeting of a moving position that MEOS decides only where its
+ * inputs prove it
+ * @details A geography covering or containing the value is answered through
+ * the restriction of the value to it (#tgeo_at_geom), which states the reason
+ * for every other case it refuses
+ * @param[in] invert True when the geography is the first argument
+ * @param[in] relname Name of the relationship, `covers` or `contains`
+ */
+bool
+ensure_geog_rel_tgeo(bool invert, const char *relname)
+{
+  if (invert)
+    return true;
+  meos_error(ERROR, MEOS_ERR_FEATURE_NOT_SUPPORTED,
+    "Whether a temporal geography value %s a geography is not provided: it "
+    "%s one only where the geography is its position, a meeting of a moving "
+    "position that MEOS decides only where its inputs prove it", relname,
+    relname);
+  return false;
+}
+
+/**
  * @brief Return 1 if a temporal geo and a geometry ever/always satisfy the
  * covers relationship, 0 if not, and -1 on error
  * @details The relationship holds at an instant where it holds for the value
@@ -1114,27 +1234,31 @@ int
 ea_covers_tgeo_geo_common(const Temporal *temp, const GSERIALIZED *gs, bool ever,
   bool invert)
 {
+  /* A geography covers a temporal geography point exactly on the degrees,
+   * and a temporal geography of another type is refused */
+  if (! ensure_not_null((void *) temp))
+    return -1;
+  if (MEOS_FLAGS_GET_GEODETIC(temp->flags))
+    return ea_relate_geog_tgeogpoint_valid(temp, gs, ever, invert, COVERS,
+      "covers");
   /* Ensure the validity of the arguments */
-  if (! ensure_valid_tgeo_geo(temp, gs) ||
-      ! ensure_not_geodetic_geo(gs) || ! ensure_has_not_Z_geo(gs) ||
+  if (! ensure_valid_tgeo_geo(temp, gs) || ! ensure_has_not_Z_geo(gs) ||
       ! ensure_has_not_Z(temp->temptype, temp->flags))
     return -1;
+  /* An empty geometry covers nothing and nothing covers it */
+  if (gserialized_is_empty(gs))
+    return 0;
 
   if (tpoint_type(temp->temptype))
   {
-    /* A point covers a geometry where the geometry is that point */
     if (! invert)
-      return geo_is_one_point(gs) ? ea_intersects_tgeo_geo(temp, gs, ever) : 0;
+      return ea_tpoint_contains_geo(temp, gs, ever);
     /* A geometry covers a point exactly when it intersects it, both placing
-     * the point in the closure of the geometry, so the ever semantics are the
-     * ever intersects, and the always semantics hold when the geometry covers
-     * the trajectory */
+     * the point in the closure of the geometry, so the ever and always
+     * semantics are those of the ever and always intersects */
     if (ever)
-      return ea_intersects_tgeo_geo(temp, gs, EVER);
-    GSERIALIZED *traj = tpoint_trajectory(temp, UNARY_UNION_NO);
-    bool result = geo_traj_relate(gs, traj, NULL, true, ALWAYS);
-    pfree(traj);
-    return result ? 1 : 0;
+      return ea_intersects_tgeo_geo_intl(temp, gs, EVER);
+    return ea_intersects_tgeo_geo_intl(temp, gs, ALWAYS);
   }
   return ea_spatialrel_tspatial_geo(temp, gs, &datum_geo_covers2d, ever,
     invert);
@@ -1315,14 +1439,15 @@ ea_disjoint_seq(const TSequence *seq, const GSERIALIZED *gs,
  * @param[in] temp Temporal geometry
  * @param[in] gs Geometry
  * @param[in] ever True for the ever semantics, false for the always semantics
- * @csqlfn #Edisjoint_tgeo_geo()
+ * @pre The arguments are valid, as #ea_disjoint_tgeo_geo ensures
+ * @pre The geometry is not empty, as #ea_disjoint_tgeo_geo ensures
  */
 int
-ea_disjoint_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, bool ever)
+ea_disjoint_tgeo_geo_intl(const Temporal *temp, const GSERIALIZED *gs,
+  bool ever)
 {
-  /* Ensure the validity of the arguments */
-  if (! ensure_valid_tgeo_geo(temp, gs) )
-    return -1;
+  assert(ensure_valid_tgeo_geo(temp, gs));
+  assert(! gserialized_is_empty(gs));
 
   /* tdisjoint is the negation of tintersects = tdwithin with zero
    * distance, with the ever/always quantifier swapped (cf. static
@@ -1331,14 +1456,14 @@ ea_disjoint_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, bool ever)
    * geodetic-capable dwithin kernel; the planar trajectory machinery
    * below is not applicable. */
   if (MEOS_FLAGS_GET_GEODETIC(temp->flags))
-    return INVERT_RESULT(ea_dwithin_tgeo_geo(temp, gs, 0.0, true, ! ever));
+    return INVERT_RESULT(ea_dwithin_tgeo_geo_intl(temp, gs, 0.0, true, ! ever));
 
   int result;
 
   /* ALWAYS */
   if (! ever)
   {
-    return INVERT_RESULT(ea_intersects_tgeo_geo(temp, gs, EVER));
+    return INVERT_RESULT(ea_intersects_tgeo_geo_intl(temp, gs, EVER));
   }
 
   /* EVER */
@@ -1357,8 +1482,6 @@ ea_disjoint_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, bool ever)
   {
     STBox box_temp, box_geom;
     tspatial_set_stbox(temp, &box_temp);
-    /* An empty geometry has no bounding box, so the prefilter cannot decide
-     * and the relationship below answers it */
     if (geo_set_stbox(gs, &box_geom) &&
         ! overlaps_stbox_stbox(&box_geom, &box_temp))
       return 1;
@@ -1381,10 +1504,7 @@ ea_disjoint_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, bool ever)
    * directly would do. The condition selecting the context is the one
    * #geo_disjoint_fn_geo uses to select the planar 2D relationship */
   void *ctx = NULL;
-  /* The clip engine reads the edges of the geometry, and an empty geometry has
-   * none, so the paths below answer it */
-  if (! gserialized_is_empty(gs) &&
-      ! MEOS_FLAGS_GET_GEODETIC(temp->flags) &&
+  if (! MEOS_FLAGS_GET_GEODETIC(temp->flags) &&
       ! (MEOS_FLAGS_GET_Z(temp->flags) && FLAGS_GET_Z(gs->gflags)))
   {
     /* Only a geometry the clip engine decomposes into edges gets a context.
@@ -1422,6 +1542,36 @@ ea_disjoint_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, bool ever)
   }
   geo_edge_ctx_free(ctx);
   return result;
+}
+
+/**
+ * @ingroup meos_internal_geo_rel_ever
+ * @brief Return 1 if a temporal geometry and a geometry are ever disjoint,
+ * 0 if not, and -1 on error
+ * @details
+ * - A temporal point is *ever* disjoint with a geometry if the trajectory
+ *   of the temporal point is NOT covered by the geometry
+ * - A temporal geometry is *ever* disjoint with a geometry if one of its
+ *   component geometries is disjoint with the geometry
+ * - A temporal geometry and a geometry are *always* disjoint if the traversed
+ *   area of the temporal geometry DO NOT ever intersects the geometry,
+ *   that is, aDisjoint(a, b) is equivalent to NOT eIntersects(a, b)
+ * @param[in] temp Temporal geometry
+ * @param[in] gs Geometry
+ * @param[in] ever True for the ever semantics, false for the always semantics
+ * @csqlfn #Edisjoint_tgeo_geo()
+ */
+int
+ea_disjoint_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, bool ever)
+{
+  /* Ensure the validity of the arguments */
+  if (! ensure_valid_tgeo_geo(temp, gs) )
+    return -1;
+  /* An empty geometry is disjoint from every value, answered here as
+   * #ea_touches_tgeo_geo answers it */
+  if (gserialized_is_empty(gs))
+    return 1;
+  return ea_disjoint_tgeo_geo_intl(temp, gs, ever);
 }
 
 /**
@@ -1524,21 +1674,20 @@ ea_intersects_tgeo_tgeo_box(const Temporal *temp1, const Temporal *temp2)
  * instant in which the two geometries satisfy the relationship
  * @param[in] temp1,temp2 Temporal geos
  * @param[in] ever True for the ever semantics, false for the always semantics
- * @csqlfn #Eintersects_tgeo_tgeo(), #Aintersects_tgeo_tgeo()
+ * @pre The arguments are valid, as #ea_disjoint_tgeo_tgeo ensures
  */
 int
-ea_disjoint_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2, bool ever)
+ea_disjoint_tgeo_tgeo_intl(const Temporal *temp1, const Temporal *temp2,
+  bool ever)
 {
-  /* Ensure the validity of the arguments */
-  if (! ensure_valid_tgeo_tgeo(temp1, temp2))
-    return -1;
+  assert(ensure_valid_tgeo_tgeo(temp1, temp2));
 
   /* Operands of different dimensions read the dimensions both have */
   const Temporal *t1, *t2;
   Temporal *flat = tgeo_tgeo_common_dims(temp1, temp2, &t1, &t2);
   if (flat)
   {
-    int result = ea_disjoint_tgeo_tgeo(t1, t2, ever);
+    int result = ea_disjoint_tgeo_tgeo_intl(t1, t2, ever);
     pfree(flat);
     return result;
   }
@@ -1552,6 +1701,25 @@ ea_disjoint_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2, bool ever)
     return ea_tgeo_tpoint_stretch(temp1, temp2, TGEOREL_DISJOINT, ever);
   datum_func2 func = geo_disjoint_fn(temp1->flags, temp2->flags);
   return ea_spatialrel_tspatial_tspatial(temp1, temp2, func, ever);
+}
+
+/**
+ * @ingroup meos_internal_geo_rel_ever
+ * @brief Return 1 if the temporal geos ever/always intersect, 0 if not, and
+ * -1 on error or if the temporal geos do not intersect in time
+ * @details Two temporal geometries are ever/always disjoint if there is an
+ * instant in which the two geometries satisfy the relationship
+ * @param[in] temp1,temp2 Temporal geos
+ * @param[in] ever True for the ever semantics, false for the always semantics
+ * @csqlfn #Eintersects_tgeo_tgeo(), #Aintersects_tgeo_tgeo()
+ */
+int
+ea_disjoint_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2, bool ever)
+{
+  /* Ensure the validity of the arguments */
+  if (! ensure_valid_tgeo_tgeo(temp1, temp2))
+    return -1;
+  return ea_disjoint_tgeo_tgeo_intl(temp1, temp2, ever);
 }
 
 /**
@@ -1597,14 +1765,15 @@ adisjoint_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2)
  * @param[in] temp Temporal geo
  * @param[in] gs Geometry
  * @param[in] ever True for the ever semantics, false for the always semantics
- * @csqlfn #Eintersects_tgeo_geo()
+ * @pre The arguments are valid, as #ea_intersects_tgeo_geo ensures
+ * @pre The geometry is not empty, as #ea_intersects_tgeo_geo ensures
  */
 int
-ea_intersects_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, bool ever)
+ea_intersects_tgeo_geo_intl(const Temporal *temp, const GSERIALIZED *gs,
+  bool ever)
 {
-  /* Ensure the validity of the arguments */
-  if (! ensure_valid_tgeo_geo(temp, gs) )
-    return -1;
+  assert(ensure_valid_tgeo_geo(temp, gs));
+  assert(! gserialized_is_empty(gs));
 
   /* tintersects is tdwithin with zero distance (cf. static
    * geog_intersects = geog_dwithin(., ., 0.0); same definitional
@@ -1613,11 +1782,11 @@ ea_intersects_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, bool ever)
    * through the geodetic-capable dwithin kernel instead of the planar
    * spatialrel_tgeo_geo trajectory. */
   if (MEOS_FLAGS_GET_GEODETIC(temp->flags))
-    return ea_dwithin_tgeo_geo(temp, gs, 0.0, true, ever);
+    return ea_dwithin_tgeo_geo_intl(temp, gs, 0.0, true, ever);
 
   /* ALWAYS */
   if (! ever)
-    return INVERT_RESULT(ea_disjoint_tgeo_geo(temp, gs, EVER));
+    return INVERT_RESULT(ea_disjoint_tgeo_geo_intl(temp, gs, EVER));
 
   /* EVER */
 
@@ -1633,8 +1802,6 @@ ea_intersects_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, bool ever)
   {
     STBox box_temp, box_geom;
     tspatial_set_stbox(temp, &box_temp);
-    /* An empty geometry has no bounding box, so the prefilter cannot decide
-     * and the relationship below answers it */
     if (geo_set_stbox(gs, &box_geom) &&
         ! overlaps_stbox_stbox(&box_geom, &box_temp))
       return 0;
@@ -1652,10 +1819,7 @@ ea_intersects_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, bool ever)
    * #nad_tgeo_geo resolves the exact minimum, so at a zero distance it walks
    * every segment the clip engine walks once. A geometry with a Z dimension
    * keeps the path below, whose relationship is the 3D one. */
-  /* The clip engine reads the edges of the geometry, and an empty geometry has
-   * none, so the paths below answer it */
-  if (! gserialized_is_empty(gs) &&
-      temp->temptype == T_TGEOMPOINT && temp->subtype != TINSTANT &&
+  if (temp->temptype == T_TGEOMPOINT && temp->subtype != TINSTANT &&
       MEOS_FLAGS_GET_INTERP(temp->flags) == LINEAR &&
       ! FLAGS_GET_Z(gs->gflags))
   {
@@ -1682,6 +1846,34 @@ ea_intersects_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, bool ever)
 
 /**
  * @ingroup meos_internal_geo_rel_ever
+ * @brief Return 1 if a temporal geometry ever/always intersects a geometry,
+ * 0 if not, and -1 on error
+ * @details
+ * - A temporal geometry *ever* intersects a geometry if the traversed area or
+ *   the trajectory of the temporal geometry and the geometry intersect
+ * - A temporal geometry *always* intersects a geometry if the traversed area
+ *   or the trajectory of the temporal geometry and the geometry are NOT ever
+ *   disjoint
+ * @param[in] temp Temporal geo
+ * @param[in] gs Geometry
+ * @param[in] ever True for the ever semantics, false for the always semantics
+ * @csqlfn #Eintersects_tgeo_geo()
+ */
+int
+ea_intersects_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, bool ever)
+{
+  /* Ensure the validity of the arguments */
+  if (! ensure_valid_tgeo_geo(temp, gs) )
+    return -1;
+  /* An empty geometry meets nothing, answered here as #ea_touches_tgeo_geo
+   * answers it */
+  if (gserialized_is_empty(gs))
+    return 0;
+  return ea_intersects_tgeo_geo_intl(temp, gs, ever);
+}
+
+/**
+ * @ingroup meos_internal_geo_rel_ever
  * @brief Return 1 if a geometry intersects a temporal geometry, 0 if not,
  * and -1 on error
  */
@@ -1700,6 +1892,7 @@ ea_intersects_geo_tgeo(const GSERIALIZED *gs, const Temporal *temp, bool ever)
  * @csqlfn #Eintersects_tgeo_geo(), #Eintersects_tpose_geo(),
  * #Eintersects_tquadbin_geo(), #Eintersects_tnpoint_geo(),
  * #Eintersects_tposechain_geo()
+ * #Eintersects_th3index_geo(), #Eintersects_ts2cell_geo()
  */
 int
 eintersects_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs)
@@ -1730,6 +1923,7 @@ aintersects_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs)
  * @csqlfn #Eintersects_geo_tgeo(), #Eintersects_geo_tpose(),
  * #Eintersects_geo_tquadbin(), #Eintersects_geo_tnpoint(),
  * #Eintersects_geo_tposechain()
+ * #Eintersects_geo_th3index(), #Eintersects_geo_ts2cell()
  */
 int
 eintersects_geo_tgeo(const GSERIALIZED *gs, const Temporal *temp)
@@ -1761,22 +1955,20 @@ aintersects_geo_tgeo(const GSERIALIZED *gs, const Temporal *temp)
  * instant in which the two geometries satisfy the relationship
  * @param[in] temp1,temp2 Temporal geos
  * @param[in] ever True for the ever semantics, false for the always semantics
- * @csqlfn #Eintersects_tgeo_tgeo(), #Aintersects_tgeo_tgeo()
+ * @pre The arguments are valid, as #ea_intersects_tgeo_tgeo ensures
  */
 int
-ea_intersects_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2,
+ea_intersects_tgeo_tgeo_intl(const Temporal *temp1, const Temporal *temp2,
   bool ever)
 {
-  /* Ensure the validity of the arguments */
-  if (! ensure_valid_tgeo_tgeo(temp1, temp2))
-    return -1;
+  assert(ensure_valid_tgeo_tgeo(temp1, temp2));
 
   /* Operands of different dimensions read the dimensions both have */
   const Temporal *t1, *t2;
   Temporal *flat = tgeo_tgeo_common_dims(temp1, temp2, &t1, &t2);
   if (flat)
   {
-    int result = ea_intersects_tgeo_tgeo(t1, t2, ever);
+    int result = ea_intersects_tgeo_tgeo_intl(t1, t2, ever);
     pfree(flat);
     return result;
   }
@@ -1790,6 +1982,26 @@ ea_intersects_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2,
 }
 
 /**
+ * @ingroup meos_internal_geo_rel_ever
+ * @brief Return 1 if the temporal geos ever/always intersect, 0 if not, and
+ * -1 on error or if the temporal geos do not intersect in time
+ * @details Two temporal geometries ever/always intersect if there is an
+ * instant in which the two geometries satisfy the relationship
+ * @param[in] temp1,temp2 Temporal geos
+ * @param[in] ever True for the ever semantics, false for the always semantics
+ * @csqlfn #Eintersects_tgeo_tgeo(), #Aintersects_tgeo_tgeo()
+ */
+int
+ea_intersects_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2,
+  bool ever)
+{
+  /* Ensure the validity of the arguments */
+  if (! ensure_valid_tgeo_tgeo(temp1, temp2))
+    return -1;
+  return ea_intersects_tgeo_tgeo_intl(temp1, temp2, ever);
+}
+
+/**
  * @ingroup meos_geo_rel_ever
  * @brief Return 1 if the temporal geos ever intersect, 0 if not, and
  * -1 on error or if the temporal geos do not intersect in time
@@ -1797,6 +2009,7 @@ ea_intersects_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2,
  * @csqlfn #Eintersects_tgeo_tgeo(), #Eintersects_tpose_tpose(),
  * #Eintersects_tquadbin_tquadbin(), #Eintersects_tnpoint_tnpoint(),
  * #Eintersects_tposechain_tposechain()
+ * #Eintersects_th3index_th3index(), #Eintersects_ts2cell_ts2cell()
  */
 int
 eintersects_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2)
@@ -1837,20 +2050,20 @@ aintersects_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2)
  * @param[in] temp Temporal point
  * @param[in] gs Geometry
  * @param[in] ever True for the ever semantics, false for the always semantics
- * @csqlfn #Etouches_tpoint_geo()
+ * @pre The arguments are valid, as #ea_touches_tpoint_geo ensures
+ * @pre The geometry is not empty, as #ea_touches_tpoint_geo ensures
  */
 int
-ea_touches_tpoint_geo(const Temporal *temp, const GSERIALIZED *gs, bool ever)
+ea_touches_tpoint_geo_intl(const Temporal *temp, const GSERIALIZED *gs,
+  bool ever)
 {
-  /* Ensure the validity of the arguments */
-  if (! ensure_valid_tpoint_geo(temp, gs) ||
-      /* The validity function ensures that both have the same geodetic flag */
-      ! ensure_not_geodetic(temp->flags) || ! ensure_has_not_Z_geo(gs) ||
-      ! ensure_has_not_Z(temp->temptype, temp->flags))
-    return -1;
+  assert(ensure_valid_tpoint_geo(temp, gs));
+  assert(! gserialized_is_empty(gs));
+  assert(ensure_not_geodetic(temp->flags));
+  assert(ensure_has_not_Z_geo(gs));
+  assert(ensure_has_not_Z(temp->temptype, temp->flags));
 
-  /* Bounding box test. An empty geometry has no bounding box, so the prefilter
-   * cannot decide and the relationship below answers it */
+  /* Bounding box test */
   STBox box1, box2;
   tspatial_set_stbox(temp, &box1);
   if (geo_set_stbox(gs, &box2) && ! overlaps_stbox_stbox(&box1, &box2))
@@ -1902,6 +2115,46 @@ ea_touches_tpoint_geo(const Temporal *temp, const GSERIALIZED *gs, bool ever)
   }
   pfree(gsbound);
   return result ? 1 : 0;
+}
+
+/**
+ * @ingroup meos_internal_temporal_spatial_rel_ever
+ * @brief Return 1 if a temporal point ever/always touches a geometry,
+ * 0 if not, and -1 on error
+ * @details
+ * A point touches a geometry where it lies on the boundary of the geometry.
+ * - A temporal point *ever* touches a geometry if its trajectory intersects
+ *   the boundary of the geometry
+ * - A temporal point *always* touches a geometry if the restriction of the
+ *   temporal point to the complement of the boundary of the geometry (that is,
+ *   MINUS) is empty.
+ * Note that a geometry whose boundary is empty, such as a point or a
+ * multipoint, is touched by no point, and the result is false.
+ * @param[in] temp Temporal point
+ * @param[in] gs Geometry
+ * @param[in] ever True for the ever semantics, false for the always semantics
+ * @csqlfn #Etouches_tpoint_geo()
+ */
+int
+ea_touches_tpoint_geo(const Temporal *temp, const GSERIALIZED *gs, bool ever)
+{
+  /* A geography touches a temporal geography point exactly on the degrees */
+  if (! ensure_not_null((void *) temp))
+    return -1;
+  if (MEOS_FLAGS_GET_GEODETIC(temp->flags) &&
+      tpoint_type(temp->temptype))
+    return ea_relate_geog_tgeogpoint_valid(temp, gs, ever, false, TOUCHES,
+      "touches");
+  /* Ensure the validity of the arguments */
+  if (! ensure_valid_tpoint_geo(temp, gs) ||
+      /* The validity function ensures that both have the same geodetic flag */
+      ! ensure_not_geodetic(temp->flags) || ! ensure_has_not_Z_geo(gs) ||
+      ! ensure_has_not_Z(temp->temptype, temp->flags))
+    return -1;
+  /* An empty geometry touches nothing */
+  if (gserialized_is_empty(gs))
+    return 0;
+  return ea_touches_tpoint_geo_intl(temp, gs, ever);
 }
 
 /**
@@ -1974,20 +2227,19 @@ atouches_geo_tpoint(const GSERIALIZED *gs, const Temporal *temp)
  * @param[in] temp Temporal geo
  * @param[in] gs Geometry
  * @param[in] ever True for the ever semantics, false for the always semantics
- * @csqlfn #Etouches_tgeo_geo()
+ * @pre The arguments are valid, as #ea_touches_tgeo_geo ensures
+ * @pre The geometry is not empty, as #ea_touches_tgeo_geo ensures
  */
 int
-ea_touches_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, bool ever)
+ea_touches_tgeo_geo_intl(const Temporal *temp, const GSERIALIZED *gs, bool ever)
 {
-  /* Ensure the validity of the arguments */
-  if (! ensure_valid_tgeo_geo(temp, gs) ||
-      /* The validity function ensures that both have the same geodetic flag */
-      ! ensure_not_geodetic(temp->flags) || ! ensure_has_not_Z_geo(gs) ||
-      ! ensure_has_not_Z(temp->temptype, temp->flags))
-    return -1;
+  assert(ensure_valid_tgeo_geo(temp, gs));
+  assert(! gserialized_is_empty(gs));
+  assert(ensure_not_geodetic(temp->flags));
+  assert(ensure_has_not_Z_geo(gs));
+  assert(ensure_has_not_Z(temp->temptype, temp->flags));
 
-  /* Bounding box test. An empty geometry has no bounding box, so the prefilter
-   * cannot decide and the relationship below answers it */
+  /* Bounding box test */
   STBox box1, box2;
   tspatial_set_stbox(temp, &box1);
   if (geo_set_stbox(gs, &box2) && ! overlaps_stbox_stbox(&box1, &box2))
@@ -1998,9 +2250,45 @@ ea_touches_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, bool ever)
    * #ea_touches_tpoint_geo reads; a temporal geometry keeps its value from one
    * of its instants to the next */
   if (tpoint_type(temp->temptype))
-    return ea_touches_tpoint_geo(temp, gs, ever);
+    return ea_touches_tpoint_geo_intl(temp, gs, ever);
   return ea_spatialrel_tspatial_geo(temp, gs, &datum_geom_touches, ever,
     INVERT_NO);
+}
+
+/**
+ * @ingroup meos_internal_geo_rel_ever
+ * @brief Return 1 if a temporal geometry ever/always touches a geometry,
+ * 0 if not, and -1 on error
+ * @details
+ * - A temporal geometry *ever* touches a geometry if the there is an instant
+ *   in which they satisfy the relationship
+ * - A temporal geometry *always* touches  a geometry if they satisfy the
+ *   relationship in every instant
+ * @param[in] temp Temporal geo
+ * @param[in] gs Geometry
+ * @param[in] ever True for the ever semantics, false for the always semantics
+ * @csqlfn #Etouches_tgeo_geo()
+ */
+int
+ea_touches_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, bool ever)
+{
+  /* A geography touches a temporal geography point exactly on the degrees */
+  if (! ensure_not_null((void *) temp))
+    return -1;
+  if (MEOS_FLAGS_GET_GEODETIC(temp->flags) &&
+      tpoint_type(temp->temptype))
+    return ea_relate_geog_tgeogpoint_valid(temp, gs, ever, false, TOUCHES,
+      "touches");
+  /* Ensure the validity of the arguments */
+  if (! ensure_valid_tgeo_geo(temp, gs) ||
+      /* The validity function ensures that both have the same geodetic flag */
+      ! ensure_not_geodetic(temp->flags) || ! ensure_has_not_Z_geo(gs) ||
+      ! ensure_has_not_Z(temp->temptype, temp->flags))
+    return -1;
+  /* An empty geometry touches nothing */
+  if (gserialized_is_empty(gs))
+    return 0;
+  return ea_touches_tgeo_geo_intl(temp, gs, ever);
 }
 
 /**
@@ -2073,18 +2361,16 @@ atouches_geo_tgeo(const GSERIALIZED *gs, const Temporal *temp)
  *   trajectory or traversed area of the other.
  * @param[in] temp1,temp2 Temporal geos
  * @param[in] ever True for the ever semantics, false for the always semantics
- * @csqlfn #Etouches_tgeo_tgeo()
+ * @pre The arguments are valid, as #ea_touches_tgeo_tgeo ensures
  */
 int
-ea_touches_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2, bool ever)
+ea_touches_tgeo_tgeo_intl(const Temporal *temp1, const Temporal *temp2,
+  bool ever)
 {
-  /* Ensure the validity of the arguments */
-  if (! ensure_valid_tgeo_tgeo(temp1, temp2) ||
-      /* The validity function ensures that both have the same geodetic flag */
-      ! ensure_not_geodetic(temp1->flags) ||
-      ! ensure_has_not_Z(temp1->temptype, temp1->flags) ||
-      ! ensure_has_not_Z(temp2->temptype, temp2->flags))
-    return -1;
+  assert(ensure_valid_tgeo_tgeo(temp1, temp2));
+  assert(ensure_not_geodetic(temp1->flags));
+  assert(ensure_has_not_Z(temp1->temptype, temp1->flags));
+  assert(ensure_has_not_Z(temp2->temptype, temp2->flags));
 
   /* Common-time gate, before the box test: the box carries time as a dimension, so two
    * geometries sharing no instant have boxes that do not overlap, and the test below would
@@ -2103,6 +2389,33 @@ ea_touches_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2, bool ever)
     return ea_tgeo_tpoint_stretch(temp1, temp2, TGEOREL_TOUCHES, ever);
   return ea_spatialrel_tspatial_tspatial(temp1, temp2, &datum_geom_touches,
     ever);
+}
+
+/**
+ * @ingroup meos_internal_geo_rel_ever
+ * @brief Return 1 if a temporal geometry ever/always touches another one,
+ * 0 if not, and -1 on error
+ * @details
+ * - A temporal geometry *ever* touches another one if there is an instant
+ *  in which they satisfy the relationship.
+ * - A temporal geometry *always* touches another one if there is an instant
+ *   in which the boundary of one of the two geometries intersects the
+ *   trajectory or traversed area of the other.
+ * @param[in] temp1,temp2 Temporal geos
+ * @param[in] ever True for the ever semantics, false for the always semantics
+ * @csqlfn #Etouches_tgeo_tgeo()
+ */
+int
+ea_touches_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2, bool ever)
+{
+  /* Ensure the validity of the arguments */
+  if (! ensure_valid_tgeo_tgeo(temp1, temp2) ||
+      /* The validity function ensures that both have the same geodetic flag */
+      ! ensure_not_geodetic(temp1->flags) ||
+      ! ensure_has_not_Z(temp1->temptype, temp1->flags) ||
+      ! ensure_has_not_Z(temp2->temptype, temp2->flags))
+    return -1;
+  return ea_touches_tgeo_tgeo_intl(temp1, temp2, ever);
 }
 
 /**
@@ -2146,15 +2459,16 @@ atouches_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2)
  * @param[in] spheroid True when measuring on the spheroid, false on the
  * sphere; read for geographies only
  * @param[in] ever True for the ever semantics, false for the always semantics
+ * @pre The arguments are valid, as #ea_dwithin_tgeo_geo ensures
+ * @pre The geometry is not empty, as #ea_dwithin_tgeo_geo ensures
  */
 int
-ea_dwithin_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, double dist,
-  bool spheroid, bool ever)
+ea_dwithin_tgeo_geo_intl(const Temporal *temp, const GSERIALIZED *gs,
+  double dist, bool spheroid, bool ever)
 {
-  /* Ensure the validity of the arguments */
-  if (! ensure_valid_tgeo_geo(temp, gs) ||
-      ! ensure_not_negative_datum(Float8GetDatum(dist), T_FLOAT8))
-    return -1;
+  assert(ensure_valid_tgeo_geo(temp, gs));
+  assert(! gserialized_is_empty(gs));
+  assert(ensure_not_negative_datum(Float8GetDatum(dist), T_FLOAT8));
 
   /* A geodetic value and a geography are always within the distance when
    * their temporal within-distance is always true, which #tdwithin_tgeo_geo
@@ -2183,8 +2497,6 @@ ea_dwithin_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, double dist,
   {
     STBox box_temp, box_geom, box_geom_exp;
     tspatial_set_stbox(temp, &box_temp);
-    /* An empty geometry has no bounding box, so the prefilter cannot decide
-     * and the relationship below answers it */
     if (geo_set_stbox(gs, &box_geom))
     {
       stbox_expand_space_set(&box_geom, dist, &box_geom_exp);
@@ -2204,12 +2516,12 @@ ea_dwithin_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, double dist,
    * exact one, which decides every distance but itself: where the two are
    * equal the exact distance lies on either side of it */
   if (tpoint_type(temp->temptype) && ! MEOS_FLAGS_GET_GEODETIC(temp->flags) &&
-      gserialized_get_type(gs) == POINTTYPE && ! gserialized_is_empty(gs) &&
+      gserialized_get_type(gs) == POINTTYPE &&
       MEOS_FLAGS_GET_Z(temp->flags) == (bool) FLAGS_GET_Z(gs->gflags))
   {
     Temporal *point = temporal_from_base_temp(PointerGetDatum(gs),
       temp->temptype, temp);
-    int result = ea_dwithin_tgeo_tgeo(temp, point, dist, spheroid, ever);
+    int result = ea_dwithin_tgeo_tgeo_intl(temp, point, dist, spheroid, ever);
     pfree(point);
     return result;
   }
@@ -2249,9 +2561,7 @@ ea_dwithin_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, double dist,
    * relationships are defined in terms of ea_dwithin(., ., 0.0); the
    * POINT-vs-POINT and unsupported cases also fall through to the paths
    * below. */
-  /* The clip engine reads the edges of the geometry, and an empty geometry has
-   * none, so the paths below answer it */
-  if (dist > 0.0 && ! gserialized_is_empty(gs) &&
+  if (dist > 0.0 &&
       temp->temptype == T_TGEOMPOINT &&
       temp->subtype != TINSTANT && 
       MEOS_FLAGS_GET_INTERP(temp->flags) == LINEAR &&
@@ -2291,6 +2601,32 @@ ea_dwithin_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, double dist,
 }
 
 /**
+ * @ingroup meos_internal_geo_rel_ever
+ * @brief Return 1 if a geometry and a temporal geo are ever within the
+ * given distance, 0 if not, -1 on error
+ * @param[in] temp Temporal geo
+ * @param[in] gs Geometry
+ * @param[in] dist Distance
+ * @param[in] spheroid True when measuring on the spheroid, false on the
+ * sphere; read for geographies only
+ * @param[in] ever True for the ever semantics, false for the always semantics
+ */
+int
+ea_dwithin_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, double dist,
+  bool spheroid, bool ever)
+{
+  /* Ensure the validity of the arguments */
+  if (! ensure_valid_tgeo_geo(temp, gs) ||
+      ! ensure_not_negative_datum(Float8GetDatum(dist), T_FLOAT8))
+    return -1;
+  /* An empty geometry is within no distance of a value, answered here as
+   * #ea_touches_tgeo_geo answers it */
+  if (gserialized_is_empty(gs))
+    return 0;
+  return ea_dwithin_tgeo_geo_intl(temp, gs, dist, spheroid, ever);
+}
+
+/**
  * @ingroup meos_geo_rel_ever
  * @brief Return 1 if a geometry and a temporal geo are ever within the
  * given distance, 0 if not, -1 on error
@@ -2302,6 +2638,7 @@ ea_dwithin_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, double dist,
  * @csqlfn #Edwithin_tgeo_geo(), #Edwithin_tpose_geo(),
  * #Edwithin_tquadbin_geo(), #Edwithin_tnpoint_geo(),
  * #Edwithin_tposechain_geo()
+ * #Edwithin_th3index_geo(), #Edwithin_ts2cell_geo()
  * @errval -1
  */
 int
@@ -2346,6 +2683,7 @@ adwithin_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs, double dist,
  * @csqlfn #Edwithin_geo_tgeo(), #Edwithin_geo_tpose(),
  * #Edwithin_geo_tquadbin(), #Edwithin_geo_tnpoint(),
  * #Edwithin_geo_tposechain()
+ * #Edwithin_geo_th3index(), #Edwithin_geo_ts2cell()
  * @errval -1
  */
 int
@@ -2408,15 +2746,19 @@ point_coords(Datum value, bool hasz, double coords[3])
  * @param[in] start2,end2 Base values defining the second segment
  * @param[in] value Base value
  * @param[in] lower,upper Timestamps defining the segments
- * @param[out] t1,t2 Timestamps defining the resulting period, may be equal
+ * @param[out] tps Array of the instants found
+ * @param[out] values Values of the function at the instants, which this
+ * function does not write, NULL
+ * @param[in] cap Number of instants @p tps holds
  * @pre The segments are not both constants.
  */
 int
 tpointsegm_tdwithin_turnpt(Datum start1, Datum end1, Datum start2,
   Datum end2, Datum value, TimestampTz lower, TimestampTz upper,
-  TimestampTz *t1, TimestampTz *t2)
+  TimestampTz *tps, Datum *values UNUSED, int cap UNUSED)
 {
-  assert(lower < upper); assert(t1), assert(t2);
+  assert(! values);
+  assert(lower < upper); assert(tps); assert(cap >= 2);
   double dist = DatumGetFloat8(value);
   double duration = (double) (upper - lower);
   const GSERIALIZED *gs1 = DatumGetGserializedP(start1);
@@ -2438,10 +2780,13 @@ tpointsegm_tdwithin_turnpt(Datum start1, Datum end1, Datum start2,
     int64 n1, n2;
     int result = point_motion_dwithin_period_exact(a0, a1, b0, b1,
       hasz ? 3 : 2, 0.0, 0.0, 0.0, 0.0, dist, upper - lower, &n1, &n2);
+    /* Within at no whole microsecond: no instant dates it */
+    if (result > 0 && n1 > n2)
+      return 0;
     if (result > 0)
     {
-      *t1 = lower + n1;
-      *t2 = lower + n2;
+      tps[0] = lower + n1;
+      tps[1] = lower + n2;
     }
     return result;
   }
@@ -2534,8 +2879,8 @@ tpointsegm_tdwithin_turnpt(Datum start1, Datum end1, Datum start2,
       BoolGetDatum(true));
     if (! DatumGetBool(within))
       return 0;
-    *t1 = lower;
-    *t2 = upper;
+    tps[0] = lower;
+    tps[1] = upper;
     return 2;
   }
 
@@ -2548,7 +2893,7 @@ tpointsegm_tdwithin_turnpt(Datum start1, Datum end1, Datum start2,
     long double t5 = (-1 * b) / (2 * a);
     if (t5 < 0.0 || t5 > 1.0)
       return 0;
-    *t1 = *t2 = lower + (TimestampTz) (t5 * duration);
+    tps[0] = lower + (TimestampTz) (t5 * duration);
     return 1;
   }
   /* No solution */
@@ -2578,13 +2923,13 @@ tpointsegm_tdwithin_turnpt(Datum start1, Datum end1, Datum start2,
     long double t8 = Min(1.0, t6);
     if (fabsl(t7 - t8) < MEOS_EPSILON)
     {
-      *t1 = *t2 = lower + (TimestampTz) (t7 * duration);
+      tps[0] = lower + (TimestampTz) (t7 * duration);
       return 1;
     }
     else
     {
-      *t1 = lower + (TimestampTz) (t7 * duration);
-      *t2 = lower + (TimestampTz) (t8 * duration);
+      tps[0] = lower + (TimestampTz) (t7 * duration);
+      tps[1] = lower + (TimestampTz) (t8 * duration);
       return 2;
     }
   }
@@ -2633,15 +2978,14 @@ tpointsegm_tdwithin_at(Datum start1, Datum end1, Datum start2, Datum end2,
  * @param[in] spheroid True when measuring on the spheroid, false on the
  * sphere; read for geographies only
  * @param[in] ever True for the ever semantics, false for the always semantics
+ * @pre The arguments are valid, as #ea_dwithin_tgeo_tgeo ensures
  */
 int
-ea_dwithin_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2, double dist,
-  bool spheroid, bool ever)
+ea_dwithin_tgeo_tgeo_intl(const Temporal *temp1, const Temporal *temp2,
+  double dist, bool spheroid, bool ever)
 {
-  /* Ensure the validity of the arguments */
-  if (! ensure_valid_tgeo_tgeo(temp1, temp2) ||
-      ! ensure_not_negative_datum(Float8GetDatum(dist), T_FLOAT8))
-    return -1;
+  assert(ensure_valid_tgeo_tgeo(temp1, temp2));
+  assert(ensure_not_negative_datum(Float8GetDatum(dist), T_FLOAT8));
 
   /* Common-time gate: return -1 (SQL NULL) when the two temporal geos share
    * no time, matching the lifted evaluation below rather than the 0 of a box
@@ -2677,6 +3021,15 @@ ea_dwithin_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2, double dist,
   if (tpoint_motion_exact_applies(temp1, temp2))
     return ea_dwithin_tpoint_tpoint_exact(temp1, temp2, dist, ever);
 
+  /* Two temporal geography points are within the distance 0 where they are
+   * equal, so the ever and always within at the distance 0 are the ever and
+   * always equality, which decide a meeting where the doubles of the ends
+   * prove it (#tgeogpointsegm_meet) */
+  if (dist == 0.0 && temp1->temptype == T_TGEOGPOINT &&
+      temp2->temptype == T_TGEOGPOINT)
+    return ever ? ever_eq_tgeo_tgeo(temp1, temp2) :
+      always_eq_tgeo_tgeo(temp1, temp2);
+
   /* Fill the lifted structure */
   LiftedFunctionInfo lfinfo;
   memset(&lfinfo, 0, sizeof(LiftedFunctionInfo));
@@ -2699,6 +3052,27 @@ ea_dwithin_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2, double dist,
 }
 
 /**
+ * @ingroup meos_internal_geo_spatial_rel_ever
+ * @brief Return 1 if two temporal geos are ever/always within a distance,
+ * 0 if not, -1 on error or if the temporal geos do not intersect on time
+ * @param[in] temp1,temp2 Temporal geos
+ * @param[in] dist Distance
+ * @param[in] spheroid True when measuring on the spheroid, false on the
+ * sphere; read for geographies only
+ * @param[in] ever True for the ever semantics, false for the always semantics
+ */
+int
+ea_dwithin_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2, double dist,
+  bool spheroid, bool ever)
+{
+  /* Ensure the validity of the arguments */
+  if (! ensure_valid_tgeo_tgeo(temp1, temp2) ||
+      ! ensure_not_negative_datum(Float8GetDatum(dist), T_FLOAT8))
+    return -1;
+  return ea_dwithin_tgeo_tgeo_intl(temp1, temp2, dist, spheroid, ever);
+}
+
+/**
  * @ingroup meos_geo_rel_ever
  * @brief Return 1 if two temporal geos are ever within a distance,
  * 0 if not, -1 on error or if they do not intersect on time
@@ -2709,6 +3083,7 @@ ea_dwithin_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2, double dist,
  * @csqlfn #Edwithin_tgeo_tgeo(), #Edwithin_tpose_tpose(),
  * #Edwithin_tquadbin_tquadbin(), #Edwithin_tnpoint_tnpoint(),
  * #Edwithin_tposechain_tposechain()
+ * #Edwithin_th3index_th3index(), #Edwithin_ts2cell_ts2cell()
  * @errval -1
  */
 int
@@ -2919,17 +3294,17 @@ setset_ea_exact(const Temporal *temp1, const Temporal *temp2, double dist,
   switch (pred)
   {
     case SS_EDWITHIN:
-      return ea_dwithin_tgeo_tgeo(temp1, temp2, dist, spheroid, EVER);
+      return ea_dwithin_tgeo_tgeo_intl(temp1, temp2, dist, spheroid, EVER);
     case SS_ADWITHIN:
-      return ea_dwithin_tgeo_tgeo(temp1, temp2, dist, spheroid, ALWAYS);
+      return ea_dwithin_tgeo_tgeo_intl(temp1, temp2, dist, spheroid, ALWAYS);
     case SS_EINTERSECTS:
-      return ea_intersects_tgeo_tgeo(temp1, temp2, EVER);
+      return ea_intersects_tgeo_tgeo_intl(temp1, temp2, EVER);
     case SS_AINTERSECTS:
-      return ea_intersects_tgeo_tgeo(temp1, temp2, ALWAYS);
+      return ea_intersects_tgeo_tgeo_intl(temp1, temp2, ALWAYS);
     case SS_ETOUCHES:
-      return ea_touches_tgeo_tgeo(temp1, temp2, EVER);
+      return ea_touches_tgeo_tgeo_intl(temp1, temp2, EVER);
     case SS_ATOUCHES:
-      return ea_touches_tgeo_tgeo(temp1, temp2, ALWAYS);
+      return ea_touches_tgeo_tgeo_intl(temp1, temp2, ALWAYS);
     case SS_ECONTAINS:
       return ea_contains_tgeo_tgeo(temp1, temp2, EVER);
     case SS_ACONTAINS:
@@ -2940,10 +3315,10 @@ setset_ea_exact(const Temporal *temp1, const Temporal *temp2, double dist,
       return ea_covers_tgeo_tgeo(temp1, temp2, ALWAYS);
     case SS_EDISJOINT:
       /* Ever disjoint is the negation of always intersects */
-      return INVERT_RESULT(ea_intersects_tgeo_tgeo(temp1, temp2, ALWAYS));
+      return INVERT_RESULT(ea_intersects_tgeo_tgeo_intl(temp1, temp2, ALWAYS));
     default: /* SS_ADISJOINT: always disjoint is the negation of ever
       intersects */
-      return INVERT_RESULT(ea_intersects_tgeo_tgeo(temp1, temp2, EVER));
+      return INVERT_RESULT(ea_intersects_tgeo_tgeo_intl(temp1, temp2, EVER));
   }
 }
 
@@ -3076,6 +3451,19 @@ setset_ea_pairs(const Temporal **arr1, int count1, const Temporal **arr2,
        pred == SS_ECOVERS || pred == SS_ACOVERS) &&
       (! ensure_not_geodetic(arr1[0]->flags) ||
        ! ensure_has_not_Z(arr1[0]->temptype, arr1[0]->flags)))
+  {
+    pfree(bb1); pfree(bb2);
+    return NULL;
+  }
+  /* Touches is planar and two-dimensional on both sides and the distance is
+   * not negative, as their scalar forms ensure; the pairs below are read by
+   * the internal twins, which test nothing */
+  if (((pred == SS_ETOUCHES || pred == SS_ATOUCHES) &&
+       (! ensure_not_geodetic(arr1[0]->flags) ||
+        ! ensure_has_not_Z(arr1[0]->temptype, arr1[0]->flags) ||
+        ! ensure_has_not_Z(arr2[0]->temptype, arr2[0]->flags))) ||
+      ((pred == SS_EDWITHIN || pred == SS_ADWITHIN) &&
+       ! ensure_not_negative_datum(Float8GetDatum(dist), T_FLOAT8)))
   {
     pfree(bb1); pfree(bb2);
     return NULL;
@@ -3256,8 +3644,10 @@ int *
 edwithin_tgeoarr_tgeoarr(const Temporal **arr1, int count1,
   const Temporal **arr2, int count2, double dist, bool spheroid, int *count)
 {
-  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
+  /* The out parameter is defined even when a later check fails */
   VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
   if (! ensure_finite(dist))
     return NULL;
   return setset_ea_pairs(arr1, count1, arr2, count2, dist, spheroid,
@@ -3282,8 +3672,10 @@ int *
 adwithin_tgeoarr_tgeoarr(const Temporal **arr1, int count1,
   const Temporal **arr2, int count2, double dist, bool spheroid, int *count)
 {
-  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
+  /* The out parameter is defined even when a later check fails */
   VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
   if (! ensure_finite(dist))
     return NULL;
   return setset_ea_pairs(arr1, count1, arr2, count2, dist, spheroid,
@@ -3305,8 +3697,10 @@ int *
 eintersects_tgeoarr_tgeoarr(const Temporal **arr1, int count1,
   const Temporal **arr2, int count2, int *count)
 {
-  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
+  /* The out parameter is defined even when a later check fails */
   VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
   return setset_ea_pairs(arr1, count1, arr2, count2, 0.0, true, SS_EINTERSECTS,
     count);
 }
@@ -3326,8 +3720,10 @@ int *
 aintersects_tgeoarr_tgeoarr(const Temporal **arr1, int count1,
   const Temporal **arr2, int count2, int *count)
 {
-  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
+  /* The out parameter is defined even when a later check fails */
   VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
   return setset_ea_pairs(arr1, count1, arr2, count2, 0.0, true, SS_AINTERSECTS,
     count);
 }
@@ -3346,8 +3742,10 @@ int *
 etouches_tgeoarr_tgeoarr(const Temporal **arr1, int count1,
   const Temporal **arr2, int count2, int *count)
 {
-  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
+  /* The out parameter is defined even when a later check fails */
   VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
   return setset_ea_pairs(arr1, count1, arr2, count2, 0.0, true, SS_ETOUCHES,
     count);
 }
@@ -3367,8 +3765,10 @@ int *
 atouches_tgeoarr_tgeoarr(const Temporal **arr1, int count1,
   const Temporal **arr2, int count2, int *count)
 {
-  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
+  /* The out parameter is defined even when a later check fails */
   VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
   return setset_ea_pairs(arr1, count1, arr2, count2, 0.0, true, SS_ATOUCHES,
     count);
 }
@@ -3390,8 +3790,10 @@ int *
 econtains_tgeoarr_tgeoarr(const Temporal **arr1, int count1,
   const Temporal **arr2, int count2, int *count)
 {
-  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
+  /* The out parameter is defined even when a later check fails */
   VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
   return setset_ea_pairs(arr1, count1, arr2, count2, 0.0, true, SS_ECONTAINS,
     count);
 }
@@ -3413,8 +3815,10 @@ int *
 acontains_tgeoarr_tgeoarr(const Temporal **arr1, int count1,
   const Temporal **arr2, int count2, int *count)
 {
-  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
+  /* The out parameter is defined even when a later check fails */
   VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
   return setset_ea_pairs(arr1, count1, arr2, count2, 0.0, true, SS_ACONTAINS,
     count);
 }
@@ -3436,8 +3840,10 @@ int *
 ecovers_tgeoarr_tgeoarr(const Temporal **arr1, int count1,
   const Temporal **arr2, int count2, int *count)
 {
-  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
+  /* The out parameter is defined even when a later check fails */
   VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
   return setset_ea_pairs(arr1, count1, arr2, count2, 0.0, true, SS_ECOVERS,
     count);
 }
@@ -3459,8 +3865,10 @@ int *
 acovers_tgeoarr_tgeoarr(const Temporal **arr1, int count1,
   const Temporal **arr2, int count2, int *count)
 {
-  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
+  /* The out parameter is defined even when a later check fails */
   VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
   return setset_ea_pairs(arr1, count1, arr2, count2, 0.0, true, SS_ACOVERS,
     count);
 }
@@ -3480,8 +3888,10 @@ int *
 edisjoint_tgeoarr_tgeoarr(const Temporal **arr1, int count1,
   const Temporal **arr2, int count2, int *count)
 {
-  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
+  /* The out parameter is defined even when a later check fails */
   VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
   return setset_ea_pairs(arr1, count1, arr2, count2, 0.0, true, SS_EDISJOINT,
     count);
 }
@@ -3501,8 +3911,10 @@ int *
 adisjoint_tgeoarr_tgeoarr(const Temporal **arr1, int count1,
   const Temporal **arr2, int count2, int *count)
 {
-  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
+  /* The out parameter is defined even when a later check fails */
   VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
   return setset_ea_pairs(arr1, count1, arr2, count2, 0.0, true, SS_ADISJOINT,
     count);
 }
@@ -3529,8 +3941,11 @@ tdwithin_tgeoarr_tgeoarr(const Temporal **arr1, int count1,
   const Temporal **arr2, int count2, double dist, bool spheroid, int *count,
   SpanSet ***periods)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
-  VALIDATE_NOT_NULL(count, NULL); VALIDATE_NOT_NULL(periods, NULL);
+  VALIDATE_NOT_NULL(periods, NULL);
   if (! ensure_finite(dist))
     return NULL;
   return setset_t_pairs(arr1, count1, arr2, count2, dist, spheroid,
@@ -3553,8 +3968,11 @@ int *
 tintersects_tgeoarr_tgeoarr(const Temporal **arr1, int count1,
   const Temporal **arr2, int count2, int *count, SpanSet ***periods)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
-  VALIDATE_NOT_NULL(count, NULL); VALIDATE_NOT_NULL(periods, NULL);
+  VALIDATE_NOT_NULL(periods, NULL);
   return setset_t_pairs(arr1, count1, arr2, count2, 0.0, true, SS_TINTERSECTS,
     count, periods);
 }
@@ -3575,8 +3993,11 @@ int *
 ttouches_tgeoarr_tgeoarr(const Temporal **arr1, int count1,
   const Temporal **arr2, int count2, int *count, SpanSet ***periods)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
-  VALIDATE_NOT_NULL(count, NULL); VALIDATE_NOT_NULL(periods, NULL);
+  VALIDATE_NOT_NULL(periods, NULL);
   return setset_t_pairs(arr1, count1, arr2, count2, 0.0, true, SS_TTOUCHES,
     count, periods);
 }
@@ -3600,8 +4021,11 @@ int *
 tcontains_tgeoarr_tgeoarr(const Temporal **arr1, int count1,
   const Temporal **arr2, int count2, int *count, SpanSet ***periods)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
-  VALIDATE_NOT_NULL(count, NULL); VALIDATE_NOT_NULL(periods, NULL);
+  VALIDATE_NOT_NULL(periods, NULL);
   return setset_t_pairs(arr1, count1, arr2, count2, 0.0, true, SS_TCONTAINS,
     count, periods);
 }
@@ -3625,8 +4049,11 @@ int *
 tcovers_tgeoarr_tgeoarr(const Temporal **arr1, int count1,
   const Temporal **arr2, int count2, int *count, SpanSet ***periods)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
-  VALIDATE_NOT_NULL(count, NULL); VALIDATE_NOT_NULL(periods, NULL);
+  VALIDATE_NOT_NULL(periods, NULL);
   return setset_t_pairs(arr1, count1, arr2, count2, 0.0, true, SS_TCOVERS,
     count, periods);
 }
@@ -3647,8 +4074,11 @@ int *
 tdisjoint_tgeoarr_tgeoarr(const Temporal **arr1, int count1,
   const Temporal **arr2, int count2, int *count, SpanSet ***periods)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   VALIDATE_NOT_NULL(arr1, NULL); VALIDATE_NOT_NULL(arr2, NULL);
-  VALIDATE_NOT_NULL(count, NULL); VALIDATE_NOT_NULL(periods, NULL);
+  VALIDATE_NOT_NULL(periods, NULL);
   return setset_t_pairs(arr1, count1, arr2, count2, 0.0, true, SS_TDISJOINT,
     count, periods);
 }

@@ -45,6 +45,7 @@ CREATE FUNCTION eEqual(jsonb, tjsonb)
 CREATE OPERATOR ?= (
   LEFTARG = jsonb, RIGHTARG = tjsonb,
   PROCEDURE = eEqual,
+  COMMUTATOR = ?=,
   NEGATOR = %<>,
   RESTRICT = temporal_sel, JOIN = temporal_joinsel
 );
@@ -57,6 +58,7 @@ CREATE FUNCTION aEqual(jsonb, tjsonb)
 CREATE OPERATOR %= (
   LEFTARG = jsonb, RIGHTARG = tjsonb,
   PROCEDURE = aEqual,
+  COMMUTATOR = %=,
   NEGATOR = ?<>,
   RESTRICT = temporal_sel, JOIN = temporal_joinsel
 );
@@ -69,6 +71,7 @@ CREATE FUNCTION eNotEqual(jsonb, tjsonb)
 CREATE OPERATOR ?<> (
   LEFTARG = jsonb, RIGHTARG = tjsonb,
   PROCEDURE = eNotEqual,
+  COMMUTATOR = ?<>,
   NEGATOR = %=,
   RESTRICT = temporal_sel, JOIN = temporal_joinsel
 );
@@ -81,7 +84,52 @@ CREATE FUNCTION aNotEqual(jsonb, tjsonb)
 CREATE OPERATOR %<> (
   LEFTARG = jsonb, RIGHTARG = tjsonb,
   PROCEDURE = aNotEqual,
+  COMMUTATOR = %<>,
   NEGATOR = ?=,
+  RESTRICT = temporal_sel, JOIN = temporal_joinsel
+);
+
+CREATE FUNCTION eOverlaps(tstzspan, tjsonb)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Ever_overlaps_tstzspan_tjsonb'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION eOverlaps(tstzspanset, tjsonb)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Ever_overlaps_tstzspanset_tjsonb'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR ?&& (
+  LEFTARG = tstzspan, RIGHTARG = tjsonb,
+  PROCEDURE = eOverlaps,
+  COMMUTATOR = ?&&,
+  RESTRICT = temporal_sel, JOIN = temporal_joinsel
+);
+CREATE OPERATOR ?&& (
+  LEFTARG = tstzspanset, RIGHTARG = tjsonb,
+  PROCEDURE = eOverlaps,
+  COMMUTATOR = ?&&,
+  RESTRICT = temporal_sel, JOIN = temporal_joinsel
+);
+
+CREATE FUNCTION aOverlaps(tstzspan, tjsonb)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Always_overlaps_tstzspan_tjsonb'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION aOverlaps(tstzspanset, tjsonb)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Always_overlaps_tstzspanset_tjsonb'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR %&& (
+  LEFTARG = tstzspan, RIGHTARG = tjsonb,
+  PROCEDURE = aOverlaps,
+  COMMUTATOR = %&&,
+  RESTRICT = temporal_sel, JOIN = temporal_joinsel
+);
+CREATE OPERATOR %&& (
+  LEFTARG = tstzspanset, RIGHTARG = tjsonb,
+  PROCEDURE = aOverlaps,
+  COMMUTATOR = %&&,
   RESTRICT = temporal_sel, JOIN = temporal_joinsel
 );
 
@@ -95,6 +143,7 @@ CREATE FUNCTION eEqual(tjsonb, jsonb)
 CREATE OPERATOR ?= (
   LEFTARG = tjsonb, RIGHTARG = jsonb,
   PROCEDURE = eEqual,
+  COMMUTATOR = ?=,
   NEGATOR = %<>,
   RESTRICT = temporal_sel, JOIN = temporal_joinsel
 );
@@ -107,6 +156,7 @@ CREATE FUNCTION aEqual(tjsonb, jsonb)
 CREATE OPERATOR %= (
   LEFTARG = tjsonb, RIGHTARG = jsonb,
   PROCEDURE = aEqual,
+  COMMUTATOR = %=,
   NEGATOR = ?<>,
   RESTRICT = temporal_sel, JOIN = temporal_joinsel
 );
@@ -119,6 +169,7 @@ CREATE FUNCTION eNotEqual(tjsonb, jsonb)
 CREATE OPERATOR ?<> (
   LEFTARG = tjsonb, RIGHTARG = jsonb,
   PROCEDURE = eNotEqual,
+  COMMUTATOR = ?<>,
   NEGATOR = %=,
   RESTRICT = temporal_sel, JOIN = temporal_joinsel
 );
@@ -131,7 +182,52 @@ CREATE FUNCTION aNotEqual(tjsonb, jsonb)
 CREATE OPERATOR %<> (
   LEFTARG = tjsonb, RIGHTARG = jsonb,
   PROCEDURE = aNotEqual,
+  COMMUTATOR = %<>,
   NEGATOR = ?=,
+  RESTRICT = temporal_sel, JOIN = temporal_joinsel
+);
+
+CREATE FUNCTION eOverlaps(tjsonb, tstzspan)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Ever_overlaps_tjsonb_tstzspan'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION eOverlaps(tjsonb, tstzspanset)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Ever_overlaps_tjsonb_tstzspanset'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR ?&& (
+  LEFTARG = tjsonb, RIGHTARG = tstzspan,
+  PROCEDURE = eOverlaps,
+  COMMUTATOR = ?&&,
+  RESTRICT = temporal_sel, JOIN = temporal_joinsel
+);
+CREATE OPERATOR ?&& (
+  LEFTARG = tjsonb, RIGHTARG = tstzspanset,
+  PROCEDURE = eOverlaps,
+  COMMUTATOR = ?&&,
+  RESTRICT = temporal_sel, JOIN = temporal_joinsel
+);
+
+CREATE FUNCTION aOverlaps(tjsonb, tstzspan)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Always_overlaps_tjsonb_tstzspan'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION aOverlaps(tjsonb, tstzspanset)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Always_overlaps_tjsonb_tstzspanset'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR %&& (
+  LEFTARG = tjsonb, RIGHTARG = tstzspan,
+  PROCEDURE = aOverlaps,
+  COMMUTATOR = %&&,
+  RESTRICT = temporal_sel, JOIN = temporal_joinsel
+);
+CREATE OPERATOR %&& (
+  LEFTARG = tjsonb, RIGHTARG = tstzspanset,
+  PROCEDURE = aOverlaps,
+  COMMUTATOR = %&&,
   RESTRICT = temporal_sel, JOIN = temporal_joinsel
 );
 
@@ -145,6 +241,7 @@ CREATE FUNCTION eEqual(tjsonb, tjsonb)
 CREATE OPERATOR ?= (
   LEFTARG = tjsonb, RIGHTARG = tjsonb,
   PROCEDURE = eEqual,
+  COMMUTATOR = ?=,
   NEGATOR = %<>,
   RESTRICT = temporal_sel, JOIN = temporal_joinsel
 );
@@ -157,6 +254,7 @@ CREATE FUNCTION aEqual(tjsonb, tjsonb)
 CREATE OPERATOR %= (
   LEFTARG = tjsonb, RIGHTARG = tjsonb,
   PROCEDURE = aEqual,
+  COMMUTATOR = %=,
   NEGATOR = ?<>,
   RESTRICT = temporal_sel, JOIN = temporal_joinsel
 );
@@ -169,6 +267,7 @@ CREATE FUNCTION eNotEqual(tjsonb, tjsonb)
 CREATE OPERATOR ?<> (
   LEFTARG = tjsonb, RIGHTARG = tjsonb,
   PROCEDURE = eNotEqual,
+  COMMUTATOR = ?<>,
   NEGATOR = %=,
   RESTRICT = temporal_sel, JOIN = temporal_joinsel
 );
@@ -181,7 +280,32 @@ CREATE FUNCTION aNotEqual(tjsonb, tjsonb)
 CREATE OPERATOR %<> (
   LEFTARG = tjsonb, RIGHTARG = tjsonb,
   PROCEDURE = aNotEqual,
+  COMMUTATOR = %<>,
   NEGATOR = ?=,
+  RESTRICT = temporal_sel, JOIN = temporal_joinsel
+);
+
+CREATE FUNCTION eOverlaps(tjsonb, tjsonb)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Ever_overlaps_tjsonb_tjsonb'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR ?&& (
+  LEFTARG = tjsonb, RIGHTARG = tjsonb,
+  PROCEDURE = eOverlaps,
+  COMMUTATOR = ?&&,
+  RESTRICT = temporal_sel, JOIN = temporal_joinsel
+);
+
+CREATE FUNCTION aOverlaps(tjsonb, tjsonb)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Always_overlaps_tjsonb_tjsonb'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR %&& (
+  LEFTARG = tjsonb, RIGHTARG = tjsonb,
+  PROCEDURE = aOverlaps,
+  COMMUTATOR = %&&,
   RESTRICT = temporal_sel, JOIN = temporal_joinsel
 );
 

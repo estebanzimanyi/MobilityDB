@@ -1,0 +1,233 @@
+-------------------------------------------------------------------------------
+-- Temporal instant
+-------------------------------------------------------------------------------
+SELECT numSequences(wmin(temp, interval '5 minutes')) FROM tbl_tint_inst;
+ numsequences 
+--------------
+           97
+(1 row)
+
+SELECT numSequences(wmax(temp, interval '5 minutes')) FROM tbl_tint_inst;
+ numsequences 
+--------------
+           97
+(1 row)
+
+SELECT numSequences(wsum(temp, interval '5 minutes')) FROM tbl_tint_inst;
+ numsequences 
+--------------
+           97
+(1 row)
+
+SELECT numSequences(wcount(temp, interval '5 minutes')) FROM tbl_tint_inst;
+ numsequences 
+--------------
+           97
+(1 row)
+
+SELECT numSequences(wavg(temp, interval '5 minutes')) FROM tbl_tint_inst;
+ numsequences 
+--------------
+           97
+(1 row)
+
+-------------------------------------------------------------------------------
+SELECT numSequences(wmin(temp, interval '5 minutes')) FROM tbl_tfloat_inst;
+ numsequences 
+--------------
+           97
+(1 row)
+
+SELECT numSequences(wmax(temp, interval '5 minutes')) FROM tbl_tfloat_inst;
+ numsequences 
+--------------
+           97
+(1 row)
+
+SELECT numSequences(wsum(temp, interval '5 minutes')) FROM tbl_tfloat_inst;
+ numsequences 
+--------------
+           97
+(1 row)
+
+SELECT numSequences(wcount(temp, interval '5 minutes')) FROM tbl_tfloat_inst;
+ numsequences 
+--------------
+           97
+(1 row)
+
+SELECT numSequences(wavg(temp, interval '5 minutes')) FROM tbl_tfloat_inst;
+ numsequences 
+--------------
+           97
+(1 row)
+
+-------------------------------------------------------------------------------
+-- Temporal discrete sequence
+-------------------------------------------------------------------------------
+SELECT numSequences(wmin(temp, interval '5 minutes')) FROM tbl_tint_discseq;
+ numsequences 
+--------------
+          352
+(1 row)
+
+SELECT numSequences(wmax(temp, interval '5 minutes')) FROM tbl_tint_discseq;
+ numsequences 
+--------------
+          355
+(1 row)
+
+SELECT numSequences(wsum(temp, interval '5 minutes')) FROM tbl_tint_discseq;
+ numsequences 
+--------------
+          466
+(1 row)
+
+SELECT numSequences(wcount(temp, interval '5 minutes')) FROM tbl_tint_discseq;
+ numsequences 
+--------------
+          466
+(1 row)
+
+SELECT numSequences(wavg(temp, interval '5 minutes')) FROM tbl_tint_discseq;
+ numsequences 
+--------------
+          466
+(1 row)
+
+-------------------------------------------------------------------------------
+SELECT numSequences(wmin(temp, interval '5 minutes')) FROM tbl_tfloat_discseq;
+ numsequences 
+--------------
+          486
+(1 row)
+
+SELECT numSequences(wmax(temp, interval '5 minutes')) FROM tbl_tfloat_discseq;
+ numsequences 
+--------------
+          490
+(1 row)
+
+SELECT numSequences(wsum(temp, interval '5 minutes')) FROM tbl_tfloat_discseq;
+ numsequences 
+--------------
+          753
+(1 row)
+
+SELECT numSequences(wcount(temp, interval '5 minutes')) FROM tbl_tfloat_discseq;
+ numsequences 
+--------------
+          503
+(1 row)
+
+SELECT numSequences(wavg(temp, interval '5 minutes')) FROM tbl_tfloat_discseq;
+ numsequences 
+--------------
+          753
+(1 row)
+
+-------------------------------------------------------------------------------
+-- Temporal continuous sequence
+-------------------------------------------------------------------------------
+SELECT numSequences(wmin(temp, interval '5 minutes')) FROM tbl_tint_contseq;
+ numsequences 
+--------------
+           95
+(1 row)
+
+SELECT numSequences(wmax(temp, interval '5 minutes')) FROM tbl_tint_contseq;
+ numsequences 
+--------------
+           96
+(1 row)
+
+SELECT numSequences(wsum(temp, interval '5 minutes')) FROM tbl_tint_contseq;
+ numsequences 
+--------------
+           97
+(1 row)
+
+SELECT numSequences(wcount(temp, interval '5 minutes')) FROM tbl_tint_contseq;
+ numsequences 
+--------------
+           97
+(1 row)
+
+SELECT numSequences(wavg(temp, interval '5 minutes')) FROM tbl_tint_contseq;
+ numsequences 
+--------------
+           97
+(1 row)
+
+-------------------------------------------------------------------------------
+SELECT numSequences(wmin(temp, interval '5 minutes')) FROM tbl_tfloat_contseq;
+ numsequences 
+--------------
+          119
+(1 row)
+
+SELECT numSequences(wmax(temp, interval '5 minutes')) FROM tbl_tfloat_contseq;
+ numsequences 
+--------------
+          117
+(1 row)
+
+SELECT numSequences(wcount(temp, interval '5 minutes')) FROM tbl_tfloat_contseq;
+ numsequences 
+--------------
+           98
+(1 row)
+
+-------------------------------------------------------------------------------
+-- Temporal sequence sets
+-------------------------------------------------------------------------------
+SELECT numSequences(wmin(temp, interval '5 minutes')) FROM tbl_tint_seqset;
+ numsequences 
+--------------
+          424
+(1 row)
+
+SELECT numSequences(wmax(temp, interval '5 minutes')) FROM tbl_tint_seqset;
+ numsequences 
+--------------
+          425
+(1 row)
+
+SELECT numSequences(wsum(temp, interval '5 minutes')) FROM tbl_tint_seqset;
+ numsequences 
+--------------
+          451
+(1 row)
+
+SELECT numSequences(wcount(temp, interval '5 minutes')) FROM tbl_tint_seqset;
+ numsequences 
+--------------
+          447
+(1 row)
+
+SELECT numSequences(wavg(temp, interval '5 minutes')) FROM tbl_tint_seqset;
+ numsequences 
+--------------
+          451
+(1 row)
+
+-------------------------------------------------------------------------------
+SELECT numSequences(wmin(temp, interval '5 minutes')) FROM tbl_tfloat_seqset;
+ numsequences 
+--------------
+          623
+(1 row)
+
+SELECT numSequences(wmax(temp, interval '5 minutes')) FROM tbl_tfloat_seqset;
+ numsequences 
+--------------
+          605
+(1 row)
+
+SELECT numSequences(wcount(temp, interval '5 minutes')) FROM tbl_tfloat_seqset;
+ numsequences 
+--------------
+          475
+(1 row)
+
+-------------------------------------------------------------------------------

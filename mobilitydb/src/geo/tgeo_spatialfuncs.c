@@ -101,6 +101,28 @@ Tgeo_traversed_area(PG_FUNCTION_ARGS)
   PG_RETURN_TEMPORAL_P(result);
 }
 
+PGDLLEXPORT Datum Tgeo_space_time_volume(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Tgeo_space_time_volume);
+/**
+ * @ingroup mobilitydb_geo_accessor
+ * @brief Return the space-time volume of a temporal geo, the integral of its
+ * area over its time
+ * @sqlfn spaceTimeVolume()
+ */
+Datum
+Tgeo_space_time_volume(PG_FUNCTION_ARGS)
+{
+  Temporal *temp = PG_GETARG_TEMPORAL_P(0);
+  bool spheroid = true;
+  if (PG_NARGS() > 1)
+    spheroid = PG_GETARG_BOOL(1);
+  double result = tgeo_space_time_volume(temp, spheroid);
+  PG_FREE_IF_COPY(temp, 0);
+  if (result == DBL_MAX)
+    PG_RETURN_NULL();
+  PG_RETURN_FLOAT8(result);
+}
+
 PGDLLEXPORT Datum Tgeo_centroid(PG_FUNCTION_ARGS);
 PG_FUNCTION_INFO_V1(Tgeo_centroid);
 /**
@@ -505,8 +527,8 @@ Tgeo_rotate(PG_FUNCTION_ARGS)
   PG_RETURN_TEMPORAL_P(result);
 }
 
-PGDLLEXPORT Datum Tgeo_rotate_geo(PG_FUNCTION_ARGS);
-PG_FUNCTION_INFO_V1(Tgeo_rotate_geo);
+PGDLLEXPORT Datum Tgeo_rotate_origin(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Tgeo_rotate_origin);
 /**
  * @ingroup mobilitydb_geo_transf
  * @brief Return a temporal geo rotated counter-clockwise around a point
@@ -515,12 +537,12 @@ PG_FUNCTION_INFO_V1(Tgeo_rotate_geo);
  * @altsqlfn geoRotate()
  */
 Datum
-Tgeo_rotate_geo(PG_FUNCTION_ARGS)
+Tgeo_rotate_origin(PG_FUNCTION_ARGS)
 {
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   double angle = PG_GETARG_FLOAT8(1);
   GSERIALIZED *origin = PG_GETARG_GSERIALIZED_P(2);
-  Temporal *result = tgeo_rotate_geo(temp, angle, origin);
+  Temporal *result = tgeo_rotate_origin(temp, angle, origin);
   PG_FREE_IF_COPY(temp, 0);
   PG_FREE_IF_COPY(origin, 2);
   PG_RETURN_TEMPORAL_P(result);
@@ -680,8 +702,8 @@ Geo_rotate(PG_FUNCTION_ARGS)
   PG_RETURN_GSERIALIZED_P(result);
 }
 
-PGDLLEXPORT Datum Geo_rotate_geo(PG_FUNCTION_ARGS);
-PG_FUNCTION_INFO_V1(Geo_rotate_geo);
+PGDLLEXPORT Datum Geo_rotate_origin(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Geo_rotate_origin);
 /**
  * @ingroup mobilitydb_geo_base_transf
  * @brief Return a geometry rotated counter-clockwise around a point geometry
@@ -689,12 +711,12 @@ PG_FUNCTION_INFO_V1(Geo_rotate_geo);
  * @altsqlfn geoRotate()
  */
 Datum
-Geo_rotate_geo(PG_FUNCTION_ARGS)
+Geo_rotate_origin(PG_FUNCTION_ARGS)
 {
   GSERIALIZED *gs = PG_GETARG_GSERIALIZED_P(0);
   double angle = PG_GETARG_FLOAT8(1);
   GSERIALIZED *origin = PG_GETARG_GSERIALIZED_P(2);
-  GSERIALIZED *result = geo_rotate_geo(gs, angle, origin);
+  GSERIALIZED *result = geo_rotate_origin(gs, angle, origin);
   PG_FREE_IF_COPY(gs, 0);
   PG_FREE_IF_COPY(origin, 2);
   PG_RETURN_GSERIALIZED_P(result);
@@ -1314,7 +1336,6 @@ Tgeo_minus_geom(PG_FUNCTION_ARGS)
 /*****************************************************************************/
 
 /**
- * @ingroup mobilitydb_geo_restrict
  * @brief Return a temporal geo restricted to a spatiotemporal box
  * @sqlfn atStbox()
  */

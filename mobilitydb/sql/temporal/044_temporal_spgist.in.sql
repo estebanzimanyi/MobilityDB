@@ -135,6 +135,14 @@ CREATE OPERATOR CLASS tbox_quadtree_ops
   OPERATOR  31    #&> (tbox, tint),
   OPERATOR  31    #&> (tbox, tbigint),
   OPERATOR  31    #&> (tbox, tfloat),
+  -- ever overlaps
+  OPERATOR  36    ?&& (tbox, tint),
+  OPERATOR  36    ?&& (tbox, tbigint),
+  OPERATOR  36    ?&& (tbox, tfloat),
+  -- always overlaps
+  OPERATOR  37    %&& (tbox, tint),
+  OPERATOR  37    %&& (tbox, tbigint),
+  OPERATOR  37    %&& (tbox, tfloat),
   -- functions
   FUNCTION  1  tbox_spgist_config(internal, internal),
   FUNCTION  2  tbox_quadtree_choose(internal, internal),
@@ -234,6 +242,14 @@ CREATE OPERATOR CLASS tbox_kdtree_ops
   OPERATOR  31    #&> (tbox, tint),
   OPERATOR  31    #&> (tbox, tbigint),
   OPERATOR  31    #&> (tbox, tfloat),
+  -- ever overlaps
+  OPERATOR  36    ?&& (tbox, tint),
+  OPERATOR  36    ?&& (tbox, tbigint),
+  OPERATOR  36    ?&& (tbox, tfloat),
+  -- always overlaps
+  OPERATOR  37    %&& (tbox, tint),
+  OPERATOR  37    %&& (tbox, tbigint),
+  OPERATOR  37    %&& (tbox, tfloat),
   -- functions
   FUNCTION  1  tbox_spgist_config(internal, internal),
   FUNCTION  2  tbox_kdtree_choose(internal, internal),
@@ -257,31 +273,46 @@ CREATE OPERATOR CLASS tbool_quadtree_ops
   DEFAULT FOR TYPE tbool USING spgist AS
   -- overlaps
   OPERATOR  3    && (tbool, tstzspan),
+  OPERATOR  3    && (tbool, tstzspanset),
   OPERATOR  3    && (tbool, tbool),
   -- same
   OPERATOR  6    ~= (tbool, tstzspan),
+  OPERATOR  6    ~= (tbool, tstzspanset),
   OPERATOR  6    ~= (tbool, tbool),
   -- contains
   OPERATOR  7    @> (tbool, tstzspan),
+  OPERATOR  7    @> (tbool, tstzspanset),
   OPERATOR  7    @> (tbool, tbool),
   -- contained by
   OPERATOR  8    <@ (tbool, tstzspan),
+  OPERATOR  8    <@ (tbool, tstzspanset),
   OPERATOR  8    <@ (tbool, tbool),
   -- adjacent
   OPERATOR  17    -|- (tbool, tstzspan),
+  OPERATOR  17    -|- (tbool, tstzspanset),
   OPERATOR  17    -|- (tbool, tbool),
   -- overlaps or before
   OPERATOR  28    &<# (tbool, tstzspan),
+  OPERATOR  28    &<# (tbool, tstzspanset),
   OPERATOR  28    &<# (tbool, tbool),
   -- strictly before
   OPERATOR  29    <<# (tbool, tstzspan),
+  OPERATOR  29    <<# (tbool, tstzspanset),
   OPERATOR  29    <<# (tbool, tbool),
   -- strictly after
   OPERATOR  30    #>> (tbool, tstzspan),
+  OPERATOR  30    #>> (tbool, tstzspanset),
   OPERATOR  30    #>> (tbool, tbool),
   -- overlaps or after
   OPERATOR  31    #&> (tbool, tstzspan),
+  OPERATOR  31    #&> (tbool, tstzspanset),
   OPERATOR  31    #&> (tbool, tbool),
+  -- ever overlaps
+  OPERATOR  36    ?&& (tbool, tstzspan),
+  OPERATOR  36    ?&& (tbool, tstzspanset),
+  -- always overlaps
+  OPERATOR  37    %&& (tbool, tstzspan),
+  OPERATOR  37    %&& (tbool, tstzspanset),
   -- functions
   FUNCTION  1 tstzspan_spgist_config(internal, internal),
   FUNCTION  2 span_quadtree_choose(internal, internal),
@@ -299,31 +330,46 @@ CREATE OPERATOR CLASS tbool_kdtree_ops
   FOR TYPE tbool USING spgist AS
   -- overlaps
   OPERATOR  3    && (tbool, tstzspan),
+  OPERATOR  3    && (tbool, tstzspanset),
   OPERATOR  3    && (tbool, tbool),
   -- same
   OPERATOR  6    ~= (tbool, tstzspan),
+  OPERATOR  6    ~= (tbool, tstzspanset),
   OPERATOR  6    ~= (tbool, tbool),
   -- contains
   OPERATOR  7    @> (tbool, tstzspan),
+  OPERATOR  7    @> (tbool, tstzspanset),
   OPERATOR  7    @> (tbool, tbool),
   -- contained by
   OPERATOR  8    <@ (tbool, tstzspan),
+  OPERATOR  8    <@ (tbool, tstzspanset),
   OPERATOR  8    <@ (tbool, tbool),
   -- adjacent
   OPERATOR  17    -|- (tbool, tstzspan),
+  OPERATOR  17    -|- (tbool, tstzspanset),
   OPERATOR  17    -|- (tbool, tbool),
   -- overlaps or before
   OPERATOR  28    &<# (tbool, tstzspan),
+  OPERATOR  28    &<# (tbool, tstzspanset),
   OPERATOR  28    &<# (tbool, tbool),
   -- strictly before
   OPERATOR  29    <<# (tbool, tstzspan),
+  OPERATOR  29    <<# (tbool, tstzspanset),
   OPERATOR  29    <<# (tbool, tbool),
   -- strictly after
   OPERATOR  30    #>> (tbool, tstzspan),
+  OPERATOR  30    #>> (tbool, tstzspanset),
   OPERATOR  30    #>> (tbool, tbool),
   -- overlaps or after
   OPERATOR  31    #&> (tbool, tstzspan),
+  OPERATOR  31    #&> (tbool, tstzspanset),
   OPERATOR  31    #&> (tbool, tbool),
+  -- ever overlaps
+  OPERATOR  36    ?&& (tbool, tstzspan),
+  OPERATOR  36    ?&& (tbool, tstzspanset),
+  -- always overlaps
+  OPERATOR  37    %&& (tbool, tstzspan),
+  OPERATOR  37    %&& (tbool, tstzspanset),
   -- functions
   FUNCTION  1 tstzspan_spgist_config(internal, internal),
   FUNCTION  2 span_kdtree_choose(internal, internal),
@@ -349,6 +395,7 @@ CREATE OPERATOR CLASS tint_quadtree_ops
   OPERATOR  2    &< (tint, tint),
   -- overlaps
   OPERATOR  3    && (tint, tstzspan),
+  OPERATOR  3    && (tint, tstzspanset),
   OPERATOR  3    && (tint, intspan),
   OPERATOR  3    && (tint, tbox),
   OPERATOR  3    && (tint, tint),
@@ -362,21 +409,25 @@ CREATE OPERATOR CLASS tint_quadtree_ops
   OPERATOR  5    >> (tint, tint),
   -- same
   OPERATOR  6    ~= (tint, tstzspan),
+  OPERATOR  6    ~= (tint, tstzspanset),
   OPERATOR  6    ~= (tint, intspan),
   OPERATOR  6    ~= (tint, tbox),
   OPERATOR  6    ~= (tint, tint),
   -- contains
   OPERATOR  7    @> (tint, tstzspan),
+  OPERATOR  7    @> (tint, tstzspanset),
   OPERATOR  7    @> (tint, intspan),
   OPERATOR  7    @> (tint, tbox),
   OPERATOR  7    @> (tint, tint),
   -- contained by
   OPERATOR  8    <@ (tint, tstzspan),
+  OPERATOR  8    <@ (tint, tstzspanset),
   OPERATOR  8    <@ (tint, intspan),
   OPERATOR  8    <@ (tint, tbox),
   OPERATOR  8    <@ (tint, tint),
   -- adjacent
   OPERATOR  17    -|- (tint, tstzspan),
+  OPERATOR  17    -|- (tint, tstzspanset),
   OPERATOR  17    -|- (tint, intspan),
   OPERATOR  17    -|- (tint, tbox),
   OPERATOR  17    -|- (tint, tint),
@@ -386,20 +437,28 @@ CREATE OPERATOR CLASS tint_quadtree_ops
   OPERATOR  25    |=| (tint, tint) FOR ORDER BY pg_catalog.float_ops,
   -- overlaps or before
   OPERATOR  28    &<# (tint, tstzspan),
+  OPERATOR  28    &<# (tint, tstzspanset),
   OPERATOR  28    &<# (tint, tbox),
   OPERATOR  28    &<# (tint, tint),
   -- strictly before
   OPERATOR  29    <<# (tint, tstzspan),
+  OPERATOR  29    <<# (tint, tstzspanset),
   OPERATOR  29    <<# (tint, tbox),
   OPERATOR  29    <<# (tint, tint),
   -- strictly after
   OPERATOR  30    #>> (tint, tstzspan),
+  OPERATOR  30    #>> (tint, tstzspanset),
   OPERATOR  30    #>> (tint, tbox),
   OPERATOR  30    #>> (tint, tint),
   -- overlaps or after
   OPERATOR  31    #&> (tint, tstzspan),
+  OPERATOR  31    #&> (tint, tstzspanset),
   OPERATOR  31    #&> (tint, tbox),
   OPERATOR  31    #&> (tint, tint),
+  -- ever overlaps
+  OPERATOR  36    ?&& (tint, tbox),
+  -- always overlaps
+  OPERATOR  37    %&& (tint, tbox),
   -- functions
   FUNCTION  1 tbox_spgist_config(internal, internal),
   FUNCTION  2 tbox_quadtree_choose(internal, internal),
@@ -425,6 +484,7 @@ CREATE OPERATOR CLASS tint_kdtree_ops
   OPERATOR  2    &< (tint, tint),
   -- overlaps
   OPERATOR  3    && (tint, tstzspan),
+  OPERATOR  3    && (tint, tstzspanset),
   OPERATOR  3    && (tint, intspan),
   OPERATOR  3    && (tint, tbox),
   OPERATOR  3    && (tint, tint),
@@ -438,21 +498,25 @@ CREATE OPERATOR CLASS tint_kdtree_ops
   OPERATOR  5    >> (tint, tint),
   -- same
   OPERATOR  6    ~= (tint, tstzspan),
+  OPERATOR  6    ~= (tint, tstzspanset),
   OPERATOR  6    ~= (tint, intspan),
   OPERATOR  6    ~= (tint, tbox),
   OPERATOR  6    ~= (tint, tint),
   -- contains
   OPERATOR  7    @> (tint, tstzspan),
+  OPERATOR  7    @> (tint, tstzspanset),
   OPERATOR  7    @> (tint, intspan),
   OPERATOR  7    @> (tint, tbox),
   OPERATOR  7    @> (tint, tint),
   -- contained by
   OPERATOR  8    <@ (tint, tstzspan),
+  OPERATOR  8    <@ (tint, tstzspanset),
   OPERATOR  8    <@ (tint, intspan),
   OPERATOR  8    <@ (tint, tbox),
   OPERATOR  8    <@ (tint, tint),
   -- adjacent
   OPERATOR  17    -|- (tint, tstzspan),
+  OPERATOR  17    -|- (tint, tstzspanset),
   OPERATOR  17    -|- (tint, intspan),
   OPERATOR  17    -|- (tint, tbox),
   OPERATOR  17    -|- (tint, tint),
@@ -462,20 +526,28 @@ CREATE OPERATOR CLASS tint_kdtree_ops
   OPERATOR  25    |=| (tint, tint) FOR ORDER BY pg_catalog.float_ops,
   -- overlaps or before
   OPERATOR  28    &<# (tint, tstzspan),
+  OPERATOR  28    &<# (tint, tstzspanset),
   OPERATOR  28    &<# (tint, tbox),
   OPERATOR  28    &<# (tint, tint),
   -- strictly before
   OPERATOR  29    <<# (tint, tstzspan),
+  OPERATOR  29    <<# (tint, tstzspanset),
   OPERATOR  29    <<# (tint, tbox),
   OPERATOR  29    <<# (tint, tint),
   -- strictly after
   OPERATOR  30    #>> (tint, tstzspan),
+  OPERATOR  30    #>> (tint, tstzspanset),
   OPERATOR  30    #>> (tint, tbox),
   OPERATOR  30    #>> (tint, tint),
   -- overlaps or after
   OPERATOR  31    #&> (tint, tstzspan),
+  OPERATOR  31    #&> (tint, tstzspanset),
   OPERATOR  31    #&> (tint, tbox),
   OPERATOR  31    #&> (tint, tint),
+  -- ever overlaps
+  OPERATOR  36    ?&& (tint, tbox),
+  -- always overlaps
+  OPERATOR  37    %&& (tint, tbox),
   -- functions
   FUNCTION  1 tbox_spgist_config(internal, internal),
   FUNCTION  2 tbox_kdtree_choose(internal, internal),
@@ -501,6 +573,7 @@ CREATE OPERATOR CLASS tbigint_quadtree_ops
   OPERATOR  2    &< (tbigint, tbigint),
   -- overlaps
   OPERATOR  3    && (tbigint, tstzspan),
+  OPERATOR  3    && (tbigint, tstzspanset),
   OPERATOR  3    && (tbigint, bigintspan),
   OPERATOR  3    && (tbigint, tbox),
   OPERATOR  3    && (tbigint, tbigint),
@@ -514,21 +587,25 @@ CREATE OPERATOR CLASS tbigint_quadtree_ops
   OPERATOR  5    >> (tbigint, tbigint),
   -- same
   OPERATOR  6    ~= (tbigint, tstzspan),
+  OPERATOR  6    ~= (tbigint, tstzspanset),
   OPERATOR  6    ~= (tbigint, bigintspan),
   OPERATOR  6    ~= (tbigint, tbox),
   OPERATOR  6    ~= (tbigint, tbigint),
   -- contains
   OPERATOR  7    @> (tbigint, tstzspan),
+  OPERATOR  7    @> (tbigint, tstzspanset),
   OPERATOR  7    @> (tbigint, bigintspan),
   OPERATOR  7    @> (tbigint, tbox),
   OPERATOR  7    @> (tbigint, tbigint),
   -- contained by
   OPERATOR  8    <@ (tbigint, tstzspan),
+  OPERATOR  8    <@ (tbigint, tstzspanset),
   OPERATOR  8    <@ (tbigint, bigintspan),
   OPERATOR  8    <@ (tbigint, tbox),
   OPERATOR  8    <@ (tbigint, tbigint),
   -- adjacent
   OPERATOR  17    -|- (tbigint, tstzspan),
+  OPERATOR  17    -|- (tbigint, tstzspanset),
   OPERATOR  17    -|- (tbigint, bigintspan),
   OPERATOR  17    -|- (tbigint, tbox),
   OPERATOR  17    -|- (tbigint, tbigint),
@@ -538,20 +615,28 @@ CREATE OPERATOR CLASS tbigint_quadtree_ops
   OPERATOR  25    |=| (tbigint, tbigint) FOR ORDER BY pg_catalog.float_ops,
   -- overlaps or before
   OPERATOR  28    &<# (tbigint, tstzspan),
+  OPERATOR  28    &<# (tbigint, tstzspanset),
   OPERATOR  28    &<# (tbigint, tbox),
   OPERATOR  28    &<# (tbigint, tbigint),
   -- strictly before
   OPERATOR  29    <<# (tbigint, tstzspan),
+  OPERATOR  29    <<# (tbigint, tstzspanset),
   OPERATOR  29    <<# (tbigint, tbox),
   OPERATOR  29    <<# (tbigint, tbigint),
   -- strictly after
   OPERATOR  30    #>> (tbigint, tstzspan),
+  OPERATOR  30    #>> (tbigint, tstzspanset),
   OPERATOR  30    #>> (tbigint, tbox),
   OPERATOR  30    #>> (tbigint, tbigint),
   -- overlaps or after
   OPERATOR  31    #&> (tbigint, tstzspan),
+  OPERATOR  31    #&> (tbigint, tstzspanset),
   OPERATOR  31    #&> (tbigint, tbox),
   OPERATOR  31    #&> (tbigint, tbigint),
+  -- ever overlaps
+  OPERATOR  36    ?&& (tbigint, tbox),
+  -- always overlaps
+  OPERATOR  37    %&& (tbigint, tbox),
   -- functions
   FUNCTION  1 tbox_spgist_config(internal, internal),
   FUNCTION  2 tbox_quadtree_choose(internal, internal),
@@ -577,6 +662,7 @@ CREATE OPERATOR CLASS tbigint_kdtree_ops
   OPERATOR  2    &< (tbigint, tbigint),
   -- overlaps
   OPERATOR  3    && (tbigint, tstzspan),
+  OPERATOR  3    && (tbigint, tstzspanset),
   OPERATOR  3    && (tbigint, bigintspan),
   OPERATOR  3    && (tbigint, tbox),
   OPERATOR  3    && (tbigint, tbigint),
@@ -590,21 +676,25 @@ CREATE OPERATOR CLASS tbigint_kdtree_ops
   OPERATOR  5    >> (tbigint, tbigint),
   -- same
   OPERATOR  6    ~= (tbigint, tstzspan),
+  OPERATOR  6    ~= (tbigint, tstzspanset),
   OPERATOR  6    ~= (tbigint, bigintspan),
   OPERATOR  6    ~= (tbigint, tbox),
   OPERATOR  6    ~= (tbigint, tbigint),
   -- contains
   OPERATOR  7    @> (tbigint, tstzspan),
+  OPERATOR  7    @> (tbigint, tstzspanset),
   OPERATOR  7    @> (tbigint, bigintspan),
   OPERATOR  7    @> (tbigint, tbox),
   OPERATOR  7    @> (tbigint, tbigint),
   -- contained by
   OPERATOR  8    <@ (tbigint, tstzspan),
+  OPERATOR  8    <@ (tbigint, tstzspanset),
   OPERATOR  8    <@ (tbigint, bigintspan),
   OPERATOR  8    <@ (tbigint, tbox),
   OPERATOR  8    <@ (tbigint, tbigint),
   -- adjacent
   OPERATOR  17    -|- (tbigint, tstzspan),
+  OPERATOR  17    -|- (tbigint, tstzspanset),
   OPERATOR  17    -|- (tbigint, bigintspan),
   OPERATOR  17    -|- (tbigint, tbox),
   OPERATOR  17    -|- (tbigint, tbigint),
@@ -614,20 +704,28 @@ CREATE OPERATOR CLASS tbigint_kdtree_ops
   OPERATOR  25    |=| (tbigint, tbigint) FOR ORDER BY pg_catalog.float_ops,
   -- overlaps or before
   OPERATOR  28    &<# (tbigint, tstzspan),
+  OPERATOR  28    &<# (tbigint, tstzspanset),
   OPERATOR  28    &<# (tbigint, tbox),
   OPERATOR  28    &<# (tbigint, tbigint),
   -- strictly before
   OPERATOR  29    <<# (tbigint, tstzspan),
+  OPERATOR  29    <<# (tbigint, tstzspanset),
   OPERATOR  29    <<# (tbigint, tbox),
   OPERATOR  29    <<# (tbigint, tbigint),
   -- strictly after
   OPERATOR  30    #>> (tbigint, tstzspan),
+  OPERATOR  30    #>> (tbigint, tstzspanset),
   OPERATOR  30    #>> (tbigint, tbox),
   OPERATOR  30    #>> (tbigint, tbigint),
   -- overlaps or after
   OPERATOR  31    #&> (tbigint, tstzspan),
+  OPERATOR  31    #&> (tbigint, tstzspanset),
   OPERATOR  31    #&> (tbigint, tbox),
   OPERATOR  31    #&> (tbigint, tbigint),
+  -- ever overlaps
+  OPERATOR  36    ?&& (tbigint, tbox),
+  -- always overlaps
+  OPERATOR  37    %&& (tbigint, tbox),
   -- functions
   FUNCTION  1 tbox_spgist_config(internal, internal),
   FUNCTION  2 tbox_kdtree_choose(internal, internal),
@@ -653,6 +751,7 @@ CREATE OPERATOR CLASS tfloat_quadtree_ops
   OPERATOR  2    &< (tfloat, tfloat),
   -- overlaps
   OPERATOR  3    && (tfloat, tstzspan),
+  OPERATOR  3    && (tfloat, tstzspanset),
   OPERATOR  3    && (tfloat, floatspan),
   OPERATOR  3    && (tfloat, tbox),
   OPERATOR  3    && (tfloat, tfloat),
@@ -666,21 +765,25 @@ CREATE OPERATOR CLASS tfloat_quadtree_ops
   OPERATOR  5    >> (tfloat, tfloat),
   -- same
   OPERATOR  6    ~= (tfloat, tstzspan),
+  OPERATOR  6    ~= (tfloat, tstzspanset),
   OPERATOR  6    ~= (tfloat, floatspan),
   OPERATOR  6    ~= (tfloat, tbox),
   OPERATOR  6    ~= (tfloat, tfloat),
   -- contains
   OPERATOR  7    @> (tfloat, tstzspan),
+  OPERATOR  7    @> (tfloat, tstzspanset),
   OPERATOR  7    @> (tfloat, floatspan),
   OPERATOR  7    @> (tfloat, tbox),
   OPERATOR  7    @> (tfloat, tfloat),
   -- contained by
   OPERATOR  8    <@ (tfloat, tstzspan),
+  OPERATOR  8    <@ (tfloat, tstzspanset),
   OPERATOR  8    <@ (tfloat, floatspan),
   OPERATOR  8    <@ (tfloat, tbox),
   OPERATOR  8    <@ (tfloat, tfloat),
   -- adjacent
   OPERATOR  17    -|- (tfloat, tstzspan),
+  OPERATOR  17    -|- (tfloat, tstzspanset),
   OPERATOR  17    -|- (tfloat, floatspan),
   OPERATOR  17    -|- (tfloat, tbox),
   OPERATOR  17    -|- (tfloat, tfloat),
@@ -690,20 +793,28 @@ CREATE OPERATOR CLASS tfloat_quadtree_ops
   OPERATOR  25    |=| (tfloat, tfloat) FOR ORDER BY pg_catalog.float_ops,
   -- overlaps or before
   OPERATOR  28    &<# (tfloat, tstzspan),
+  OPERATOR  28    &<# (tfloat, tstzspanset),
   OPERATOR  28    &<# (tfloat, tbox),
   OPERATOR  28    &<# (tfloat, tfloat),
   -- strictly before
   OPERATOR  29    <<# (tfloat, tstzspan),
+  OPERATOR  29    <<# (tfloat, tstzspanset),
   OPERATOR  29    <<# (tfloat, tbox),
   OPERATOR  29    <<# (tfloat, tfloat),
   -- strictly after
   OPERATOR  30    #>> (tfloat, tstzspan),
+  OPERATOR  30    #>> (tfloat, tstzspanset),
   OPERATOR  30    #>> (tfloat, tbox),
   OPERATOR  30    #>> (tfloat, tfloat),
   -- overlaps or after
   OPERATOR  31    #&> (tfloat, tstzspan),
+  OPERATOR  31    #&> (tfloat, tstzspanset),
   OPERATOR  31    #&> (tfloat, tbox),
   OPERATOR  31    #&> (tfloat, tfloat),
+  -- ever overlaps
+  OPERATOR  36    ?&& (tfloat, tbox),
+  -- always overlaps
+  OPERATOR  37    %&& (tfloat, tbox),
   -- functions
   FUNCTION  1 tbox_spgist_config(internal, internal),
   FUNCTION  2 tbox_quadtree_choose(internal, internal),
@@ -729,6 +840,7 @@ CREATE OPERATOR CLASS tfloat_kdtree_ops
   OPERATOR  2    &< (tfloat, tfloat),
   -- overlaps
   OPERATOR  3    && (tfloat, tstzspan),
+  OPERATOR  3    && (tfloat, tstzspanset),
   OPERATOR  3    && (tfloat, floatspan),
   OPERATOR  3    && (tfloat, tbox),
   OPERATOR  3    && (tfloat, tfloat),
@@ -742,21 +854,25 @@ CREATE OPERATOR CLASS tfloat_kdtree_ops
   OPERATOR  5    >> (tfloat, tfloat),
   -- same
   OPERATOR  6    ~= (tfloat, tstzspan),
+  OPERATOR  6    ~= (tfloat, tstzspanset),
   OPERATOR  6    ~= (tfloat, floatspan),
   OPERATOR  6    ~= (tfloat, tbox),
   OPERATOR  6    ~= (tfloat, tfloat),
   -- contains
   OPERATOR  7    @> (tfloat, tstzspan),
+  OPERATOR  7    @> (tfloat, tstzspanset),
   OPERATOR  7    @> (tfloat, floatspan),
   OPERATOR  7    @> (tfloat, tbox),
   OPERATOR  7    @> (tfloat, tfloat),
   -- contained by
   OPERATOR  8    <@ (tfloat, tstzspan),
+  OPERATOR  8    <@ (tfloat, tstzspanset),
   OPERATOR  8    <@ (tfloat, floatspan),
   OPERATOR  8    <@ (tfloat, tbox),
   OPERATOR  8    <@ (tfloat, tfloat),
   -- adjacent
   OPERATOR  17    -|- (tfloat, tstzspan),
+  OPERATOR  17    -|- (tfloat, tstzspanset),
   OPERATOR  17    -|- (tfloat, floatspan),
   OPERATOR  17    -|- (tfloat, tbox),
   OPERATOR  17    -|- (tfloat, tfloat),
@@ -766,20 +882,28 @@ CREATE OPERATOR CLASS tfloat_kdtree_ops
   OPERATOR  25    |=| (tfloat, tfloat) FOR ORDER BY pg_catalog.float_ops,
   -- overlaps or before
   OPERATOR  28    &<# (tfloat, tstzspan),
+  OPERATOR  28    &<# (tfloat, tstzspanset),
   OPERATOR  28    &<# (tfloat, tbox),
   OPERATOR  28    &<# (tfloat, tfloat),
   -- strictly before
   OPERATOR  29    <<# (tfloat, tstzspan),
+  OPERATOR  29    <<# (tfloat, tstzspanset),
   OPERATOR  29    <<# (tfloat, tbox),
   OPERATOR  29    <<# (tfloat, tfloat),
   -- strictly after
   OPERATOR  30    #>> (tfloat, tstzspan),
+  OPERATOR  30    #>> (tfloat, tstzspanset),
   OPERATOR  30    #>> (tfloat, tbox),
   OPERATOR  30    #>> (tfloat, tfloat),
   -- overlaps or after
   OPERATOR  31    #&> (tfloat, tstzspan),
+  OPERATOR  31    #&> (tfloat, tstzspanset),
   OPERATOR  31    #&> (tfloat, tbox),
   OPERATOR  31    #&> (tfloat, tfloat),
+  -- ever overlaps
+  OPERATOR  36    ?&& (tfloat, tbox),
+  -- always overlaps
+  OPERATOR  37    %&& (tfloat, tbox),
   -- functions
   FUNCTION  1 tbox_spgist_config(internal, internal),
   FUNCTION  2 tbox_kdtree_choose(internal, internal),
@@ -797,31 +921,46 @@ CREATE OPERATOR CLASS ttext_quadtree_ops
   DEFAULT FOR TYPE ttext USING spgist AS
   -- overlaps
   OPERATOR  3    && (ttext, tstzspan),
+  OPERATOR  3    && (ttext, tstzspanset),
   OPERATOR  3    && (ttext, ttext),
   -- same
   OPERATOR  6    ~= (ttext, tstzspan),
+  OPERATOR  6    ~= (ttext, tstzspanset),
   OPERATOR  6    ~= (ttext, ttext),
   -- contains
   OPERATOR  7    @> (ttext, tstzspan),
+  OPERATOR  7    @> (ttext, tstzspanset),
   OPERATOR  7    @> (ttext, ttext),
   -- contained by
   OPERATOR  8    <@ (ttext, tstzspan),
+  OPERATOR  8    <@ (ttext, tstzspanset),
   OPERATOR  8    <@ (ttext, ttext),
   -- adjacent
   OPERATOR  17    -|- (ttext, tstzspan),
+  OPERATOR  17    -|- (ttext, tstzspanset),
   OPERATOR  17    -|- (ttext, ttext),
   -- overlaps or before
   OPERATOR  28    &<# (ttext, tstzspan),
+  OPERATOR  28    &<# (ttext, tstzspanset),
   OPERATOR  28    &<# (ttext, ttext),
   -- strictly before
   OPERATOR  29    <<# (ttext, tstzspan),
+  OPERATOR  29    <<# (ttext, tstzspanset),
   OPERATOR  29    <<# (ttext, ttext),
   -- strictly after
   OPERATOR  30    #>> (ttext, tstzspan),
+  OPERATOR  30    #>> (ttext, tstzspanset),
   OPERATOR  30    #>> (ttext, ttext),
   -- overlaps or after
   OPERATOR  31    #&> (ttext, tstzspan),
+  OPERATOR  31    #&> (ttext, tstzspanset),
   OPERATOR  31    #&> (ttext, ttext),
+  -- ever overlaps
+  OPERATOR  36    ?&& (ttext, tstzspan),
+  OPERATOR  36    ?&& (ttext, tstzspanset),
+  -- always overlaps
+  OPERATOR  37    %&& (ttext, tstzspan),
+  OPERATOR  37    %&& (ttext, tstzspanset),
   -- functions
   FUNCTION  1 tstzspan_spgist_config(internal, internal),
   FUNCTION  2 span_quadtree_choose(internal, internal),
@@ -839,31 +978,46 @@ CREATE OPERATOR CLASS ttext_kdtree_ops
   FOR TYPE ttext USING spgist AS
   -- overlaps
   OPERATOR  3    && (ttext, tstzspan),
+  OPERATOR  3    && (ttext, tstzspanset),
   OPERATOR  3    && (ttext, ttext),
   -- same
   OPERATOR  6    ~= (ttext, tstzspan),
+  OPERATOR  6    ~= (ttext, tstzspanset),
   OPERATOR  6    ~= (ttext, ttext),
   -- contains
   OPERATOR  7    @> (ttext, tstzspan),
+  OPERATOR  7    @> (ttext, tstzspanset),
   OPERATOR  7    @> (ttext, ttext),
   -- contained by
   OPERATOR  8    <@ (ttext, tstzspan),
+  OPERATOR  8    <@ (ttext, tstzspanset),
   OPERATOR  8    <@ (ttext, ttext),
   -- adjacent
   OPERATOR  17    -|- (ttext, tstzspan),
+  OPERATOR  17    -|- (ttext, tstzspanset),
   OPERATOR  17    -|- (ttext, ttext),
   -- overlaps or before
   OPERATOR  28    &<# (ttext, tstzspan),
+  OPERATOR  28    &<# (ttext, tstzspanset),
   OPERATOR  28    &<# (ttext, ttext),
   -- strictly before
   OPERATOR  29    <<# (ttext, tstzspan),
+  OPERATOR  29    <<# (ttext, tstzspanset),
   OPERATOR  29    <<# (ttext, ttext),
   -- strictly after
   OPERATOR  30    #>> (ttext, tstzspan),
+  OPERATOR  30    #>> (ttext, tstzspanset),
   OPERATOR  30    #>> (ttext, ttext),
   -- overlaps or after
   OPERATOR  31    #&> (ttext, tstzspan),
+  OPERATOR  31    #&> (ttext, tstzspanset),
   OPERATOR  31    #&> (ttext, ttext),
+  -- ever overlaps
+  OPERATOR  36    ?&& (ttext, tstzspan),
+  OPERATOR  36    ?&& (ttext, tstzspanset),
+  -- always overlaps
+  OPERATOR  37    %&& (ttext, tstzspan),
+  OPERATOR  37    %&& (ttext, tstzspanset),
   -- functions
   FUNCTION  1 tstzspan_spgist_config(internal, internal),
   FUNCTION  2 span_kdtree_choose(internal, internal),

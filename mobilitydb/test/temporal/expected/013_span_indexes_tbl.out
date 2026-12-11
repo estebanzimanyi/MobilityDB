@@ -1,0 +1,205 @@
+-- This test creates its indexes on copies of the tables of the setup scripts,
+-- which hide those tables in its session: every test reads them, and an
+-- index on them would change the plans of the other tests.
+CREATE TEMP TABLE tbl_tstzspan_big AS TABLE tbl_tstzspan_big;
+CREATE TEMP TABLE tbl_tstzspanset_big AS TABLE tbl_tstzspanset_big;
+ANALYZE tbl_tstzspan_big, tbl_tstzspanset_big;
+-------------------------------------------------------------------------------
+-- File span_ops.c
+-- Tests of operators for span types.
+-------------------------------------------------------------------------------
+DROP INDEX IF EXISTS tbl_tstzspan_big_rtree_idx;
+NOTICE:  index "tbl_tstzspan_big_rtree_idx" does not exist, skipping
+DROP INDEX IF EXISTS tbl_tstzspanset_big_rtree_idx;
+NOTICE:  index "tbl_tstzspanset_big_rtree_idx" does not exist, skipping
+-------------------------------------------------------------------------------
+CREATE INDEX tbl_tstzspan_big_rtree_idx ON tbl_tstzspan_big USING GIST(t);
+CREATE INDEX tbl_tstzspanset_big_rtree_idx ON tbl_tstzspanset_big USING GIST(t);
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t @> timestamptz '2001-01-01';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t -|- timestamptz '2001-01-01';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t <<# timestamptz '2001-01-01';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t &<# timestamptz '2001-01-01';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t #>> timestamptz '2001-01-01';
+ count 
+-------
+ 10100
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t #&> timestamptz '2001-01-01';
+ count 
+-------
+ 10100
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t && tstzspan '[2001-06-01, 2001-07-01]';
+ count 
+-------
+   835
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t @> tstzspan '[2001-06-01, 2001-07-01]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t <@ tstzspan '[2001-06-01, 2001-07-01]';
+ count 
+-------
+   835
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t -|- tstzspan '[2001-06-01, 2001-07-01]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t <<# tstzspan '[2001-01-01, 2001-02-01]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t &<# tstzspan '[2001-01-01, 2001-02-01]';
+ count 
+-------
+   888
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t #>> tstzspan '[2001-11-01, 2001-12-01]';
+ count 
+-------
+   816
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t #&> tstzspan '[2001-11-01, 2001-12-01]';
+ count 
+-------
+  1650
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t && tstzspanset '{[2001-01-01, 2001-02-01]}';
+ count 
+-------
+   888
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t @> tstzspanset '{[2001-01-01, 2001-02-01]}';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t <@ tstzspanset '{[2001-01-01, 2001-02-01]}';
+ count 
+-------
+   888
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t -|- tstzspanset '{[2001-01-01, 2001-02-01]}';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t <<# tstzspanset '{[2001-01-01, 2001-02-01]}';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t &<# tstzspanset '{[2001-01-01, 2001-02-01]}';
+ count 
+-------
+   888
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t #>> tstzspanset '{[2001-01-01, 2001-02-01]}';
+ count 
+-------
+  9212
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspan_big WHERE t #&> tstzspanset '{[2001-01-01, 2001-02-01]}';
+ count 
+-------
+ 10100
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspanset_big WHERE t && tstzspan '[2001-01-01, 2001-02-01]';
+ count 
+-------
+   841
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspanset_big WHERE t @> tstzspan '[2001-01-01, 2001-02-01]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspanset_big WHERE t <@ tstzspan '[2001-01-01, 2001-02-01]';
+ count 
+-------
+   841
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspanset_big WHERE t <<# tstzspan '[2001-01-01, 2001-02-01]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspanset_big WHERE t &<# tstzspan '[2001-01-01, 2001-02-01]';
+ count 
+-------
+   841
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspanset_big WHERE t #>> tstzspan '[2001-01-01, 2001-02-01]';
+ count 
+-------
+  9259
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tstzspanset_big WHERE t #&> tstzspan '[2001-01-01, 2001-02-01]';
+ count 
+-------
+ 10100
+(1 row)
+
+DROP INDEX IF EXISTS tbl_tstzspan_big_rtree_idx;
+DROP INDEX IF EXISTS tbl_tstzspanset_big_rtree_idx;
+-------------------------------------------------------------------------------
+DROP TABLE IF EXISTS tbl_tstzspan_test;
+NOTICE:  table "tbl_tstzspan_test" does not exist, skipping
+CREATE TEMP TABLE tbl_tstzspan_test AS
+SELECT tstzspan '[2001-01-01,2001-01-02]';
+ANALYZE tbl_tstzspan_test;
+DELETE FROM tbl_tstzspan_test;
+INSERT INTO tbl_tstzspan_test
+SELECT NULL::tstzspan UNION SELECT NULL::tstzspan;
+ANALYZE tbl_tstzspan_test;
+DROP TABLE tbl_tstzspan_test;
+-------------------------------------------------------------------------------

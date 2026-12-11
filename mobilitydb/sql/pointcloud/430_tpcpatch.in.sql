@@ -422,17 +422,17 @@ CREATE FUNCTION pcid(tpcpatch)
 
 CREATE FUNCTION startNumPoints(tpcpatch)
   RETURNS integer
-  AS 'MODULE_PATHNAME', 'Tpcpatch_start_npoints'
+  AS 'MODULE_PATHNAME', 'Tpcpatch_start_num_points'
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE FUNCTION endNumPoints(tpcpatch)
   RETURNS integer
-  AS 'MODULE_PATHNAME', 'Tpcpatch_end_npoints'
+  AS 'MODULE_PATHNAME', 'Tpcpatch_end_num_points'
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE FUNCTION numPoints(tpcpatch)
   RETURNS bigint
-  AS 'MODULE_PATHNAME', 'Tpcpatch_npoints'
+  AS 'MODULE_PATHNAME', 'Tpcpatch_num_points'
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 -- Swath: the region of the plane the patches sweep, the union of the convex
@@ -478,16 +478,18 @@ CREATE FUNCTION tpcpatchInst(tpcpatch)
   RETURNS tpcpatch
   AS 'MODULE_PATHNAME', 'Temporal_as_tinstant'
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
--- The function is not strict
-CREATE FUNCTION tpcpatchSeq(tpcpatch, text DEFAULT NULL)
+CREATE FUNCTION tpcpatchSeq(tpcpatch)
   RETURNS tpcpatch
   AS 'MODULE_PATHNAME', 'Temporal_as_tsequence'
-  LANGUAGE C IMMUTABLE PARALLEL SAFE;
--- The function is not strict
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION tpcpatchSeq(tpcpatch, text)
+  RETURNS tpcpatch
+  AS 'MODULE_PATHNAME', 'Temporal_as_tsequence'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 CREATE FUNCTION tpcpatchSeqSet(tpcpatch)
   RETURNS tpcpatch
   AS 'MODULE_PATHNAME', 'Temporal_as_tsequenceset'
-  LANGUAGE C IMMUTABLE PARALLEL SAFE;
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE FUNCTION setInterp(tpcpatch, text)
   RETURNS tpcpatch
@@ -507,6 +509,24 @@ CREATE FUNCTION scaleTime(tpcpatch, interval)
 CREATE FUNCTION shiftScaleTime(tpcpatch, interval, interval)
   RETURNS tpcpatch
   AS 'MODULE_PATHNAME', 'Temporal_shift_scale_time'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION occurrence(tpcpatch, ref timestamptz, origin timestamptz)
+  RETURNS tpcpatch
+  AS 'MODULE_PATHNAME', 'Temporal_occurrence'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION occurrenceOrigins(tpcpatch, ref timestamptz, origins tstzset,
+  period tstzspan)
+  RETURNS tstzset
+  AS 'MODULE_PATHNAME', 'Temporal_occurrence_origins'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION occurrences(tpcpatch, ref timestamptz, origins tstzset,
+  period tstzspan)
+  RETURNS TABLE(origin timestamptz, occurrence tpcpatch)
+  AS 'MODULE_PATHNAME', 'Temporal_occurrences'
+  SUPPORT temporal_occurrences_supportfn
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE FUNCTION tsample(tpcpatch, duration interval,

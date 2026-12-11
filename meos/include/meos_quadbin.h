@@ -52,6 +52,14 @@
 #include <meos.h>
 #include <meos_geo.h>
 
+/* The functions declared below are the MEOS API, which the MobilityDB
+ * extension exports as libmeos does, so that another extension loaded in the
+ * backend can call them; every other function of the extension stays hidden */
+#if defined(__GNUC__) && ! defined(_WIN32) && ! defined(__CYGWIN__)
+#pragma GCC visibility push(default)
+#endif
+
+
 /*****************************************************************************
  * Definitions
  *****************************************************************************/
@@ -158,9 +166,9 @@ extern uint32_t quadbin_get_resolution(Quadbin cell);
 
 /* Hierarchy */
 
-extern Quadbin quadbin_cell_to_parent(Quadbin cell, uint32_t parent_resolution);
+extern Quadbin quadbin_cell_to_parent(Quadbin cell, uint32_t resolution);
 extern Quadbin *quadbin_cell_to_children(Quadbin cell,
-  uint32_t children_resolution, int *count);
+  uint32_t resolution, int *count);
 extern Quadbin quadbin_cell_sibling(Quadbin cell, const char *direction);
 
 /* Grid traversal */
@@ -180,7 +188,9 @@ extern Set *geo_to_quadbin_set(const GSERIALIZED *gs, int32 resolution);
 extern GSERIALIZED *quadbin_cell_to_geompoint(Quadbin cell);
 extern GSERIALIZED *quadbin_cell_to_geom(Quadbin cell);
 extern int ever_eq_quadbinset_tquadbin(const Set *cells, const Temporal *tqb);
+extern int always_eq_quadbinset_tquadbin(const Set *cells, const Temporal *tqb);
 extern int ever_eq_tquadbin_quadbinset(const Temporal *tqb, const Set *cells);
+extern int always_eq_tquadbin_quadbinset(const Temporal *tqb, const Set *cells);
 
 /* Bounding box */
 
@@ -205,7 +215,7 @@ extern char *quadbin_cell_to_quadkey(Quadbin cell, size_t *size_out);
 extern Set *quadbin_grid_disk(Quadbin origin, int k);
 extern Set *quadbinset_grid_disk(const Set *cells, int k);
 extern Set *quadbin_cell_to_children_set(Quadbin origin,
-  int children_resolution);
+  int resolution);
 extern Set *quadbinset_compact_cells(const Set *cells);
 extern Set *quadbinset_uncompact_cells(const Set *cells, int resolution);
 extern Set *quadbin_cell_to_cover(Quadbin cell, int resolution);
@@ -351,5 +361,9 @@ extern Temporal *tquadbin_grid_distance(const Temporal *origin,
 // extern Temporal *tquadbin_cell_area(const Temporal *temp);
 
 /*****************************************************************************/
+
+#if defined(__GNUC__) && ! defined(_WIN32) && ! defined(__CYGWIN__)
+#pragma GCC visibility pop
+#endif
 
 #endif /* __MEOS_QUADBIN_H__ */

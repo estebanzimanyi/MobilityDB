@@ -12,9 +12,10 @@
 
 | | |
 |---|---|
-| Version | v1.0.0 |
-| Scope | The numbers a MEOS or MobilityDB value holds, and the answer to an operation whose result exceeds them |
-| Reference | `meos/include/temporal/temporal.h` (`ensure_finite`, `ensure_finite_result`), `meos/src/geo/geo_funcs.c` (`ensure_finite_geo`) |
+| Version | v1.4.0 |
+| Scope | The numbers, timestamps and dates a MEOS or MobilityDB value holds, the answer to an operation whose result exceeds them, and the class of the error it raises |
+| Reference | `meos/include/temporal/temporal.h` (`ensure_finite`, `ensure_finite_result`, `ensure_finite_timestamptz`, `ensure_finite_date`), `meos/src/geo/geo_funcs.c` (`ensure_finite_geo`), `meos/src/temporal/meos_error.c` (`meos_errcode_sqlstate`) |
+| Reference, point clouds | `meos/src/pointcloud/pcpoint.c` (`ensure_finite_pcpoint`, `meos_pc_point_ensure_finite`), `meos/src/pointcloud/pcpatch.c` (`ensure_finite_pcpatch`) |
 
 ## 1. Scope and intent
 
@@ -51,15 +52,31 @@ An input holding a NaN or an infinity is refused, and no value is built.
 | float sets, float spans and span sets | every value and every bound |
 | `tbox` | the bounds of its value span |
 | `stbox`, `box3d` | every coordinate bound |
+| `tpcbox` | every coordinate bound |
 | temporal floats | every value |
 | geometries and geographies, the points of temporal points and geometries | every coordinate, X, Y, Z and M |
+| point cloud points and patches, the values of their sets and temporal values | every dimension of every point, as stored |
 | circular buffers | the centre and the radius |
 | poses and pose chains | the position and the orientation |
 | network points | the position on the route |
 | a C double argument of any public function | the argument itself |
 
-The timestamp inputs refuse `infinity` and `-infinity`: a `tstzspan`, a
-`tstzset` and a temporal value hold finite timestamps only.
+The time inputs refuse `infinity` and `-infinity` in the same way: a
+timestamp or a date that enters a value is finite.
+
+| value | timestamps and dates tested |
+|---|---|
+| `tstzset`, `tstzspan`, `tstzspanset` | every value and every bound |
+| `dateset`, `datespan`, `datespanset` | every value and every bound |
+| temporal values of every type | the timestamp of every instant |
+| `tbox`, `stbox` | the bounds of their time span |
+
+Every input of the table refuses them: the text, WKB, hex-WKB and MF-JSON
+readers, the constructors, the conversions from a timestamp or a date, and
+the set operations whose result holds the timestamp or the date given. A
+bare `timestamptz` or `date` keeps its infinities, as in PostgreSQL, and a
+predicate over one answers, since it builds no value:
+`tstzspan '[2001-01-01, 2001-01-02]' @> timestamptz 'infinity'` is false.
 
 ### 3.2 The error
 
@@ -71,6 +88,9 @@ error value (`NULL` for a pointer). The messages are:
 |---|---|
 | a number | `The value must be finite` |
 | a geometry | `The coordinates of a geometry must be finite` |
+| a point cloud point or patch | `The coordinates of a point cloud value must be finite` |
+| a timestamp | `The timestamp must be finite` |
+| a date | `The date must be finite` |
 
 In PostgreSQL the same messages are raised as an `ERROR`.
 
@@ -81,6 +101,12 @@ SELECT tfloat 'NaN@2001-01-01';
 -- ERROR:  The value must be finite
 SELECT tgeompoint 'POINT(1e400 1)@2001-01-01';
 -- ERROR:  The coordinates of a geometry must be finite
+SELECT tstzspan '[-infinity, 2001-01-01]';
+-- ERROR:  The timestamp must be finite
+SELECT datespan '[2001-01-01, infinity)';
+-- ERROR:  The date must be finite
+SELECT tfloat '1@infinity';
+-- ERROR:  The timestamp must be finite
 ```
 
 `1e400` is read as `+Infinity`, since it exceeds `DBL_MAX`.
@@ -90,8 +116,10 @@ SELECT tgeompoint 'POINT(1e400 1)@2001-01-01';
 A raster pixel holding a NaN or an infinity carries no value, as a pixel
 equal to the nodata value of its band does. The temporal value read from a
 raster along a trajectory therefore has no instant where the trajectory
-crosses such a pixel.
-
+crosses such a pixel, and the statistics of a band (`summaryStats` and
+`summaryStatsAgg`) are those of its other pixels: a band holding NaN, 2, 4,
+8, 16 and -0 counts five pixels summing to 30, and a band whose every pixel
+is NaN has no statistics.
 ## 4. Results
 
 ### 4.1 The rule
@@ -108,7 +136,8 @@ include the arithmetic of temporal floats, the sum of temporal floats, the
 delta, the integral and the exponential of a temporal float, the distance of
 two float spans, the distance of two circular buffers or geometries whose
 coordinates are near `±DBL_MAX`, the area, the volume and the perimeter of a
-box or a geometry, the expansion of a float box, a value tile, and the number
+box or a geometry, the expansion of a float box, a value tile, the sum of the
+pixels of a raster band (`summaryStats` and `summaryStatsAgg`), and the number
 of bins of a float span:
 
 ```sql
@@ -133,7 +162,11 @@ of centre `(0 0)` and radius `1e308`, the time-weighted average of
 is 0. The value of `[1e308@2001-01-01, -1e308@2001-01-03]` at `2001-01-02` is
 0, and the temporal average (`tavg`, `wavg`) and the temporal centroid
 (`tcentroid`) of values near `±DBL_MAX` are answered as well: the `tavg` of
-two temporal floats valued `1e308` is `1e308`. The rounding of `DBL_MAX` is
+two temporal floats valued `1e308` is `1e308`. The statistics of the pixels
+of a band are answered as well, `summaryStats` and `summaryStatsAgg` alike:
+the standard deviation of a band holding `-1.7e308` and `1.7e308` is
+`1.7e308`, and the sum of a band holding `1.7e308`, `1.7e308` and `-1.7e308`
+is `1.7e308`. The rounding of `DBL_MAX` is
 `DBL_MAX`, and the area of a box whose extent exceeds `DBL_MAX` while its area
 does not is answered:
 
@@ -147,18 +180,66 @@ SELECT area(stbox 'STBOX X((-1e308,0),(1e308,1e-10))');
 The length and the perimeter of a geometry are answered whatever the
 magnitudes of its coordinates, from the subnormal doubles to `±DBL_MAX`, and
 raise `value out of range` only where they exceed `DBL_MAX`. The area of a
-geometry is read scaled by a power of two where its coordinates lie outside
-`2^-500` to `2^500`; `geom_area` raises `MEOS_ERR_FEATURE_NOT_SUPPORTED` where
-that scaling is not exact, as for a geometry mixing coordinates near
-`DBL_MAX`, scaled by `2^-523`, with coordinates so small that this scaling
-rounds them:
+geometry of straight edges is the double nearest its exact value, a tie going
+to the even one, whatever the magnitudes of its coordinates, and raises
+`value out of range` only where it exceeds `DBL_MAX`: a triangle reaching from
+subnormal coordinates to `1e307` encloses `3.3118017121875465e-17`. The area
+of a geometry holding a circular arc, whose circular segments are not
+rationals of its coordinates, is read scaled by a power of two where its
+coordinates lie outside `2^-500` to `2^500`, and `geom_area` raises
+`MEOS_ERR_FEATURE_NOT_SUPPORTED` where that scaling is not exact:
 
 ```sql
 SELECT perimeter(stbox 'STBOX X((0,0),(5e-324,1e-323))') = 3e-323;
 -- t
+SELECT area(geometry 'Polygon((-2.4194e-319 -2.4194e-319,
+  1.584721628692562e+307 9.264240401570348e+307,
+  -2.41944e-319 -2.41964e-319,-2.4194e-319 -2.4194e-319))');
+-- 3.3118017121875465e-17
 ```
 
-### 4.3 A division by zero
+A coordinate of a point cloud point or patch is the value its dimension
+stores, read with the scale and the offset of the dimension, so a finite
+stored value a scale takes beyond `DBL_MAX` is refused where the value is
+built or read, with the same error: `pcpoint_make`, `pcpatch_make_coords`, the
+readers of `tpcpoint` and `tpcpatch`, and the temporal values, sets, boxes and
+patches made of a point or a patch pgPointCloud reads. Every coordinate of a
+point cloud value, and every bound of its box, is a finite double:
+
+```sql
+-- X and Y are integers at a scale of 1e308
+SELECT pcpoint(96, 1e308, 1.7e308);
+-- ERROR:  value out of range: overflow
+```
+
+The integers follow the same rule. The sum, the weighted sum and the delta of
+a temporal integer or a temporal big integer whose exact result leaves its
+type raise `integer out of range` or `bigint out of range`, with the code
+`MEOS_ERR_VALUE_OUT_OF_RANGE`, as the `int4` and `int8` arithmetic of
+PostgreSQL does, and never wrap around:
+
+```sql
+SELECT deltaValue(tint '[2147483646@2001-01-01, -3@2001-01-02]');
+-- ERROR:  integer out of range
+SELECT wsum(temp, interval '1 day') FROM (VALUES
+  ('{5000000000000000000@2001-01-01, 5000000000000000000@2001-01-02}'::tbigint)) t(temp);
+-- ERROR:  bigint out of range
+```
+
+### 4.3 Every magnitude of the doubles
+
+Holding finite numbers only does not narrow the numbers a value holds: from
+the subnormal doubles to `±DBL_MAX`, an answer is computed about the doubles
+the value holds and is the same at every magnitude, as
+[Exact geometry](meos-exact-geometry.md) states for the geometric answers. A
+squared difference, a shoelace product or a product of six coordinates that
+leaves the doubles is carried on in exact arithmetic, never rounded to 0 or to
+an infinity: a temporal point moving inside the square of side `2e154`, or of
+side `2e-210`, centred on the origin, is at distance 0 from it, the square
+bounding a region whose area no double holds. The area of a geometry is the
+one answer that still declines at such magnitudes (section 4.2).
+
+### 4.4 A division by zero
 
 A division by zero raises `Division by zero`, with the code
 `MEOS_ERR_DIVISION_BY_ZERO`, as the division of temporal numbers and the
@@ -166,7 +247,7 @@ A division by zero raises `Division by zero`, with the code
 whose XY bounds have no area, a single point or points on a line, is one:
 
 ```sql
-SELECT tdensity(v) FROM (VALUES (tpcpatch(pcpatch(pcpoint(1, 1, 1, 1)),
+SELECT tDensity(v) FROM (VALUES (tpcpatch(pcpatch(pcpoint(1, 1, 1, 1)),
   '2001-01-01'::timestamptz))) t(v);
 -- ERROR:  Division by zero
 ```
@@ -195,7 +276,9 @@ reports the error to the error handler of the program with `meos_error`. The
 default handler ends the program. In PostgreSQL the error is raised as an
 `ERROR`, so no error value ever reaches a query. Where the handler returns,
 as the one `meos_initialize_noexit_error_handler` installs does, the function
-returns its error value and `meos_errno()` holds the error code.
+returns its error value and `meos_errno()` holds the error code. MEOS records
+the code before it calls the handler, so `meos_errno()` holds it whatever
+handler the program installs, the one of a binding included.
 
 Each function states its error value in its `@errval` tag:
 
@@ -241,7 +324,7 @@ answers of the function where the maximum is one of them:
 |---|---|---|
 | a pointer | `NULL` | `cbufferset_start_value` |
 | `bool` | `false` | `geom_contains` |
-| `int`, `int64`, `uint32`, `uint64` | `INT_MAX`, `INT64_MAX`, `UINT32_MAX`, `UINT64_MAX` | `cbuffer_cmp`, which answers -1, 0 or 1; `tpcpatch_npoints` |
+| `int`, `int64`, `uint32`, `uint64` | `INT_MAX`, `INT64_MAX`, `UINT32_MAX`, `UINT64_MAX` | `cbuffer_cmp`, which answers -1, 0 or 1; `tpcpatch_num_points` |
 | `double` | `DBL_MAX` | `tfloat_start_value` |
 | an `int` answering 1, 0 or -1 for true, false or unknown | `-1` | `spatialrel_geo_geo` |
 | an `int` answering a count | `-1` | `geo_num_points` |
@@ -287,6 +370,55 @@ In C, `tfloat_start_value` of that value answers `DBL_MAX` with
 value, or its missing answer, reads `meos_errno()` to tell them apart, as the
 example of section 6.1 does.
 
+### 6.5 The class of an error
+
+Each MEOS error code names the class of its error, and the errors MEOS raises
+from the PostgreSQL code it carries take the code of the class PostgreSQL
+gives the same message. In PostgreSQL an error is raised with the SQLSTATE of
+its class, so a client tells a value out of range from a malformed input by
+the state alone, as it does for the built-in types:
+
+| MEOS code | SQLSTATE |
+|---|---|
+| `MEOS_ERR_VALUE_OUT_OF_RANGE` | 22003 |
+| `MEOS_ERR_DATETIME_OUT_OF_RANGE` | 22008 |
+| `MEOS_ERR_DIVISION_BY_ZERO` | 22012 |
+| `MEOS_ERR_INVALID_ARG_VALUE` | 22023 |
+| `MEOS_ERR_FEATURE_NOT_SUPPORTED` | 0A000 |
+| `MEOS_ERR_INDETERMINATE_COLLATION` | 42P22 |
+| `MEOS_ERR_INVALID_REGULAR_EXPRESSION` | 2201B |
+| `MEOS_ERR_SYNTAX_ERROR` | 42601 |
+| `MEOS_ERR_TEXT_INPUT`, `MEOS_ERR_MFJSON_INPUT`, `MEOS_ERR_GEOJSON_INPUT` | 22P02 |
+| `MEOS_ERR_WKB_INPUT` | 22P03 |
+| the SQL/JSON codes, such as `MEOS_ERR_NON_NUMERIC_SQL_JSON_ITEM` | the SQL/JSON class of the same name, 22030 to 2203C, such as 22036 |
+| `MEOS_ERR_UNDEFINED_OBJECT` | 42704 |
+| `MEOS_ERR_MEMORY_ALLOC_ERROR`, `MEOS_ERR_OUT_OF_MEMORY` | 53200 |
+| a code with no class of its own, such as `MEOS_ERR_INTERNAL_ERROR` | XX000 |
+
+```sql
+\set VERBOSITY sqlstate
+SELECT tsum(temp) FROM (VALUES
+  ('2000000000@2001-01-01'::tint), ('2000000000@2001-01-01'::tint)) t(temp);
+-- ERROR:  22003
+SELECT tint '[1@2001-01-01, 2@2001-01-02]' / 0;
+-- ERROR:  22012
+SELECT tintFromBinary('\x00');
+-- ERROR:  22P03
+```
+
+A jsonpath applied to a `tjsonb` or a `jsonbset` raises the errors, and the
+SQLSTATEs, that the same path raises on a `jsonb`. An item method that cannot
+convert its argument raises the SQL/JSON class of a non-numeric item, a call
+that suppresses the errors of its path answers nothing and raises none, and
+the largest value of a type is a value:
+
+```sql
+SELECT jsonbsetPathQueryFirst(jsonbset '{"\"x\""}', '$.bigint()');
+-- ERROR:  argument "x" of jsonpath item method .bigint() is invalid for type bigint
+SELECT jsonbsetPathQueryFirst(jsonbset '{"\"9223372036854775807\""}', '$.bigint()');
+-- {9223372036854775807}
+```
+
 ## 7. Versioning and stability
 
 The rule is part of the value domain of every MEOS type. A later version may
@@ -320,9 +452,15 @@ the binding through its error handler.
 ## 11. References to the implementation
 
 The tests of a number are `ensure_finite` and `ensure_finite_result`
-(`meos/include/temporal/temporal.h`), the test of a geometry is
-`ensure_finite_geo` (`meos/src/geo/geo_funcs.c`), and
+(`meos/include/temporal/temporal.h`), the tests of a timestamp and a date are
+`ensure_finite_timestamptz` and `ensure_finite_date` (the same header), the
+test of a geometry is `ensure_finite_geo` (`meos/src/geo/geo_funcs.c`), and
 `tools/scripts/check_nan_guards.py` lists any public function that does not
 test each of its double arguments. `meos/test/nan_input_test.c` and
-`meos/test/nan_refusal_test.c` exercise each input class. Corrections are
+`meos/test/nan_refusal_test.c` exercise each input class of a number, and
+`meos/test/infinite_time_refusal_test.c` each one of a timestamp and a date. Corrections are
 filed as issues of the MobilityDB repository.
+
+The tests of a point cloud point and patch are `ensure_finite_pcpoint` and
+`ensure_finite_pcpatch` (`meos/src/pointcloud/pcpoint.c` and `pcpatch.c`),
+exercised by `399_pointcloud_schemas` and `meos/test/tpointcloud_test.c`.

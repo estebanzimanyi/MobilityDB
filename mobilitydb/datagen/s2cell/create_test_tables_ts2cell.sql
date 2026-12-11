@@ -32,7 +32,7 @@
  * @brief Build the test tables for the static and temporal S2 cell index
  * types
  * @details This is the OFFLINE regeneration job that produces the frozen
- * pg_dump fixture test/s2cell/data/load_s2cell.sql.xz; it is NOT part of the
+ * fixture test/s2cell/data/<table>.data; it is NOT part of the
  * mobilitydb_datagen extension (only the random_* helpers are), as
  * create_test_tables_quadbin of datagen/quadbin is not.
  */
@@ -67,30 +67,30 @@ FROM generate_series(perc+1, size) AS k;
 
 DROP TABLE IF EXISTS tbl_ts2cell_inst;
 CREATE TABLE tbl_ts2cell_inst AS
-SELECT k, random_ts2cell_inst(0, 10, '2001-01-01', '2001-12-31') AS inst
+SELECT k, random_ts2cell_inst(0, 10, '2001-01-01', '2001-12-31') AS temp
 FROM generate_series(1, size) k;
 
 DROP TABLE IF EXISTS tbl_ts2cell_discseq;
 CREATE TABLE tbl_ts2cell_discseq AS
-SELECT k, random_ts2cell_discseq(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10) AS ti
+SELECT k, random_ts2cell_discseq(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10) AS temp
 FROM generate_series(1, size) k;
 
-DROP TABLE IF EXISTS tbl_ts2cell_seq;
-CREATE TABLE tbl_ts2cell_seq AS
-SELECT k, random_ts2cell_seq(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10) AS seq
+DROP TABLE IF EXISTS tbl_ts2cell_contseq;
+CREATE TABLE tbl_ts2cell_contseq AS
+SELECT k, random_ts2cell_seq(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10) AS temp
 FROM generate_series(1, size) k;
 
 DROP TABLE IF EXISTS tbl_ts2cell_seqset;
 CREATE TABLE tbl_ts2cell_seqset AS
-SELECT k, random_ts2cell_seqset(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10, 1, 10) AS ss
+SELECT k, random_ts2cell_seqset(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10, 1, 10) AS temp
 FROM generate_series(1, size) AS k;
 
 DROP TABLE IF EXISTS tbl_ts2cell;
 CREATE TABLE tbl_ts2cell(k, temp) AS
-(SELECT k, inst FROM tbl_ts2cell_inst LIMIT size / 4) UNION ALL
-(SELECT k + size / 4, ti FROM tbl_ts2cell_discseq LIMIT size / 4) UNION ALL
-(SELECT k + size / 2, seq FROM tbl_ts2cell_seq LIMIT size / 4) UNION ALL
-(SELECT k + size / 4 * 3, ss FROM tbl_ts2cell_seqset LIMIT size / 4);
+(SELECT k, temp FROM tbl_ts2cell_inst LIMIT size / 4) UNION ALL
+(SELECT k + size / 4, temp FROM tbl_ts2cell_discseq LIMIT size / 4) UNION ALL
+(SELECT k + size / 2, temp FROM tbl_ts2cell_contseq LIMIT size / 4) UNION ALL
+(SELECT k + size / 4 * 3, temp FROM tbl_ts2cell_seqset LIMIT size / 4);
 
 ------------------------------------------------------------------------------
 -- Geodetic spatiotemporal box (operand for the bounding-box operator tests).
@@ -107,16 +107,22 @@ SELECT k, random_geodstbox(-170, 170, -80, 80, 0, 1000, '2001-01-01',
 FROM generate_series(1, size) k;
 
 ------------------------------------------------------------------------------
--- Large temporal S2 cell index table for the index-operator tests. It
--- must be big enough that the planner chooses a GiST/SP-GiST index scan over a
--- sequential scan, otherwise the index tests exercise nothing. The threshold
--- is around 10 000 rows; size * 100 + 100 keeps a small margin above it
--- (10 100 at the default size of 100).
+-- The tables of the index tests: big enough that the planner chooses a
+-- GiST/SP-GiST index scan over a sequential scan, otherwise the index tests
+-- exercise nothing. The threshold is around 10 000 rows; size * 100 + 100
+-- keeps a small margin above it (10 100 at the default size of 100). The four
+-- quarters of a temporal table are the four subtypes, as in its table above,
+-- each made by the call that makes the table of that subtype.
 ------------------------------------------------------------------------------
 
 DROP TABLE IF EXISTS tbl_ts2cell_big;
 CREATE TABLE tbl_ts2cell_big(k, temp) AS
-SELECT k, random_ts2cell_seq(0, 10, '2001-01-01', '2001-12-31', 10, 5, 10) AS temp
+SELECT k, CASE (k - 1) * 4 / (size * 100 + 100)
+  WHEN 0 THEN random_ts2cell_inst(0, 10, '2001-01-01', '2001-12-31')
+  WHEN 1 THEN random_ts2cell_discseq(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10)
+  WHEN 2 THEN random_ts2cell_seq(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10)
+  ELSE random_ts2cell_seqset(0, 10, '2001-01-01', '2001-12-31', 10, 1, 10, 1, 10)
+  END AS temp
 FROM generate_series(1, size * 100 + 100) k;
 
 -------------------------------------------------------------------------------
@@ -130,7 +136,7 @@ SELECT * FROM tbl_s2cell LIMIT 3;
 SELECT * FROM tbl_s2cellset LIMIT 3;
 SELECT * FROM tbl_ts2cell_inst LIMIT 3;
 SELECT * FROM tbl_ts2cell_discseq LIMIT 3;
-SELECT * FROM tbl_ts2cell_seq LIMIT 3;
+SELECT * FROM tbl_ts2cell_contseq LIMIT 3;
 SELECT * FROM tbl_ts2cell_seqset LIMIT 3;
 SELECT * FROM tbl_ts2cell LIMIT 3;
 */

@@ -277,17 +277,22 @@ bitmatrix_print(const BitMatrix *bm)
  * them only where its upper bound IS the lower bound of that tile and the box
  * extends along the dimension: that tile then holds nothing of the box but
  * the border it leaves out, and is no part of the grid. A tile the upper bound
- * lies inside holds the box up to that bound, and is part of it
+ * lies inside holds the box up to that bound, and is part of it. The two
+ * tiles are tiles of one grid, so the quotient of their difference over the
+ * size is a whole number up to the rounding of the tiles, read as the nearest
+ * one, as #span_num_bins counts the bins of a span
  * @param[in] lower,upper Bounds of the box along the dimension
  * @param[in] binmin,binmax Lower bounds of the tiles holding them
  * @param[in] size Tile size
  * @param[in] border_inc True when the box contains its upper border
  */
-static int
+static double
 tile_dim_count(double lower, double upper, double binmin, double binmax,
   double size, bool border_inc)
 {
-  int result = (int) ceil((binmax - binmin) / size) + 1;
+  /* Counted in a double, which #tile_count_mult refuses past the largest
+   * integer before it is read as one */
+  double result = rint((binmax - binmin) / size) + 1;
   if (! border_inc && upper > lower && upper == binmax)
     result--;
   return result;
@@ -338,14 +343,22 @@ stbox_tile_state_make(const Temporal *temp, const STBox *box, double xsize,
     state->ysize = ysize;
     state->box.xmin = float_get_bin(box->xmin, xsize, sorigin.x);
     state->box.xmax = float_get_bin(box->xmax, xsize, sorigin.x);
-    state->max_coords[0] = tile_dim_count(box->xmin, box->xmax,
-      state->box.xmin, state->box.xmax, xsize, border_inc);
-    state->ntiles *= state->max_coords[0];
+    if (! tile_count_mult(&state->ntiles, tile_dim_count(box->xmin,
+          box->xmax, state->box.xmin, state->box.xmax, xsize, border_inc),
+          &state->max_coords[0]))
+    {
+      pfree(state);
+      return NULL;
+    }
     state->box.ymin = float_get_bin(box->ymin, ysize, sorigin.y);
     state->box.ymax = float_get_bin(box->ymax, ysize, sorigin.y);
-    state->max_coords[1] = tile_dim_count(box->ymin, box->ymax,
-      state->box.ymin, state->box.ymax, ysize, border_inc);
-    state->ntiles *= state->max_coords[1];
+    if (! tile_count_mult(&state->ntiles, tile_dim_count(box->ymin,
+          box->ymax, state->box.ymin, state->box.ymax, ysize, border_inc),
+          &state->max_coords[1]))
+    {
+      pfree(state);
+      return NULL;
+    }
     state->box.srid = box->srid;
     state->box.flags = box->flags;
     state->x = state->box.xmin;
@@ -358,9 +371,13 @@ stbox_tile_state_make(const Temporal *temp, const STBox *box, double xsize,
       state->zsize = zsize;
       state->box.zmin = float_get_bin(box->zmin, zsize, sorigin.z);
       state->box.zmax = float_get_bin(box->zmax, zsize, sorigin.z);
-      state->max_coords[dim] = tile_dim_count(box->zmin, box->zmax,
-        state->box.zmin, state->box.zmax, zsize, border_inc);
-      state->ntiles *= state->max_coords[dim];
+      if (! tile_count_mult(&state->ntiles, tile_dim_count(box->zmin,
+            box->zmax, state->box.zmin, state->box.zmax, zsize, border_inc),
+            &state->max_coords[dim]))
+      {
+        pfree(state);
+        return NULL;
+      }
       state->z = state->box.zmin;
       dim++;
     }
@@ -400,13 +417,16 @@ stbox_tile_state_make(const Temporal *temp, const STBox *box, double xsize,
         DatumGetTimestampTz(box->period.lower), state->tunits, torigin));
       state->box.period.upper = TimestampTzGetDatum(timestamptz_bin_start(
         DatumGetTimestampTz(box->period.upper), state->tunits, torigin));
-      state->max_coords[dim] = tile_dim_count(
-        (double) DatumGetTimestampTz(box->period.lower),
-        (double) DatumGetTimestampTz(box->period.upper),
-        (double) DatumGetTimestampTz(state->box.period.lower),
-        (double) DatumGetTimestampTz(state->box.period.upper),
-        (double) state->tunits, border_inc);
-      state->ntiles *= state->max_coords[dim];
+      if (! tile_count_mult(&state->ntiles, tile_dim_count(
+            (double) DatumGetTimestampTz(box->period.lower),
+            (double) DatumGetTimestampTz(box->period.upper),
+            (double) DatumGetTimestampTz(state->box.period.lower),
+            (double) DatumGetTimestampTz(state->box.period.upper),
+            (double) state->tunits, border_inc), &state->max_coords[dim]))
+      {
+        pfree(state);
+        return NULL;
+      }
       state->t = DatumGetTimestampTz(state->box.period.lower);
     }
     else
@@ -859,6 +879,8 @@ stbox_space_time_tile_init(const STBox *bounds, double xsize, double ysize,
   grid_origin_point(sorigin, &pt);
   STboxGridState *result = stbox_tile_state_make(NULL, bounds, xsize, ysize,
     zsize, duration, pt, torigin, border_inc);
+  if (! result)
+    return NULL;
   *ntiles = result->ntiles;
   return result;
 }
@@ -951,12 +973,13 @@ stbox_space_time_tiles(const STBox *bounds, double xsize, double ysize,
   double zsize, const Interval *duration, const GSERIALIZED *sorigin,
   TimestampTz torigin, bool border_inc, int *count)
 {
-  /* Ensure the validity of the arguments */
+  /* The out parameter is defined even when a later check fails */
   VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
   if (! ensure_finite(xsize) || ! ensure_finite(ysize) ||
       ! ensure_finite(zsize))
     return NULL;
-  /* The out parameter is defined even when a later check fails */
   *count = 0;
   VALIDATE_NOT_NULL(duration, NULL);
   if (! ensure_positive_datum(Float8GetDatum(xsize), T_FLOAT8))
@@ -981,6 +1004,9 @@ STBox *
 stbox_space_tiles(const STBox *bounds, double xsize, double ysize, double zsize,
   const GSERIALIZED *sorigin,  bool border_inc, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
   if (! ensure_finite(xsize) || ! ensure_finite(ysize) ||
       ! ensure_finite(zsize))
@@ -1006,6 +1032,9 @@ STBox *
 stbox_time_tiles(const STBox *bounds, const Interval *duration,
   TimestampTz torigin, bool border_inc, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(duration, NULL);
   return stbox_space_time_tiles_intl(bounds, 0.0, 0.0, 0.0, duration, NULL,
@@ -1247,6 +1276,33 @@ tspatial_space_time_boxes(const Temporal *temp, double xsize, double ysize,
 }
 
 /**
+ * @ingroup meos_internal_geo_tile
+ * @brief Return the spatiotemporal boxes of a temporal geo split with
+ * respect to a space grid and, when a duration is given, a time grid
+ * @details The internal twin of #tgeo_space_time_boxes and #tgeo_space_boxes,
+ * which test their arguments; a multi-entry index calls it with the sizes the
+ * options of its class state
+ * @param[in] temp Temporal geo
+ * @param[in] xsize,ysize,zsize Size of the corresponding dimension
+ * @param[in] duration Size of the time dimension, NULL for a space grid alone
+ * @param[in] sorigin Origin for the space dimension
+ * @param[in] torigin Origin for the time dimension
+ * @param[in] bitmatrix True when using a bitmatrix to speed up the computation
+ * @param[in] border_inc True when the box contains the upper border
+ * @param[out] count Number of elements in the output array
+ */
+STBox *
+tgeo_space_time_boxes_intl(const Temporal *temp, double xsize, double ysize,
+  double zsize, const Interval *duration, const GSERIALIZED *sorigin,
+  TimestampTz torigin, bool bitmatrix, bool border_inc, int *count)
+{
+  assert(temp); assert(count); assert(tgeo_type_all(temp->temptype));
+  assert(xsize > 0);
+  return tspatial_space_time_boxes(temp, xsize, ysize, zsize, duration,
+    sorigin, torigin, bitmatrix, border_inc, &tgeo_restrict_stbox, count);
+}
+
+/**
  * @ingroup meos_geo_bbox_split
  * @brief Return the spatiotemporal boxes of a temporal point split with
  * respect to a space and a time grid
@@ -1269,18 +1325,19 @@ tgeo_space_time_boxes(const Temporal *temp, double xsize, double ysize,
   double zsize, const Interval *duration, const GSERIALIZED *sorigin,
   TimestampTz torigin, bool bitmatrix, bool border_inc, int *count)
 {
-  /* Ensure the validity of the arguments */
+  /* The out parameter is defined even when a later check fails */
   VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
   if (! ensure_finite(xsize) || ! ensure_finite(ysize) ||
       ! ensure_finite(zsize))
     return NULL;
-  /* The out parameter is defined even when a later check fails */
   *count = 0;
   VALIDATE_TGEO(temp, NULL); VALIDATE_NOT_NULL(duration, NULL);
   if (! ensure_positive_datum(Float8GetDatum(xsize), T_FLOAT8))
     return NULL;
-  return tspatial_space_time_boxes(temp, xsize, ysize, zsize, duration,
-    sorigin, torigin, bitmatrix, border_inc, &tgeo_restrict_stbox, count);
+  return tgeo_space_time_boxes_intl(temp, xsize, ysize, zsize, duration,
+    sorigin, torigin, bitmatrix, border_inc, count);
 }
 
 /**
@@ -1302,18 +1359,19 @@ tgeo_space_boxes(const Temporal *temp, double xsize, double ysize,
   double zsize, const GSERIALIZED *sorigin, bool bitmatrix, bool border_inc,
   int *count)
 {
-  /* Ensure the validity of the arguments */
+  /* The out parameter is defined even when a later check fails */
   VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
   if (! ensure_finite(xsize) || ! ensure_finite(ysize) ||
       ! ensure_finite(zsize))
     return NULL;
-  /* The out parameter is defined even when a later check fails */
   *count = 0;
   VALIDATE_TGEO(temp, NULL);
   if (! ensure_positive_datum(Float8GetDatum(xsize), T_FLOAT8))
     return NULL;
-  return tspatial_space_time_boxes(temp, xsize, ysize, zsize, NULL, sorigin,
-    0, bitmatrix, border_inc, &tgeo_restrict_stbox, count);
+  return tgeo_space_time_boxes_intl(temp, xsize, ysize, zsize, NULL, sorigin,
+    0, bitmatrix, border_inc, count);
 }
 
 /**
@@ -1334,9 +1392,10 @@ STBox *
 tgeo_time_boxes(const Temporal *temp, const Interval *duration,
   TimestampTz torigin, bool bitmatrix, bool border_inc, int *count)
 {
-  /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(count, NULL);
   /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
   *count = 0;
   VALIDATE_TGEO(temp, NULL); VALIDATE_NOT_NULL(duration, NULL);
   return tspatial_space_time_boxes(temp, 0.0, 0.0, 0.0, duration, NULL,
@@ -1584,7 +1643,8 @@ tpointsegm_set_tiles(const TInstant *inst1, const TInstant *inst2,
 
 /**
  * @brief Set the bit corresponding to the tiles intersecting a temporal point
- * sequence with discrete or step interpolation, which lies at its instants
+ * sequence with discrete interpolation or of one instant, which lies at its
+ * instants
  * @param[in] seq Temporal point
  * @param[in] tb Bounds of the tiles of the grid
  * @param[out] bm Bit matrix
@@ -1600,6 +1660,43 @@ tpointseq_disc_set_tiles(const TSequence *seq, const TileBounds *tb,
     tpointinst_tile_coords(TSEQUENCE_INST_N(seq, i), tb, coords);
     bitmatrix_set_cell(bm, coords, true);
     result++;
+  }
+  return result;
+}
+
+/**
+ * @brief Set the bit corresponding to the tiles intersecting a temporal point
+ * sequence with step interpolation
+ * @details The value stays at the position of an instant up to the next
+ * instant, so the tile of that position is set, as #tpointseq_disc_set_tiles
+ * sets it, in every time bin from the one of the instant to the one of the
+ * next instant, the bins #tpointsegm_set_tiles crosses for a segment
+ * @param[in] seq Temporal point
+ * @param[in] tb Bounds of the tiles of the grid
+ * @param[out] bm Bit matrix
+ */
+static int
+tpointseq_step_set_tiles(const TSequence *seq, const TileBounds *tb,
+  BitMatrix *bm)
+{
+  assert(seq); assert(tb);
+  assert(MEOS_FLAGS_GET_INTERP(seq->flags) == STEP);
+  int coords[MAXDIMS], result = 0;
+  memset(coords, 0, sizeof(coords));
+  for (int i = 0; i < seq->count; i++)
+  {
+    tpointinst_tile_coords(TSEQUENCE_INST_N(seq, i), tb, coords);
+    bitmatrix_set_cell(bm, coords, true);
+    result++;
+    if (! tb->hast || i == seq->count - 1)
+      continue;
+    int last = tile_bounds_tindex(tb, TSEQUENCE_INST_N(seq, i + 1)->t);
+    while (coords[tb->nspace] < last)
+    {
+      coords[tb->nspace]++;
+      bitmatrix_set_cell(bm, coords, true);
+      result++;
+    }
   }
   return result;
 }
@@ -1627,6 +1724,9 @@ tpointseq_cont_set_tiles(const TSequence *seq, const TileBounds *tb,
 /**
  * @brief Set the bit corresponding to the tiles intersecting the temporal
  * point sequence
+ * @details A sequence of one instant lies at its instant whatever its
+ * interpolation, as a sequence of a sequence set may, and takes the tile of
+ * its instant as #tpointseq_disc_set_tiles sets it
  * @param[in] seq Temporal point
  * @param[in] tb Bounds of the tiles of the grid
  * @param[out] bm Bit matrix
@@ -1634,9 +1734,11 @@ tpointseq_cont_set_tiles(const TSequence *seq, const TileBounds *tb,
 static inline int
 tpointseq_set_tiles(const TSequence *seq, const TileBounds *tb, BitMatrix *bm)
 {
+  if (seq->count == 1 || MEOS_FLAGS_GET_INTERP(seq->flags) == DISCRETE)
+    return tpointseq_disc_set_tiles(seq, tb, bm);
   return MEOS_FLAGS_LINEAR_INTERP(seq->flags) ?
     tpointseq_cont_set_tiles(seq, tb, bm) :
-    tpointseq_disc_set_tiles(seq, tb, bm);
+    tpointseq_step_set_tiles(seq, tb, bm);
 }
 
 /**
@@ -1764,6 +1866,8 @@ tgeo_space_time_tile_init(const Temporal *temp, double xsize, double ysize,
   /* Create function state */
   STboxGridState *state = stbox_tile_state_make(temp, &bounds, xsize, ysize,
     zsize, duration, pt, torigin, border_inc);
+  if (! state)
+    return NULL;
   /* If a bit matrix is used to speed up the process
    * Notice that bitmatrix is set to 0 above if there is not space dimension */
   if (bitmatrix)
@@ -1936,12 +2040,13 @@ tgeo_space_time_split(const Temporal *temp, double xsize, double ysize,
   TimestampTz torigin, bool bitmatrix, bool border_inc,
   GSERIALIZED ***space_bins, TimestampTz **time_bins, int *count)
 {
-  /* Ensure the validity of the arguments */
+  /* The out parameter is defined even when a later check fails */
   VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
   if (! ensure_finite(xsize) || ! ensure_finite(ysize) ||
       ! ensure_finite(zsize))
     return NULL;
-  /* The out parameter is defined even when a later check fails */
   *count = 0;
   VALIDATE_NOT_NULL(duration, NULL);
   if (! ensure_positive_datum(Float8GetDatum(xsize), T_FLOAT8))
@@ -1971,6 +2076,9 @@ tgeo_space_split(const Temporal *temp, double xsize, double ysize,
   double zsize, const GSERIALIZED *sorigin, bool bitmatrix, bool border_inc,
   GSERIALIZED ***space_bins, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
   if (! ensure_finite(xsize) || ! ensure_finite(ysize) ||
       ! ensure_finite(zsize))

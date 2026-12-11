@@ -42,6 +42,7 @@
 /* PostgreSQL */
 #include <postgres.h>
 #include <varatt.h>
+#include <utils/datetime.h>
 #include <utils/timestamp.h>
 #include <utils/varlena.h>
 /* PostGIS */
@@ -58,6 +59,8 @@
 #include "geo/tspatial_boxops.h"
 #if POINTCLOUD
   #include <meos_pointcloud.h>
+  #include "pointcloud/pcpoint.h"
+  #include "pointcloud/pcpatch.h"
 #endif
 
 #include <utils/jsonb.h>
@@ -421,12 +424,24 @@ set_make_exp(const Datum *values, int count, int maxcount, MeosType basetype,
   bool order)
 {
   assert(values); assert(count > 0); assert(count <= maxcount);
-  /* Ensure that every float value and every coordinate of a geometry is
-   * finite */
+  /* Ensure that every float, timestamp and date value and every coordinate of
+   * a geometry is finite */
   if (basetype == T_FLOAT8)
   {
     for (int i = 0; i < count; i++)
       if (! ensure_finite(DatumGetFloat8(values[i])))
+        return NULL;
+  }
+  else if (basetype == T_TIMESTAMPTZ)
+  {
+    for (int i = 0; i < count; i++)
+      if (! ensure_finite_timestamptz(DatumGetTimestampTz(values[i])))
+        return NULL;
+  }
+  else if (basetype == T_DATE)
+  {
+    for (int i = 0; i < count; i++)
+      if (! ensure_finite_date(DatumGetDateADT(values[i])))
         return NULL;
   }
   else if (geo_basetype(basetype))
@@ -435,6 +450,20 @@ set_make_exp(const Datum *values, int count, int maxcount, MeosType basetype,
       if (! ensure_finite_geo(DatumGetGserializedP(values[i])))
         return NULL;
   }
+#if POINTCLOUD
+  else if (basetype == T_PCPOINT)
+  {
+    for (int i = 0; i < count; i++)
+      if (! ensure_finite_pcpoint((const Pcpoint *) DatumGetPointer(values[i])))
+        return NULL;
+  }
+  else if (basetype == T_PCPATCH)
+  {
+    for (int i = 0; i < count; i++)
+      if (! ensure_finite_pcpatch((const Pcpatch *) DatumGetPointer(values[i])))
+        return NULL;
+  }
+#endif /* POINTCLOUD */
   bool hasz = false;
   bool geodetic = false;
 #if POINTCLOUD
@@ -597,7 +626,7 @@ set_make_exp(const Datum *values, int count, int maxcount, MeosType basetype,
     {
       /* VARSIZE_ANY is used for oblivious data alignment, see postgres.h */
       size_t size_elem = (typlen == -1) ?
-        VARSIZE_ANY(newvalues[i]) : (uint32) typlen;
+        VARSIZE_ANY(DatumGetPointer(newvalues[i])) : (uint32) typlen;
       memcpy(((char *) result) + pdata + pos, DatumGetPointer(newvalues[i]),
         size_elem);
       (SET_OFFSETS_PTR(result))[i] = pos;
@@ -873,6 +902,114 @@ dateset_to_tstzset(const Set *s)
 
 /**
  * @ingroup meos_setspan_conversion
+ * @brief Return the origins of the days of a date set in a time zone
+ * @details The origin of a day is the instant at which the clock of the time
+ * zone reads noon on that day, minus twelve hours, as the General Transit Feed
+ * Specification measures the times of a service day. It is the local midnight
+ * of every day except those of a change of the offset of the time zone, such
+ * as a daylight-saving change, where it lies twelve hours before the local
+ * noon as on every other day. A temporal value describing a service day from
+ * the origin of one day is therefore moved to another day by the difference
+ * of the two origins.
+ * @param[in] s Set
+ * @param[in] zone Time zone, a full name such as `Europe/Zurich`, an
+ * abbreviation, or an offset, read as PostgreSQL reads the zone of
+ * `AT TIME ZONE`
+ * @errval NULL
+ * @note Built as #dateset_to_tstzset, the local noon of each date read in the
+ * time zone by #timestamp_zone
+ * @csqlfn #Dateset_origins()
+ */
+Set *
+dateset_origins(const Set *s, const text *zone)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_DATESET(s, NULL); VALIDATE_NOT_NULL(zone, NULL);
+
+  int last_errno = meos_errno_reset();
+  Datum *values = palloc(sizeof(Datum) * s->count);
+  for (int i = 0; i < s->count; i++)
+  {
+    /* The dates of a set are finite */
+    Timestamp noon = date_to_timestamp(DatumGetDateADT(SET_VAL_N(s, i))) +
+      USECS_PER_DAY / 2;
+    /* A day beyond the timestamps, or a time zone that is not known, raises
+     * an error */
+    if (meos_errno())
+      break;
+    TimestampTz origin = pg_timestamp_zone(noon, zone);
+    if (meos_errno() || TIMESTAMP_NOT_FINITE(origin))
+      break;
+    values[i] = TimestampTzGetDatum(origin - USECS_PER_DAY / 2);
+  }
+  if (meos_errno())
+  {
+    pfree(values);
+    return NULL;
+  }
+  meos_errno_restore(last_errno);
+  /* The origins of distinct days are distinct and keep the order of the
+   * days */
+  return set_make_free(values, s->count, T_TIMESTAMPTZ, ORDER_NO);
+}
+
+/**
+ * @ingroup meos_setspan_conversion
+ * @brief Return the dates of a date span that fall on the given days of the
+ * week
+ * @details The days are the bits of a mask, numbered as ISO 8601 numbers the
+ * days of the week: bit 0 for Monday to bit 6 for Sunday, so that 31 is
+ * Monday to Friday and 96 is Saturday and Sunday. This is the weekly rule
+ * every schedule format states, the seven columns of the calendar of the
+ * General Transit Feed Specification among them, and the dates it answers
+ * are the service dates of that rule over the span.
+ * @param[in] s Span
+ * @param[in] weekdays Mask of the days of the week, from 0 to 127
+ * @return On a mask or a span with no date falling on its days, NULL with no
+ * error, as a set has at least one value
+ * @errval NULL
+ * @note The service dates it answers are those #dateset_origins maps to
+ * origins; the day of a date is read with #j2day, as PostgreSQL reads it for
+ * `extract(isodow ...)`
+ * @csqlfn #Datespan_weekdays()
+ */
+Set *
+datespan_weekdays(const Span *s, int weekdays)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_DATESPAN(s, NULL);
+  if (weekdays < 0 || weekdays > 127)
+  {
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "The days of the week must be a mask from 0 to 127: %d", weekdays);
+    return NULL;
+  }
+  /* The bounds of a date span are finite, as its constructors require, and
+   * the span is canonicalized, so the dates are those from the lower bound up
+   * to the upper bound excluded */
+  DateADT lower = DatumGetDateADT(s->lower);
+  DateADT upper = DatumGetDateADT(s->upper);
+  Datum *values = palloc(sizeof(Datum) * (upper - lower));
+  int count = 0;
+  for (DateADT d = lower; d < upper; d++)
+  {
+    /* The locution of PostgreSQL for the days of the week numbered from 0
+     * for Monday to 6 for Sunday */
+    int day = j2day(d + POSTGRES_EPOCH_JDATE - 1);
+    if (weekdays & (1 << day))
+      values[count++] = DateADTGetDatum(d);
+  }
+  if (count == 0)
+  {
+    pfree(values);
+    return NULL;
+  }
+  /* The dates are distinct and increasing */
+  return set_make_free(values, count, T_DATE, ORDER_NO);
+}
+
+/**
+ * @ingroup meos_setspan_conversion
  * @brief Convert a timestamptz set into a date set
  * @param[in] s Set
  * @csqlfn #Tstzset_to_dateset()
@@ -1082,6 +1219,7 @@ Datum *
 set_values(const Set *s, int *count)
 {
   assert(s);
+  assert(count);
   Datum *result = palloc(sizeof(Datum) * s->count);
   bool byval = MEOS_FLAGS_GET_BYVAL(s->flags);
   for (int i = 0; i < s->count; i++)
@@ -1408,6 +1546,9 @@ tstzset_value_n(const Set *s, int n, TimestampTz *result)
 int *
 intset_values(const Set *s, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
   VALIDATE_INTSET(s, NULL);
   int *result = palloc(sizeof(int) * s->count);
@@ -1428,6 +1569,9 @@ intset_values(const Set *s, int *count)
 int64 *
 bigintset_values(const Set *s, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
   VALIDATE_BIGINTSET(s, NULL);
   int64 *result = palloc(sizeof(int64) * s->count);
@@ -1448,6 +1592,9 @@ bigintset_values(const Set *s, int *count)
 double *
 floatset_values(const Set *s, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
   VALIDATE_FLOATSET(s, NULL);
   double *result = palloc(sizeof(double) * s->count);
@@ -1468,6 +1615,9 @@ floatset_values(const Set *s, int *count)
 text **
 textset_values(const Set *s, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
   VALIDATE_TEXTSET(s, NULL);
   text **result = palloc(sizeof(text *) * s->count);
@@ -1488,6 +1638,9 @@ textset_values(const Set *s, int *count)
 DateADT *
 dateset_values(const Set *s, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
   VALIDATE_DATESET(s, NULL);
   DateADT *result = palloc(sizeof(DateADT) * s->count);
@@ -1508,6 +1661,9 @@ dateset_values(const Set *s, int *count)
 TimestampTz *
 tstzset_values(const Set *s, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
   VALIDATE_TSTZSET(s, NULL);
   TimestampTz *result = palloc(sizeof(TimestampTz) * s->count);
@@ -1923,83 +2079,197 @@ textcat_textset_text(const Set *s, const text *txt)
 
 /**
  * @ingroup meos_setspan_transf
- * @brief Return an integer set shifted and/or scaled by two values
+ * @brief Return an integer set shifted by a value
+ * @param[in] s Set
+ * @param[in] shift Value for shifting the elements
+ * @csqlfn #Numset_shift()
+ */
+Set *
+intset_shift(const Set *s, int shift)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_INTSET(s, NULL);
+  return numset_shift_scale(s, Int32GetDatum(shift), 0, true, false);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return an integer set scaled to a width
+ * @param[in] s Set
+ * @param[in] width Width of the result
+ * @csqlfn #Numset_scale()
+ */
+Set *
+intset_scale(const Set *s, int width)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_INTSET(s, NULL);
+  return numset_shift_scale(s, 0, Int32GetDatum(width), false, true);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return an integer set shifted by a value and scaled to a width
  * @param[in] s Set
  * @param[in] shift Value for shifting the elements
  * @param[in] width Width of the result
- * @param[in] hasshift True when the shift argument is given
- * @param[in] haswidth True when the width argument is given
- * @csqlfn #Numset_shift(), #Numset_scale(), #Numset_shift_scale(),
+ * @csqlfn #Numset_shift_scale()
  */
 Set *
-intset_shift_scale(const Set *s, int shift, int width, bool hasshift,
-  bool haswidth)
+intset_shift_scale(const Set *s, int shift, int width)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_INTSET(s, NULL);
   return numset_shift_scale(s, Int32GetDatum(shift), Int32GetDatum(width),
-    hasshift, haswidth);
+    true, true);
 }
 
 /**
  * @ingroup meos_setspan_transf
- * @brief Return a big integer set shifted and/or scaled by two values
+ * @brief Return a big integer set shifted by a value
+ * @param[in] s Set
+ * @param[in] shift Value for shifting the elements
+ * @csqlfn #Numset_shift()
+ */
+Set *
+bigintset_shift(const Set *s, int64 shift)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_BIGINTSET(s, NULL);
+  return numset_shift_scale(s, Int64GetDatum(shift), 0, true, false);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return a big integer set scaled to a width
+ * @param[in] s Set
+ * @param[in] width Width of the result
+ * @csqlfn #Numset_scale()
+ */
+Set *
+bigintset_scale(const Set *s, int64 width)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_BIGINTSET(s, NULL);
+  return numset_shift_scale(s, 0, Int64GetDatum(width), false, true);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return a big integer set shifted by a value and scaled to a width
  * @param[in] s Set
  * @param[in] shift Value for shifting the elements
  * @param[in] width Width of the result
- * @param[in] hasshift True when the shift argument is given
- * @param[in] haswidth True when the width argument is given
- * @csqlfn #Numset_shift(), #Numset_scale(), #Numset_shift_scale(),
+ * @csqlfn #Numset_shift_scale()
  */
 Set *
-bigintset_shift_scale(const Set *s, int64 shift, int64 width, bool hasshift,
-  bool haswidth)
+bigintset_shift_scale(const Set *s, int64 shift, int64 width)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_BIGINTSET(s, NULL);
   return numset_shift_scale(s, Int64GetDatum(shift), Int64GetDatum(width),
-    hasshift, haswidth);
+    true, true);
 }
 
 /**
  * @ingroup meos_setspan_transf
- * @brief Return a float set shifted and/or scaled by two values
+ * @brief Return a float set shifted by a value
+ * @param[in] s Set
+ * @param[in] shift Value for shifting the elements
+ * @csqlfn #Numset_shift()
+ */
+Set *
+floatset_shift(const Set *s, double shift)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_FLOATSET(s, NULL);
+  if (! ensure_finite(shift))
+    return NULL;
+  return numset_shift_scale(s, Float8GetDatum(shift), 0, true, false);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return a float set scaled to a width
+ * @param[in] s Set
+ * @param[in] width Width of the result
+ * @csqlfn #Numset_scale()
+ */
+Set *
+floatset_scale(const Set *s, double width)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_FLOATSET(s, NULL);
+  if (! ensure_finite(width))
+    return NULL;
+  return numset_shift_scale(s, 0, Float8GetDatum(width), false, true);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return a float set shifted by a value and scaled to a width
  * @param[in] s Set
  * @param[in] shift Value for shifting the elements
  * @param[in] width Width of the result
- * @param[in] hasshift True when the shift argument is given
- * @param[in] haswidth True when the width argument is given
- * @csqlfn #Numset_shift(), #Numset_scale(), #Numset_shift_scale(),
+ * @csqlfn #Numset_shift_scale()
  */
 Set *
-floatset_shift_scale(const Set *s, double shift, double width, bool hasshift,
-  bool haswidth)
+floatset_shift_scale(const Set *s, double shift, double width)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_FLOATSET(s, NULL);
   if (! ensure_finite(shift) || ! ensure_finite(width))
     return NULL;
   return numset_shift_scale(s, Float8GetDatum(shift), Float8GetDatum(width),
-    hasshift, haswidth);
+    true, true);
 }
+
 /**
  * @ingroup meos_setspan_transf
- * @brief Return a date set shifted and/or scaled by two values
+ * @brief Return a date set shifted by a number of days
  * @param[in] s Set
- * @param[in] shift Value for shifting the elements
- * @param[in] width Width of the result
- * @param[in] hasshift True when the shift argument is given
- * @param[in] haswidth True when the width argument is given
- * @csqlfn #Numset_shift(), #Numset_scale(), #Numset_shift_scale(),
+ * @param[in] shift Number of days for shifting the elements
+ * @csqlfn #Numset_shift()
  */
 Set *
-dateset_shift_scale(const Set *s, int shift, int width, bool hasshift,
-  bool haswidth)
+dateset_shift(const Set *s, int shift)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_DATESET(s, NULL);
+  return numset_shift_scale(s, Int32GetDatum(shift), 0, true, false);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return a date set scaled to a width in days
+ * @param[in] s Set
+ * @param[in] width Width of the result in days
+ * @csqlfn #Numset_scale()
+ */
+Set *
+dateset_scale(const Set *s, int width)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_DATESET(s, NULL);
+  return numset_shift_scale(s, 0, Int32GetDatum(width), false, true);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return a date set shifted by a number of days and scaled to a width
+ * in days
+ * @param[in] s Set
+ * @param[in] shift Number of days for shifting the elements
+ * @param[in] width Width of the result in days
+ * @csqlfn #Numset_shift_scale()
+ */
+Set *
+dateset_shift_scale(const Set *s, int shift, int width)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_DATESET(s, NULL);
   return numset_shift_scale(s, Int32GetDatum(shift), Int32GetDatum(width),
-    hasshift, haswidth);
+    true, true);
 }
 
 /*****************************************************************************

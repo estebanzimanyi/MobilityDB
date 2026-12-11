@@ -31,6 +31,20 @@
 # The programs include internal headers, and CMake builds them.  The other
 # programs of meos/test test the installed public API.
 
+add_subdirectory(geo)
+if(POSE)
+  add_subdirectory(pose)
+endif()
+add_subdirectory(temporal)
 if(RGEO)
   add_subdirectory(rgeo)
+endif()
+if(H3)
+  add_subdirectory(h3)
+endif()
+if(S2CELL)
+  add_subdirectory(s2cell)
+endif()
+if(QUADBIN)
+  add_subdirectory(quadbin)
 endif()

@@ -70,6 +70,8 @@ span_index_leaf_consistent(const Span *key, const Span *query,
   switch (strategy)
   {
     case RTOverlapStrategyNumber:
+    case RTEverOverlapStrategyNumber:
+    case RTAlwaysOverlapStrategyNumber:
       return span_overlaps(key, query);
     case RTContainsStrategyNumber:
       return span_contains(key, query);
@@ -112,6 +114,8 @@ span_gist_inner_consistent(const Span *key, const Span *query,
   switch (strategy)
   {
     case RTOverlapStrategyNumber:
+    case RTEverOverlapStrategyNumber:
+    case RTAlwaysOverlapStrategyNumber:
     case RTContainedByStrategyNumber:
       return span_overlaps(key, query);
     case RTContainsStrategyNumber:
@@ -161,6 +165,50 @@ span_index_recheck(StrategyNumber strategy)
     default:
       return true;
   }
+}
+
+/**
+ * @brief Increase the first span to include the second one
+ * @details The span twin of #tbox_adjust and #stbox_adjust
+ */
+void
+span_adjust(void *bbox1, void *bbox2)
+{
+  assert(bbox1); assert(bbox2);
+  span_expand((const Span *) bbox2, (Span *) bbox1);
+  return;
+}
+
+/**
+ * @brief Return the size of a span, the distance between its bounds read in
+ * its base type, as the penalty of its GiST index reads the growth of a span
+ * @details The span twin of #tbox_size and #stbox_size, which measure the
+ * boxes of the index the same way
+ * @note The result can be +Infinity, but not NaN
+ */
+double
+span_size(const void *bbox)
+{
+  assert(bbox);
+  const Span *s = (const Span *) bbox;
+  return distance_value_value_double(s->lower, s->upper, s->basetype);
+}
+
+/**
+ * @brief Return the size of a span for a query span: its width plus the
+ * width of the query span, to which a query of that width placed at random
+ * reads it in proportion
+ * @details The query twin of #span_size, the widths read as it reads them
+ * @param[in] bbox Span
+ * @param[in] query Query span, of the span type of the span
+ */
+double
+span_query_size(const void *bbox, const void *query)
+{
+  assert(bbox); assert(query);
+  const Span *q = (const Span *) query;
+  assert(((const Span *) bbox)->spantype == q->spantype);
+  return span_size(bbox) + span_size(q);
 }
 
 /*****************************************************************************/

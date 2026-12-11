@@ -56,6 +56,7 @@
 
 /* C */
 #include <ctype.h>
+#include <math.h>
 #include <string.h>
 /* MEOS */
 #include <meos.h>
@@ -63,6 +64,13 @@
 #include <meos_internal.h>
 #include <meos_internal_geo.h>
 #include <meos_raster.h>
+#include <miscadmin.h>
+#include <pgtypes.h>
+#include <pg_int.h>
+#include <utils/float.h>
+#include <utils/datetime.h>
+#include "common/hashfn.h"
+#include <stringbuffer.h>
 #include "geo/geo_funcs.h"
 #include "raster/raquet.h"
 #include "raster/raster_quadbin.h"
@@ -486,6 +494,386 @@ raster_as_hexwkb(const Raster *rast, uint8_t variant, size_t *size_out)
 }
 
 /*****************************************************************************
+ * The formats of GDAL
+ *****************************************************************************/
+
+static char *raster_srs_text(int32_t srid);
+
+/**
+ * @brief Return the GDAL driver of a format that writes a copy of a raster
+ * into memory or into a file
+ * @details A format is written as PostGIS writes it, through the driver's
+ * copy of a dataset, into a virtual file where the driver writes to one, and
+ * otherwise into a file where the format is one, which GDAL states by its
+ * extension, the two places #raster_as_gdal writes. A driver that copies no
+ * dataset, or one that writes neither, as a database or a web service, cannot
+ * write a raster here
+ * @param[in] format Short name of the GDAL driver, as `GTiff` or `PNG`
+ * @errval NULL
+ */
+static GDALDriverH
+raster_gdal_writer(const char *format)
+{
+  rt_util_gdal_register_all(0);
+  GDALDriverH drv = GDALGetDriverByName(format);
+  if (! drv)
+  {
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "GDAL has no driver of the format %s", format);
+    return NULL;
+  }
+  if (! GDALGetMetadataItem(drv, GDAL_DCAP_CREATECOPY, NULL) ||
+      (! GDALGetMetadataItem(drv, GDAL_DCAP_VIRTUALIO, NULL) &&
+       ! GDALGetMetadataItem(drv, GDAL_DMD_EXTENSION, NULL) &&
+       ! GDALGetMetadataItem(drv, GDAL_DMD_EXTENSIONS, NULL)))
+  {
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "The GDAL driver of the format %s cannot write a raster into memory "
+      "or into a file", format);
+    return NULL;
+  }
+  /* A VRT copies no pixel: it states where the pixels of its source are, and
+   * the source of #raster_as_gdal is a dataset in memory that is gone when the
+   * call returns, so the file would name nothing a reader can open */
+  if (strcmp(GDALGetDriverShortName(drv), "VRT") == 0)
+  {
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "The format VRT states where the pixels of a raster are and writes none "
+      "of them, so it cannot write a raster");
+    return NULL;
+  }
+  return drv;
+}
+
+/**
+ * @brief Remove the files a GDAL driver wrote for one call in a directory: the
+ * file named @p base and each companion the driver wrote beside it, named
+ * @p base followed by a dot, as a header or a world file
+ * @details The tree holds no such routine; the files are listed and removed
+ * through GDAL's file layer, the layer #raquet_read reads a file through.
+ * GDALDeleteDataset is not enough, as it removes only the files a driver lists
+ * for a dataset it can open, and a copy that fails leaves one it cannot
+ * @param[in] dir Directory of the files
+ * @param[in] base Name of the file, unique to the call
+ */
+static void
+raster_gdal_unlink_files(const char *dir, const char *base)
+{
+  size_t len = strlen(base);
+  char **names = VSIReadDir(dir);
+  for (int i = 0; names && names[i]; i++)
+  {
+    if (strncmp(names[i], base, len) == 0 &&
+        (names[i][len] == '\0' || names[i][len] == '.'))
+      VSIUnlink(CPLFormFilename(dir, names[i], NULL));
+  }
+  CSLDestroy(names);
+  return;
+}
+
+/**
+ * @ingroup meos_raster_base_inout
+ * @brief Return a raster written in a format of GDAL
+ * @details The raster is written as PostGIS's `ST_AsGDALRaster` writes it.
+ * Each call writes into a virtual file of its own, so that calls in several
+ * threads never write into one another's file. A format whose library cannot
+ * write into memory, as netCDF, is written to a file of the call's own in
+ * GDAL's scratch directory, deleted before the call returns
+ * @param[in] rast Raster
+ * @param[in] format Short name of the GDAL driver, as `GTiff`, `PNG`, `JPEG`
+ * or `netCDF`
+ * @param[in] options Creation options of the driver, one `KEY=VALUE` an
+ * element, a NULL element stating none, as GDAL takes them @nullable
+ * @param[in] count Number of elements of the options
+ * @param[in] srid Spatial reference system the file states, or 0 for the
+ * raster's own; the pixels are not reprojected
+ * @param[out] size_out Size of the result
+ * @errval NULL
+ * @csqlfn #Raster_as_gdal()
+ */
+uint8_t *
+raster_as_gdal(const Raster *rast, const char *format, text **options,
+  int count, int32_t srid, size_t *size_out)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(rast, NULL); VALIDATE_NOT_NULL(format, NULL);
+  VALIDATE_NOT_NULL(size_out, NULL);
+
+  GDALDriverH drv = raster_gdal_writer(format);
+  if (! drv)
+    return NULL;
+  if (srid == SRID_UNKNOWN)
+    srid = raster_srid(rast);
+  char *srs = NULL;
+  if (srid != SRID_UNKNOWN)
+  {
+    srs = raster_srs_text(srid);
+    if (! srs)
+      return NULL;
+  }
+  rt_raster raster = rt_raster_deserialize((void *) rast, 0);
+  if (! raster)
+  {
+    if (srs) pfree(srs);
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "Could not deserialize raster");
+    return NULL;
+  }
+  GDALDriverH src_drv = NULL;
+  int destroy_src_drv = 0;
+  GDALDatasetH src = rt_raster_to_gdal_mem(raster, srs, NULL, NULL, 0,
+    &src_drv, &destroy_src_drv);
+  raster_destroy(raster);
+  if (srs) pfree(srs);
+  if (! src)
+  {
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "Could not hand the raster to GDAL");
+    return NULL;
+  }
+
+  /* The options are handed to GDAL as its own list of strings, each one
+   * whole, so that a value holding a space or a quote needs no quoting */
+  char **opts = NULL;
+  for (int i = 0; options && i < count; i++)
+  {
+    if (! options[i])
+      continue;
+    char *opt = text_to_cstring(options[i]);
+    opts = CSLAddString(opts, opt);
+    pfree(opt);
+  }
+  /* The address of a local names the file: it is unique among the calls
+   * running at the same time, and the file is gone when the call returns */
+  int unique = 0;
+  char path[64];
+  snprintf(path, sizeof(path), "/vsimem/meos_raster_%p", (void *) &unique);
+  CPLErrorReset();
+  /* A driver writes into memory only where it states virtual input and
+   * output; one stating a file extension alone, as netCDF's in some builds of
+   * GDAL, is written to a file at once */
+  bool virtualio = GDALGetMetadataItem(drv, GDAL_DCAP_VIRTUALIO, NULL) != NULL;
+  GDALDatasetH dst = virtualio ?
+    GDALCreateCopy(drv, path, src, FALSE, opts, NULL, NULL) : NULL;
+  if (dst)
+  {
+    /* The copy is closed before its source, as closing a copy may read the
+     * source it was made from */
+    CSLDestroy(opts);
+    GDALClose(dst);
+    GDALClose(src);
+    if (destroy_src_drv)
+      GDALDestroyDriver(src_drv);
+    vsi_l_offset len = 0;
+    GByte *buf = VSIGetMemFileBuffer(path, &len, TRUE);
+    if (! buf)
+    {
+      VSIUnlink(path);
+      meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+        "GDAL wrote no bytes of the raster in the format %s", format);
+      return NULL;
+    }
+    uint8_t *result = palloc((size_t) len);
+    memcpy(result, buf, (size_t) len);
+    CPLFree(buf);
+    *size_out = (size_t) len;
+    return result;
+  }
+  VSIUnlink(path);
+
+  /* A driver whose library writes through the operating system alone, as
+   * netCDF's does though its driver states virtual input and output, cannot
+   * write into memory: the raster is then written to a file of the call's own
+   * that GDAL names in its scratch directory, read back through GDAL's file
+   * layer as #raquet_read reads a file, and deleted with every file the
+   * driver wrote beside it */
+  char *errmem = pstrdup(CPLGetLastErrorMsg());
+  /* The directory is the one GDAL's configuration or the environment names,
+   * read in the order CPLGenerateTempFilename reads them, and otherwise /tmp,
+   * never the current directory, which in a database server is its data
+   * directory */
+  const char *dir = CPLGetConfigOption("CPL_TMPDIR", NULL);
+  if (! dir)
+    dir = CPLGetConfigOption("TMPDIR", NULL);
+  if (! dir)
+    dir = CPLGetConfigOption("TEMP", NULL);
+  if (! dir)
+    dir = "/tmp";
+  char *base = pstrdup(CPLGetFilename(CPLGenerateTempFilename("meos_raster")));
+  char *file = pstrdup(CPLFormFilename(dir, base, NULL));
+  CPLErrorReset();
+  dst = GDALCreateCopy(drv, file, src, FALSE, opts, NULL, NULL);
+  CSLDestroy(opts);
+  /* The copy is closed before its source, as in the write into memory */
+  if (dst)
+    GDALClose(dst);
+  GDALClose(src);
+  if (destroy_src_drv)
+    GDALDestroyDriver(src_drv);
+  if (! dst)
+  {
+    /* A copy that fails can leave a part of the file and of its companions */
+    raster_gdal_unlink_files(dir, base);
+    /* The reason stated is the one of the write into memory where there was
+     * one, and otherwise the one of the write into the file */
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "GDAL cannot write the raster in the format %s: %s", format,
+      errmem[0] ? errmem : CPLGetLastErrorMsg());
+    pfree(errmem); pfree(file); pfree(base);
+    return NULL;
+  }
+  pfree(errmem);
+  uint8_t *result = NULL;
+  size_t len = 0;
+  VSILFILE *fp = VSIFOpenL(file, "rb");
+  if (fp && VSIFSeekL(fp, 0, SEEK_END) == 0)
+  {
+    len = (size_t) VSIFTellL(fp);
+    if (len > 0 && VSIFSeekL(fp, 0, SEEK_SET) == 0)
+    {
+      result = palloc(len);
+      if (VSIFReadL(result, 1, len, fp) != len)
+      {
+        pfree(result);
+        result = NULL;
+      }
+    }
+  }
+  if (fp)
+    VSIFCloseL(fp);
+  raster_gdal_unlink_files(dir, base);
+  pfree(file); pfree(base);
+  if (! result)
+  {
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "GDAL wrote no bytes of the raster in the format %s", format);
+    return NULL;
+  }
+  *size_out = len;
+  return result;
+}
+
+/**
+ * @ingroup meos_raster_base_inout
+ * @brief Return a raster written as a GeoTIFF
+ * @details The raster is written as PostGIS's `ST_AsTIFF` writes it
+ * @param[in] rast Raster
+ * @param[in] options Creation options of the GTiff driver, as
+ * #raster_as_gdal() takes them @nullable
+ * @param[in] count Number of elements of the options
+ * @param[in] srid Spatial reference system the file states, or 0 for the
+ * raster's own
+ * @param[out] size_out Size of the result
+ * @errval NULL
+ * @csqlfn #Raster_as_tiff()
+ */
+uint8_t *
+raster_as_tiff(const Raster *rast, text **options, int count, int32_t srid,
+  size_t *size_out)
+{
+  return raster_as_gdal(rast, "GTiff", options, count, srid, size_out);
+}
+
+/**
+ * @ingroup meos_raster_base_inout
+ * @brief Return a raster written as a PNG image
+ * @details The raster is written as PostGIS's `ST_AsPNG` writes it: the PNG
+ * driver takes one to four bands of 8 or 16 unsigned bits
+ * @param[in] rast Raster
+ * @param[in] options Creation options of the PNG driver, as
+ * #raster_as_gdal() takes them @nullable
+ * @param[in] count Number of elements of the options
+ * @param[out] size_out Size of the result
+ * @errval NULL
+ * @csqlfn #Raster_as_png()
+ */
+uint8_t *
+raster_as_png(const Raster *rast, text **options, int count,
+  size_t *size_out)
+{
+  return raster_as_gdal(rast, "PNG", options, count, SRID_UNKNOWN, size_out);
+}
+
+/**
+ * @ingroup meos_raster_base_inout
+ * @brief Return a raster written as a JPEG image
+ * @details The raster is written as PostGIS's `ST_AsJPEG` writes it: the
+ * JPEG driver takes one or three bands of 8 unsigned bits
+ * @param[in] rast Raster
+ * @param[in] options Creation options of the JPEG driver, as
+ * #raster_as_gdal() takes them @nullable
+ * @param[in] count Number of elements of the options
+ * @param[out] size_out Size of the result
+ * @errval NULL
+ * @csqlfn #Raster_as_jpeg()
+ */
+uint8_t *
+raster_as_jpeg(const Raster *rast, text **options, int count,
+  size_t *size_out)
+{
+  return raster_as_gdal(rast, "JPEG", options, count, SRID_UNKNOWN,
+    size_out);
+}
+
+/**
+ * @ingroup meos_raster_base_inout
+ * @brief Return a raster read from the bytes of a file in a format of GDAL
+ * @details The raster is read as PostGIS's `ST_FromGDALRaster` reads it, the
+ * format found by GDAL from the bytes. Each call reads from a virtual file of
+ * its own
+ * @param[in] data Bytes of the file
+ * @param[in] size Number of bytes
+ * @param[in] srid Spatial reference system of the result, or 0 for the one
+ * the file states
+ * @errval NULL
+ * @csqlfn #Raster_from_gdal()
+ */
+Raster *
+raster_from_gdal(const uint8_t *data, size_t size, int32_t srid)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(data, NULL);
+
+  rt_util_gdal_register_all(0);
+  int unique = 0;
+  char path[64];
+  snprintf(path, sizeof(path), "/vsimem/meos_raster_%p", (void *) &unique);
+  /* GDAL reads the caller's bytes in place and takes no ownership of them */
+  VSILFILE *vf = VSIFileFromMemBuffer(path, (GByte *) (uintptr_t) data,
+    (vsi_l_offset) size, FALSE);
+  if (! vf)
+  {
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "GDAL cannot read the bytes of the raster file");
+    return NULL;
+  }
+  VSIFCloseL(vf);
+  CPLErrorReset();
+  GDALDatasetH ds = GDALOpen(path, GA_ReadOnly);
+  if (! ds)
+  {
+    VSIUnlink(path);
+    /* GDAL's own message names the virtual file, whose name changes with
+     * every call, so it is not repeated */
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "GDAL reads no raster in the bytes given");
+    return NULL;
+  }
+  rt_raster raster = rt_raster_from_gdal_dataset(ds);
+  GDALClose(ds);
+  VSIUnlink(path);
+  if (! raster)
+  {
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "Could not read the raster GDAL opened");
+    return NULL;
+  }
+  if (srid != SRID_UNKNOWN)
+    rt_raster_set_srid(raster, srid);
+  return raster_serialize_destroy(raster);
+}
+
+/*****************************************************************************
  * Constructor functions
  *****************************************************************************/
 
@@ -522,6 +910,82 @@ raster_mem_size(const Raster *rast)
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(rast, INT_MAX);
   return (int) VARSIZE(rast);
+}
+
+/*****************************************************************************
+ * Comparison functions
+ *****************************************************************************/
+
+/**
+ * @ingroup meos_raster_base_comp
+ * @brief Return true if two rasters are equal
+ * @details Two rasters are equal when their serialized forms are the same
+ * bytes, the serialization writing every byte of a raster, its padding
+ * included, from the raster alone. The operator `=` of PostGIS states this
+ * equality over the hashes of those bytes; it is stated here exactly. A raster
+ * has no order: PostGIS states none, so where #raquet_eq reads #raquet_cmp,
+ * this reads the bytes
+ * @param[in] rast1,rast2 Rasters
+ * @errval false
+ * @see #raquet_eq
+ */
+bool
+raster_eq(const Raster *rast1, const Raster *rast2)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(rast1, false); VALIDATE_NOT_NULL(rast2, false);
+  size_t size = VARSIZE(rast1);
+  return size == VARSIZE(rast2) && memcmp(rast1, rast2, size) == 0;
+}
+
+/**
+ * @ingroup meos_raster_base_comp
+ * @brief Return true if two rasters are different
+ * @param[in] rast1,rast2 Rasters
+ * @errval false
+ * @see #raquet_ne
+ */
+bool
+raster_ne(const Raster *rast1, const Raster *rast2)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(rast1, false); VALIDATE_NOT_NULL(rast2, false);
+  return ! raster_eq(rast1, rast2);
+}
+
+/**
+ * @ingroup meos_raster_base_comp
+ * @brief Return the 32-bit hash of a raster
+ * @details The hash is that of the bytes of the serialized raster after its
+ * length, the hash `raster_hash` of PostGIS answers for the same raster
+ * @param[in] rast Raster
+ * @errval UINT32_MAX
+ * @see #raquet_hash
+ */
+uint32
+raster_hash(const Raster *rast)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(rast, UINT32_MAX);
+  return hash_any((const unsigned char *) VARDATA(rast),
+    (int) (VARSIZE(rast) - VARHDRSZ));
+}
+
+/**
+ * @ingroup meos_raster_base_comp
+ * @brief Return the 64-bit hash of a raster using a seed
+ * @param[in] rast Raster
+ * @param[in] seed Seed
+ * @errval UINT64_MAX
+ * @see #raquet_hash_extended
+ */
+uint64
+raster_hash_extended(const Raster *rast, uint64 seed)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(rast, UINT64_MAX);
+  return hash_any_extended((const unsigned char *) VARDATA(rast),
+    (int) (VARSIZE(rast) - VARHDRSZ), seed);
 }
 
 /**
@@ -972,8 +1436,8 @@ raster_geo_mask(rt_raster raster, const GSERIALIZED *gs, bool touched)
   uint8_t hasnodata = 1;
   double scale_x = rt_raster_get_x_scale(raster);
   double scale_y = rt_raster_get_y_scale(raster);
-  double ul_x = rt_raster_get_x_offset(raster);
-  double ul_y = rt_raster_get_y_offset(raster);
+  double grid_x = rt_raster_get_x_offset(raster);
+  double grid_y = rt_raster_get_y_offset(raster);
   double skew_x = rt_raster_get_x_skew(raster);
   double skew_y = rt_raster_get_y_skew(raster);
   /* The touched pixels are the one option the rasterizer reads, as the
@@ -981,10 +1445,14 @@ raster_geo_mask(rt_raster raster, const GSERIALIZED *gs, bool touched)
   char all_touched[] = "ALL_TOUCHED=TRUE";
   char *options[] = {all_touched, NULL};
 
+  /* The corner of the subject aligns the grid of the mask, which the
+   * rasterizer places over the extent of the geometry, as the PostGIS
+   * RASTER_clip hands the corner over: the mask then covers the pixels of the
+   * subject the geometry covers, wherever they lie in it */
   rt_raster result = rt_raster_gdal_rasterize(
     (const unsigned char *) wkb->data, (uint32_t) (LWSIZE_GET(wkb->size) -
       LWVARHDRSZ), NULL, 1, &pixtype, &init, &value, &nodata, &hasnodata,
-    NULL, NULL, &scale_x, &scale_y, &ul_x, &ul_y, NULL, NULL, &skew_x,
+    NULL, NULL, &scale_x, &scale_y, NULL, NULL, &grid_x, &grid_y, &skew_x,
     &skew_y, touched ? options : NULL);
   lwfree(wkb);
   if (! result)
@@ -1666,7 +2134,7 @@ raster_rescale(const Raster *rast, double scale_x, double scale_y,
 /**
  * @ingroup meos_raster_base_transf
  * @brief Release an array of polygons and the values they carry
- * @param[in] gvarr Array answered by #raster_dump_as_polygons() @nullable
+ * @param[in] gvarr Array answered by #raster_dump_as_polygons() @nullable @freed
  * @param[in] count Number of elements it holds
  * @note Each polygon is released with it, so a caller keeping one copies it
  * first
@@ -1705,7 +2173,10 @@ GeomVal *
 raster_dump_as_polygons(const Raster *rast, int band, bool exclude_nodata,
   int *count)
 {
-  VALIDATE_NOT_NULL(rast, NULL); VALIDATE_NOT_NULL(count, NULL);
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  VALIDATE_NOT_NULL(rast, NULL);
   *count = 0;
 
   /* The bands are read, so the subject is deserialized in full */
@@ -1811,7 +2282,7 @@ raster_read_band(const Raster *rast, int band, rt_raster *raster)
 /**
  * @ingroup meos_raster_base_transf
  * @brief Release an array of pixels and the points they carry
- * @param[in] pixarr Array answered by #raster_pixel_as_points() @nullable
+ * @param[in] pixarr Array answered by #raster_pixel_as_points() @nullable @freed
  * @param[in] count Number of elements in the array
  * @note Each point is released with it, so a caller keeping one copies it
  * first
@@ -1849,8 +2320,11 @@ Pixel *
 raster_pixel_as_points(const Raster *rast, int band, bool exclude_nodata,
   int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(rast, NULL); VALIDATE_NOT_NULL(count, NULL);
+  VALIDATE_NOT_NULL(rast, NULL);
   *count = 0;
   rt_raster raster;
   rt_band rtband = raster_read_band(rast, band, &raster);
@@ -1927,9 +2401,11 @@ double *
 raster_dump_values(const Raster *rast, int band, bool exclude_nodata,
   bool **nodata, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(rast, NULL); VALIDATE_NOT_NULL(nodata, NULL);
-  VALIDATE_NOT_NULL(count, NULL);
   *nodata = NULL;
   *count = 0;
   rt_raster raster;
@@ -1981,17 +2457,24 @@ raster_dump_values(const Raster *rast, int band, bool exclude_nodata,
 /**
  * @brief Return the pixel type of rt_core a name states
  * @details The name is either the one PostGIS gives a pixel type, such as
- * `8BUI`, or the one #raster_band_pixel_type answers, such as `uint8`, so the
- * type a raster states carries into the constructors as it stands
+ * `8BUI`, or the one #raster_band_pixel_type answers, such as `uint8`, read
+ * without regard to case as #meospixtype_from_string reads both, so the type a
+ * raster states carries into every function of a band as it stands. A PostGIS
+ * name keeps its band type, the ones bounding a pixel to less than a byte
+ * included, as `ST_AddBand` reads it
  * @param[in] name Name of the pixel type
  * @return The pixel type, or `PT_END` with an error stated
  */
 static rt_pixtype
 raster_pixtype(const char *name)
 {
-  rt_pixtype result = rt_pixtype_index_from_name(name);
-  if (result != PT_END)
-    return result;
+  static const rt_pixtype RT_PIXTYPES[] = {PT_1BB, PT_2BUI, PT_4BUI, PT_8BSI,
+    PT_8BUI, PT_16BSI, PT_16BUI, PT_32BSI, PT_32BUI, PT_32BF, PT_64BF};
+  for (size_t i = 0; i < sizeof(RT_PIXTYPES) / sizeof(RT_PIXTYPES[0]); i++)
+  {
+    if (pg_strcasecmp(name, rt_pixtype_name(RT_PIXTYPES[i])) == 0)
+      return RT_PIXTYPES[i];
+  }
   for (int i = 0; i <= (int) MEOS_PT_FLOAT16; i++)
   {
     const char *rqname = meospixtype_name((MeosPixType) i);
@@ -2497,6 +2980,145 @@ raster_set_values(const Raster *rast, int band, int x, int y, int width,
   return result;
 }
 
+/* The magnitude, as a power of two, below which the values of the statistics
+ * are read: their deviations then square below 2^898, and summed over as many
+ * pixels as a 64-bit count holds they stay below 2^962, within the doubles */
+#define BANDSTATS_SCALED_EXP 448
+
+/**
+ * @brief Return the power of two by which values of magnitude up to @p maxabs
+ * are divided so that the statistics taken from them stay within the doubles,
+ * 0 where they do as they are
+ * @param[in] maxabs Largest magnitude of the values, a finite double
+ */
+static int
+bandstats_scale(double maxabs)
+{
+  if (! (maxabs > 0.0))
+    return 0;
+  int scale = ilogb(maxabs) - BANDSTATS_SCALED_EXP;
+  return scale > 0 ? scale : 0;
+}
+
+/**
+ * @brief Read every pixel of a band as rt_band_get_summary_stats reads all of
+ * them, each value divided by 2^scale
+ * @details A pixel holding a NaN or an infinity carries no value and is left
+ * out, as a nodata pixel is (doc/specs/meos-finite-values.md). The other
+ * pixels are read in the same order, with the same one-pass sum, mean and
+ * sum of squared deviations, and the same cases of an empty band and of a band
+ * whose every pixel is nodata, so that the statistics are those the raster
+ * core takes, divided by a power of two, which is exact. The running count,
+ * mean and sum of squared deviations of the rasters read before are carried
+ * on where @p cK is not NULL, as the raster core carries its coverage ones
+ * @param[in] band Band
+ * @param[in] exclude_nodata True to leave the nodata pixels out
+ * @param[in] scale Power of two the values are divided by
+ * @param[in,out] cK,cM,cQ Running count, mean and sum of squared deviations,
+ * or NULL
+ * @param[out] count,sum,q,min,max Count, sum and sum of squared deviations of
+ * the pixels of the band, the sum and the deviations divided by 2^scale, and
+ * the smallest and largest of their values as they are
+ */
+static void
+band_stats_scaled(rt_band band, bool exclude_nodata, int scale, uint64_t *cK,
+  double *cM, double *cQ, uint32_t *count, double *sum, double *q,
+  double *min, double *max)
+{
+  *count = 0;
+  *sum = *q = *min = *max = 0.0;
+  uint16_t width = rt_band_get_width(band), height = rt_band_get_height(band);
+  if (width < 1 || height < 1)
+    return;
+  double nodata = 0.0;
+  if (rt_band_get_hasnodata_flag(band))
+    rt_band_get_nodata(band, &nodata);
+  else
+    exclude_nodata = false;
+  if (rt_band_get_isnodata_flag(band))
+  {
+    /* A nodata value that is a NaN or an infinity carries no value */
+    if (! exclude_nodata && isfinite(nodata))
+    {
+      *count = (uint32_t) width * height;
+      *min = *max = nodata;
+      *sum = *count * ldexp(nodata, -scale);
+    }
+    return;
+  }
+  uint32_t k = 0;
+  double M = 0.0, Q = 0.0;
+  for (uint16_t x = 0; x < width; x++)
+  {
+    for (uint16_t y = 0; y < height; y++)
+    {
+      double value;
+      int isnodata = 0;
+      /* A pixel holding a NaN or an infinity carries no value, as a nodata
+       * pixel does */
+      if (rt_band_get_pixel(band, x, y, &value, &isnodata) != ES_NONE ||
+          (exclude_nodata && isnodata) || ! isfinite(value))
+        continue;
+      double v = ldexp(value, -scale);
+      k++;
+      *sum += v;
+      if (k == 1)
+      {
+        Q = 0.0;
+        M = v;
+      }
+      else
+      {
+        Q += (((k - 1) * pow(v - M, 2)) / k);
+        M += ((v - M) / k);
+      }
+      if (cK)
+      {
+        (*cK)++;
+        if (*cK == 1)
+        {
+          *cQ = 0.0;
+          *cM = v;
+        }
+        else
+        {
+          *cQ += (((*cK - 1) * pow(v - *cM, 2)) / *cK);
+          *cM += ((v - *cM) / *cK);
+        }
+      }
+      if (k == 1)
+        *min = *max = value;
+      else
+      {
+        if (value < *min)
+          *min = value;
+        if (value > *max)
+          *max = value;
+      }
+    }
+  }
+  *count = k;
+  *q = Q;
+}
+
+/**
+ * @brief Bring the sum, the mean and the sum of squared deviations of the
+ * state of the statistics aggregate to a larger power of two, exactly
+ * @param[in,out] state State
+ * @param[in] scale Power of two, kept where it is not larger than the state's
+ */
+static void
+rasterstatsstate_rescale(RasterStatsState *state, int scale)
+{
+  if (scale <= state->scale)
+    return;
+  int shift = scale - state->scale;
+  state->sum = ldexp(state->sum, -shift);
+  state->mean = ldexp(state->mean, -shift);
+  state->q = ldexp(state->q, -2 * shift);
+  state->scale = scale;
+}
+
 /**
  * @ingroup meos_raster_base_accessor
  * @brief Return what the pixels of a raster band amount to
@@ -2509,8 +3131,9 @@ raster_set_values(const Raster *rast, int band, int x, int y, int width,
  * @param[in] band Number of the band, starting at 1
  * @param[in] exclude_nodata True to leave the pixels the band states as nodata
  * out of the statistics, false to count them as the values they hold
- * @return The statistics, which the caller releases with @p free(), or NULL
- * where the band states no pixel to count, in which case no error is stated
+ * @return The statistics, which the caller releases with @p free(); where the
+ * band states no pixel to count, statistics counting none, whose other fields
+ * the accessors answer as absent
  * @errval NULL
  * @csqlfn #Raster_summary_stats()
  */
@@ -2554,9 +3177,9 @@ raster_summary_stats(const Raster *rast, int band, bool exclude_nodata)
    * across rasters, so the three coverage accumulators are unstated */
   rt_bandstats stats = rt_band_get_summary_stats(rtband,
     exclude_nodata ? 1 : 0, 1.0, 0, NULL, NULL, NULL);
-  raster_destroy(raster);
   if (! stats)
   {
+    raster_destroy(raster);
     meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
       "Could not summarize band %d of the raster", band);
     return NULL;
@@ -2567,20 +3190,62 @@ raster_summary_stats(const Raster *rast, int band, bool exclude_nodata)
    * and pfree() on them raises "pfree called with invalid pointer" */
 
   /* A band whose every pixel is nodata states no value to summarize, which is
-   * an answer rather than an error; the statistics of no pixels have no mean */
+   * an answer rather than an error: statistics counting no pixel, whose other
+   * fields the accessors answer as absent, as PostgreSQL answers (0,,,,,) */
+  BandStats *result = palloc0(sizeof(BandStats));
   if (stats->count < 1)
   {
+    raster_destroy(raster);
     rtdealloc(stats);
-    return NULL;
+    return result;
   }
 
-  BandStats *result = palloc0(sizeof(BandStats));
   result->count = stats->count;
   result->sum = stats->sum;
   result->mean = stats->mean;
   result->stddev = stats->stddev;
   result->min = stats->min;
   result->max = stats->max;
+  /* The raster core reads a pixel holding a NaN or an infinity as a value, so
+   * its statistics are not finite where a band holds one; such a pixel carries
+   * no value, and the band is read again without it. Finite pixels whose sum
+   * or squared deviations leave the doubles are read divided by a power of
+   * two, and the statistics multiplied back: a finite answer is answered, and
+   * a sum beyond DBL_MAX is an overflow */
+  if (! isfinite(stats->sum) || ! isfinite(stats->stddev))
+  {
+    uint32_t count;
+    double sum, q, min, max;
+    band_stats_scaled(rtband, exclude_nodata, 0, NULL, NULL, NULL, &count,
+      &sum, &q, &min, &max);
+    /* A band none of whose pixels carries a value counts no pixel */
+    if (count < 1)
+    {
+      memset(result, 0, sizeof(BandStats));
+      raster_destroy(raster);
+      rtdealloc(stats);
+      return result;
+    }
+    int scale = 0;
+    if (! isfinite(sum) || ! isfinite(q))
+    {
+      scale = bandstats_scale(fmax(fabs(min), fabs(max)));
+      band_stats_scaled(rtband, exclude_nodata, scale, NULL, NULL, NULL,
+        &count, &sum, &q, &min, &max);
+    }
+    result->count = count;
+    result->min = min;
+    result->max = max;
+    result->sum = ldexp(sum, scale);
+    result->mean = ldexp(sum / count, scale);
+    result->stddev = ldexp(sqrt(q / count), scale);
+    if (! ensure_finite_result(result->sum))
+    {
+      pfree(result);
+      result = NULL;
+    }
+  }
+  raster_destroy(raster);
   rtdealloc(stats);
   return result;
 }
@@ -2691,6 +3356,213 @@ bandstats_max(const BandStats *stats, double *result)
     return false;
   *result = stats->max;
   return true;
+}
+
+/**
+ * @brief Read one field of a summarystats record into a buffer, as the
+ * PostgreSQL function @p record_in reads a column: up to the next comma or
+ * closing parenthesis outside double quotes, a backslash taking the next
+ * character as it is and a doubled double quote inside quotes standing for one
+ * @param[in,out] str Text, advanced past the field
+ * @param[out] buf Buffer as long as the text, which receives the field
+ * @param[out] isnull True where the field is empty, a NULL column
+ * @return False where the text ends inside the field
+ */
+static bool
+bandstats_field(const char **str, char *buf, bool *isnull)
+{
+  const char *ptr = *str;
+  *isnull = (*ptr == ',' || *ptr == ')');
+  if (*isnull)
+    return true;
+  bool inquote = false;
+  size_t n = 0;
+  while (inquote || ! (*ptr == ',' || *ptr == ')'))
+  {
+    char ch = *ptr++;
+    if (ch == '\0')
+      return false;
+    if (ch == '\\')
+    {
+      if (*ptr == '\0')
+        return false;
+      buf[n++] = *ptr++;
+    }
+    else if (ch == '"')
+    {
+      if (! inquote)
+        inquote = true;
+      else if (*ptr == '"')
+        buf[n++] = *ptr++;
+      else
+        inquote = false;
+    }
+    else
+      buf[n++] = ch;
+  }
+  buf[n] = '\0';
+  *str = ptr;
+  return true;
+}
+
+/**
+ * @ingroup meos_raster_base_inout
+ * @brief Return raster band statistics from the text of their summarystats
+ * record
+ * @details The text is read as PostgreSQL reads the @p summarystats record of
+ * PostGIS: its six columns count, sum, mean, stddev, min and max are read by
+ * the rule of the PostgreSQL function @p record_in, the count by #int64_in and
+ * the others by #float8_in, and a NULL column, or every column but the count
+ * where it counts no pixel, reads 0, as MobilityDB reads the record of
+ * #raster_summary_stats. As every input of MEOS, a NaN or an infinity is
+ * refused, and so is a count outside the 32 bits of the statistics
+ * @param[in] str String, as #bandstats_out writes it
+ * @errval NULL
+ */
+BandStats *
+bandstats_in(const char *str)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(str, NULL);
+  const char *ptr = str;
+  while (*ptr && isspace((unsigned char) *ptr))
+    ptr++;
+  if (*ptr != '(')
+  {
+    meos_error(ERROR, MEOS_ERR_TEXT_INPUT,
+      "Could not parse summarystats value: Missing left parenthesis");
+    return NULL;
+  }
+  ptr++;
+  char *buf = palloc(strlen(str) + 1);
+  int64 count = 0;
+  double fields[5] = {0.0, 0.0, 0.0, 0.0, 0.0};
+  bool isnull;
+  for (int i = 0; i < 6; i++)
+  {
+    if (i > 0)
+    {
+      if (*ptr != ',')
+      {
+        meos_error(ERROR, MEOS_ERR_TEXT_INPUT,
+          "Could not parse summarystats value: Too few columns");
+        pfree(buf);
+        return NULL;
+      }
+      ptr++;
+    }
+    if (! bandstats_field(&ptr, buf, &isnull))
+    {
+      meos_error(ERROR, MEOS_ERR_TEXT_INPUT,
+        "Could not parse summarystats value: Unexpected end of input");
+      pfree(buf);
+      return NULL;
+    }
+    if (isnull)
+      continue;
+    /* The largest values are values of the domain, so a failed read is told
+     * by the error number */
+    int last_errno = meos_errno_reset();
+    if (i == 0)
+      count = int64_in(buf);
+    else
+      fields[i - 1] = float8_in(buf);
+    if (meos_errno() || (i > 0 && ! ensure_finite(fields[i - 1])))
+    {
+      pfree(buf);
+      return NULL;
+    }
+    meos_errno_restore(last_errno);
+  }
+  pfree(buf);
+  if (*ptr != ')')
+  {
+    meos_error(ERROR, MEOS_ERR_TEXT_INPUT,
+      "Could not parse summarystats value: Too many columns");
+    return NULL;
+  }
+  ptr++;
+  while (*ptr && isspace((unsigned char) *ptr))
+    ptr++;
+  if (*ptr)
+  {
+    meos_error(ERROR, MEOS_ERR_TEXT_INPUT,
+      "Could not parse summarystats value: Junk after right parenthesis");
+    return NULL;
+  }
+  if (count < 0 || count > UINT32_MAX)
+  {
+    meos_error(ERROR, MEOS_ERR_VALUE_OUT_OF_RANGE,
+      "The count of the statistics must lie between 0 and %u", UINT32_MAX);
+    return NULL;
+  }
+  BandStats *result = palloc(sizeof(BandStats));
+  result->count = (uint32_t) count;
+  double *dest[] = {&result->sum, &result->mean, &result->stddev,
+    &result->min, &result->max};
+  for (int i = 0; i < 5; i++)
+    *dest[i] = count == 0 ? 0.0 : fields[i];
+  return result;
+}
+
+/**
+ * @ingroup meos_raster_base_inout
+ * @brief Return the text of the summarystats record of raster band
+ * statistics
+ * @details The text PostgreSQL writes for the @p summarystats record of
+ * PostGIS, by the rule of the PostgreSQL function @p record_out, each value
+ * written by #float8out_internal as PostgreSQL writes a double precision
+ * column, and the five statistics NULL where no pixel is counted, as in
+ * `(8,430,53.75,24.968730444297723,10,90)` and `(0,,,,,)`. #bandstats_in
+ * reads it
+ * @param[in] stats Statistics, as #raster_summary_stats answers them
+ * @param[out] size_out Size of the result, the terminating null character
+ * included
+ * @errval NULL
+ */
+char *
+bandstats_out(const BandStats *stats, size_t *size_out)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(size_out, NULL);
+  VALIDATE_NOT_NULL(stats, NULL);
+  if (stats->count == 0)
+    return cstring_size(pstrdup("(0,,,,,)"), size_out);
+  const double fields[5] = {stats->sum, stats->mean, stats->stddev,
+    stats->min, stats->max};
+  /* No value float8out_internal writes holds a character record_out quotes */
+  char *strs[5];
+  size_t len = 0;
+  for (int i = 0; i < 5; i++)
+  {
+    strs[i] = float8out_internal(fields[i]);
+    len += strlen(strs[i]);
+  }
+  /* The count, five commas, the parentheses and the terminating null */
+  size_t total = len + 10 + 8;
+  char *result = palloc(total);
+  snprintf(result, total, "(%u,%s,%s,%s,%s,%s)", stats->count, strs[0],
+    strs[1], strs[2], strs[3], strs[4]);
+  for (int i = 0; i < 5; i++)
+    pfree(strs[i]);
+  return cstring_size(result, size_out);
+}
+
+/**
+ * @ingroup meos_raster_base_constructor
+ * @brief Return a copy of raster band statistics
+ * @details The copy mirrors #raster_copy over the fixed size of the statistics
+ * @param[in] stats Statistics, as #raster_summary_stats answers them
+ * @errval NULL
+ */
+BandStats *
+bandstats_copy(const BandStats *stats)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(stats, NULL);
+  BandStats *result = palloc(sizeof(BandStats));
+  memcpy(result, stats, sizeof(BandStats));
+  return result;
 }
 
 /**
@@ -3019,13 +3891,9 @@ raster_reclass(const Raster *rast, int band, const char *expr,
   VALIDATE_NOT_NULL(rast, NULL); VALIDATE_NOT_NULL(expr, NULL);
   VALIDATE_NOT_NULL(pixeltype, NULL);
 
-  rt_pixtype pixtype = rt_pixtype_index_from_name(pixeltype);
+  rt_pixtype pixtype = raster_pixtype(pixeltype);
   if (pixtype == PT_END)
-  {
-    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
-      "Unknown pixel type: %s", pixeltype);
     return NULL;
-  }
 
   /* The band values are read and written, so the subject is deserialized in
    * full */
@@ -3124,8 +3992,11 @@ ValueCount *
 raster_value_count(const Raster *rast, int band, bool exclude_nodata,
   const double *searchvalues, int nsearch, double roundto, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(rast, NULL); VALIDATE_NOT_NULL(count, NULL);
+  VALIDATE_NOT_NULL(rast, NULL);
   *count = 0;
   if (! ensure_finite(roundto))
     return NULL;
@@ -3538,7 +4409,7 @@ raster_same_alignment_combinefn(RasterAlignState *state1,
  * same grid
  * @details The state is freed, as #set_union_finalfn frees its own. A NULL
  * state, an aggregate over no raster, answers false
- * @param[in] state Aggregate state @nullable
+ * @param[in] state Aggregate state @nullable @freed
  * @csqlfn #Raster_same_alignment_finalfn()
  */
 bool
@@ -4221,13 +5092,9 @@ raster_terrain(const Raster *rast, int band, const Raster *customextent,
   const char *pixeltype, bool interpolate_nodata, RasterPixelFn callback,
   void *userarg)
 {
-  rt_pixtype pixtype = rt_pixtype_index_from_name(pixeltype);
+  rt_pixtype pixtype = raster_pixtype(pixeltype);
   if (pixtype == PT_END)
-  {
-    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
-      "Unknown pixel type: %s", pixeltype);
     return NULL;
-  }
 
   /* The bands are read, so the rasters are deserialized in full */
   rt_raster raster = rt_raster_deserialize((void *) rast, 0);
@@ -4643,13 +5510,9 @@ raster_map_algebra(const Raster *rast, int band, const char *stat,
   rt_pixtype pixtype = PT_END;
   if (pixeltype)
   {
-    pixtype = rt_pixtype_index_from_name(pixeltype);
+    pixtype = raster_pixtype(pixeltype);
     if (pixtype == PT_END)
-    {
-      meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
-        "Unknown pixel type: %s", pixeltype);
       return NULL;
-    }
   }
 
   /* The bands are read, so the raster is deserialized in full */
@@ -5620,11 +6483,15 @@ raster_summary_stats_transfn(RasterStatsState *state, const Raster *rast,
   /* A sample of one is every pixel, and the running mean and sum of squared
    * deviations continue from those of the rasters read before */
   uint64_t count = state->count;
-  rt_bandstats stats = rt_band_get_summary_stats(rtband,
-    state->exclude_nodata ? 1 : 0, 1.0, 0, &count, &state->mean, &state->q);
-  raster_destroy(raster);
+  double mean = state->mean, q = state->q;
+  rt_bandstats stats = (state->scale == 0) ?
+    rt_band_get_summary_stats(rtband, state->exclude_nodata ? 1 : 0, 1.0, 0,
+      &count, &mean, &q) :
+    rt_band_get_summary_stats(rtband, state->exclude_nodata ? 1 : 0, 1.0, 0,
+      NULL, NULL, NULL);
   if (! stats)
   {
+    raster_destroy(raster);
     int nband = state->band;
     if (created)
       pfree(created);
@@ -5632,23 +6499,71 @@ raster_summary_stats_transfn(RasterStatsState *state, const Raster *rast,
       "Could not summarize band %d of the raster", nband);
     return NULL;
   }
+  /* The raster core answers a band flagged as entirely nodata, read with its
+   * nodata counted, without reading its pixels, and so leaves the running
+   * count, mean and sum of squared deviations where they were: the statistics
+   * of the band join them as #raster_summary_stats_combinefn joins those of
+   * two states */
+  if (state->scale == 0 && stats->count > 0 && count == state->count)
+  {
+    double n1 = (double) state->count, n2 = (double) stats->count;
+    double n = n1 + n2;
+    double delta = stats->mean - mean;
+    mean += delta * n2 / n;
+    q += stats->stddev * stats->stddev * n2 + delta * delta * n1 * n2 / n;
+    count = state->count + stats->count;
+  }
+  double sum = stats->sum;
+  uint32_t bcount = stats->count;
+  double bmin = stats->min, bmax = stats->max;
+  /* The raster core reads a pixel holding a NaN or an infinity as a value, so
+   * its statistics are not finite where a band holds one; such a pixel carries
+   * no value, and the band is read again without it. Finite pixels whose sum
+   * or squared deviations would leave the doubles are read divided by a power
+   * of two, the state brought to it first */
+  if (stats->count > 0 && (state->scale > 0 || ! isfinite(sum) ||
+      ! isfinite(mean) || ! isfinite(q) || ! isfinite(state->sum + sum)))
+  {
+    double bsum, bq;
+    band_stats_scaled(rtband, state->exclude_nodata, 0, NULL, NULL, NULL,
+      &bcount, &bsum, &bq, &bmin, &bmax);
+    count = state->count;
+    mean = state->mean;
+    q = state->q;
+    sum = 0.0;
+    if (bcount > 0)
+    {
+      double maxabs = fmax(fabs(bmin), fabs(bmax));
+      if (state->count > 0)
+        maxabs = fmax(maxabs, fmax(fabs(state->min), fabs(state->max)));
+      rasterstatsstate_rescale(state, bandstats_scale(maxabs));
+      count = state->count;
+      mean = state->mean;
+      q = state->q;
+      band_stats_scaled(rtband, state->exclude_nodata, state->scale, &count,
+        &mean, &q, &bcount, &sum, &bq, &bmin, &bmax);
+    }
+  }
+  raster_destroy(raster);
   /* The values of a band with no pixel to count leave the state as it is */
-  if (stats->count > 0)
+  if (bcount > 0)
   {
     if (state->count < 1)
     {
-      state->min = stats->min;
-      state->max = stats->max;
+      state->min = bmin;
+      state->max = bmax;
     }
     else
     {
-      if (stats->min < state->min)
-        state->min = stats->min;
-      if (stats->max > state->max)
-        state->max = stats->max;
+      if (bmin < state->min)
+        state->min = bmin;
+      if (bmax > state->max)
+        state->max = bmax;
     }
-    state->sum += stats->sum;
+    state->sum += sum;
     state->count = (uint64) count;
+    state->mean = mean;
+    state->q = q;
   }
   /* The statistics are allocated by the raster core, so its own deallocator
    * releases them */
@@ -5700,12 +6615,20 @@ raster_summary_stats_combinefn(RasterStatsState *state1,
     memcpy(state1, state2, sizeof(RasterStatsState));
     return state1;
   }
-  double n1 = (double) state1->count, n2 = (double) state2->count;
+  /* Both states are brought to the power of two that keeps the combination
+   * within the doubles */
+  double maxabs = fmax(fmax(fabs(state1->min), fabs(state1->max)),
+    fmax(fabs(state2->min), fabs(state2->max)));
+  int scale = Max(Max(state1->scale, state2->scale), bandstats_scale(maxabs));
+  RasterStatsState other = *state2;
+  rasterstatsstate_rescale(state1, scale);
+  rasterstatsstate_rescale(&other, scale);
+  double n1 = (double) state1->count, n2 = (double) other.count;
   double n = n1 + n2;
-  double delta = state2->mean - state1->mean;
+  double delta = other.mean - state1->mean;
   state1->mean += delta * n2 / n;
-  state1->q += state2->q + delta * delta * n1 * n2 / n;
-  state1->sum += state2->sum;
+  state1->q += other.q + delta * delta * n1 * n2 / n;
+  state1->sum += other.sum;
   if (state2->min < state1->min)
     state1->min = state2->min;
   if (state2->max > state1->max)
@@ -5721,9 +6644,10 @@ raster_summary_stats_combinefn(RasterStatsState *state1,
  * square root of the sum of squared deviations over the count, as PostGIS's
  * `RASTER_summaryStats_finalfn` takes them when every pixel is read. The
  * state is freed, as #raster_same_alignment_finalfn frees its own
- * @param[in] state Aggregate state @nullable
- * @return The statistics, or NULL where the state is NULL, an aggregate over
- * no raster, or counts no pixel, in which case no error is stated
+ * @param[in] state Aggregate state @nullable @freed
+ * @return The statistics, which count no pixel where none of the rasters
+ * carries a value, or NULL where the state is NULL, an aggregate over no
+ * raster, in which case no error is stated
  * @errval NULL
  * @csqlfn #Raster_summary_stats_finalfn()
  */
@@ -5739,17 +6663,29 @@ raster_summary_stats_finalfn(RasterStatsState *state)
       "The statistics count more pixels than their count can state");
     return NULL;
   }
+  /* Rasters none of whose pixels carries a value count no pixel */
   BandStats *result = NULL;
   if (state->count > 0)
   {
+    /* The statistics are multiplied back by the power of two of the state; a
+     * sum beyond DBL_MAX is an overflow */
+    double sum = ldexp(state->sum, state->scale);
+    if (! ensure_finite_result(sum))
+    {
+      pfree(state);
+      return NULL;
+    }
     result = palloc0(sizeof(BandStats));
     result->count = (uint32_t) state->count;
-    result->sum = state->sum;
-    result->mean = state->sum / (double) state->count;
-    result->stddev = sqrt(state->q / (double) state->count);
+    result->sum = sum;
+    result->mean = ldexp(state->sum / (double) state->count, state->scale);
+    result->stddev = ldexp(sqrt(state->q / (double) state->count),
+      state->scale);
     result->min = state->min;
     result->max = state->max;
   }
+  else
+    result = palloc0(sizeof(BandStats));
   pfree(state);
   return result;
 }
@@ -5759,9 +6695,10 @@ raster_summary_stats_finalfn(RasterStatsState *state)
  * @brief Return the bytes of the state of the aggregate summarizing the pixels
  * of rasters, read back by #rasterstatsstate_deserialize
  * @details The bytes are the band and whether nodata is left out, followed by
- * the count, the sum, the smallest and largest value, the running mean and
- * the sum of squared deviations, each in the byte order of the machine, as
- * the state crosses only between workers of one server
+ * the count, the sum, the smallest and largest value, the running mean, the
+ * sum of squared deviations and the power of two they are divided by, each in
+ * the byte order of the machine, as the state crosses only between workers of
+ * one server
  * @param[in] state State
  * @param[out] size_out Size of the result in bytes
  * @errval NULL
@@ -5775,7 +6712,9 @@ rasterstatsstate_serialize(const RasterStatsState *state, size_t *size_out)
   int32 band = state->band;
   double values[5] = {state->sum, state->min, state->max, state->mean,
     state->q};
-  size_t size = sizeof(int32) + 1 + sizeof(uint64) + sizeof(values);
+  int32 scale = state->scale;
+  size_t size = sizeof(int32) + 1 + sizeof(uint64) + sizeof(values) +
+    sizeof(int32);
   uint8_t *result = palloc(size);
   uint8_t *ptr = result;
   memcpy(ptr, &band, sizeof(int32));
@@ -5784,6 +6723,8 @@ rasterstatsstate_serialize(const RasterStatsState *state, size_t *size_out)
   memcpy(ptr, &state->count, sizeof(uint64));
   ptr += sizeof(uint64);
   memcpy(ptr, values, sizeof(values));
+  ptr += sizeof(values);
+  memcpy(ptr, &scale, sizeof(int32));
   *size_out = size;
   return result;
 }
@@ -5804,7 +6745,8 @@ rasterstatsstate_deserialize(const uint8_t *bytes, size_t size)
   VALIDATE_NOT_NULL(bytes, NULL);
   int32 band;
   double values[5];
-  if (size != sizeof(int32) + 1 + sizeof(uint64) + sizeof(values))
+  if (size != sizeof(int32) + 1 + sizeof(uint64) + sizeof(values) +
+      sizeof(int32))
   {
     meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
       "The bytes of a statistics state are not of its size");
@@ -5829,6 +6771,15 @@ rasterstatsstate_deserialize(const uint8_t *bytes, size_t size)
   result->max = values[2];
   result->mean = values[3];
   result->q = values[4];
+  ptr += sizeof(values);
+  memcpy(&result->scale, ptr, sizeof(int32));
+  if (result->scale < 0 || result->scale > DBL_MAX_EXP)
+  {
+    pfree(result);
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "The bytes of a statistics state are invalid");
+    return NULL;
+  }
   return result;
 }
 
@@ -5934,6 +6885,29 @@ raster_value_cross(const void *ctxp, double x1, double y1, double x2,
 {
   const RasterSampleState *state = (const RasterSampleState *) ctxp;
   return raster_affine_cross(state->gt, x1, y1, x2, y2, axis, k);
+}
+
+/**
+ * @brief Raster side callback deciding exactly the side of a position of a
+ * grid line of the geotransform, see #raster_affine_side()
+ */
+static int
+raster_value_side(const void *ctxp, double x, double y, int axis, int k)
+{
+  const RasterSampleState *state = (const RasterSampleState *) ctxp;
+  return raster_affine_side(state->gt, x, y, axis, k);
+}
+
+/**
+ * @brief Raster offset callback dating exactly the crossing of a grid line of
+ * the geotransform, see #raster_affine_offset()
+ */
+static int64
+raster_value_offset(const void *ctxp, double x1, double y1, double x2, double y2,
+  int64 D, int axis, double k, bool *whole)
+{
+  const RasterSampleState *state = (const RasterSampleState *) ctxp;
+  return raster_affine_offset(state->gt, x1, y1, x2, y2, D, axis, k, whole);
 }
 
 /**
@@ -6093,6 +7067,8 @@ raster_rtcore_gridops(const Temporal *traj, const Raster *rast, int band,
   ops->point = bilinear ? &raster_value_bilinear : NULL;
   ops->data = bilinear ? &raster_value_data : NULL;
   ops->cross = &raster_value_cross;
+  ops->side = &raster_value_side;
+  ops->offset = &raster_value_offset;
   ops->ctx = state;
   ops->width = (int) rt_raster_get_width(raster);
   ops->height = (int) rt_raster_get_height(raster);
@@ -6342,6 +7318,417 @@ araster_value(const Temporal *traj, const Raster *rast, int band,
     return -1;
   int result = araster_value_sampler(traj, &ops, vspan);
   return raster_rtcore_release(&state, band) ? result : -1;
+}
+
+/*****************************************************************************
+ * CoverageJSON
+ *****************************************************************************/
+
+/**
+ * @brief Write into the buffer the spatial referencing of a CoverageJSON
+ * domain whose horizontal axes are `x` and `y`
+ * @details MEOS states a position as its longitude or easting first, whatever
+ * order the authority gives the axes, so EPSG:4326 is written as OGC CRS84,
+ * whose identifier states that order, and every other system by its EPSG
+ * identifier, its coordinates listed in the order the authority gives its
+ * axes. A domain in no reference system has no referencing CoverageJSON can
+ * state, and is refused
+ * @param[in,out] sb Buffer
+ * @param[in] srid Spatial reference system identifier
+ * @return True on success, false with an error otherwise
+ */
+static bool
+coveragejson_spatial_rs_sb(stringbuffer_t *sb, int32_t srid)
+{
+  if (srid == SRID_UNKNOWN)
+  {
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "A value in no spatial reference system has no CoverageJSON referencing");
+    return false;
+  }
+  if (srid == 4326)
+  {
+    stringbuffer_append(sb, "{\"coordinates\":[\"x\",\"y\"],\"system\":"
+      "{\"type\":\"GeographicCRS\","
+      "\"id\":\"http://www.opengis.net/def/crs/OGC/1.3/CRS84\"}}");
+    return true;
+  }
+  PJ_CONTEXT *ctx = meos_proj_get_context();
+  char code[MAX_SRS_LEN];
+  snprintf(code, MAX_SRS_LEN, "EPSG:%d", srid);
+  PJ *crs = proj_create(ctx, code);
+  if (! crs)
+  {
+    proj_errno_reset(NULL);
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "PROJ cannot resolve the spatial reference system EPSG:%d", srid);
+    return false;
+  }
+  PJ_TYPE type = proj_get_type(crs);
+  proj_destroy(crs);
+  bool geographic = (type == PJ_TYPE_GEOGRAPHIC_2D_CRS ||
+    type == PJ_TYPE_GEOGRAPHIC_3D_CRS);
+  stringbuffer_aprintf(sb, "{\"coordinates\":[%s],\"system\":"
+    "{\"type\":\"%s\",\"id\":\"http://www.opengis.net/def/crs/EPSG/0/%d\"}}",
+    raster_srid_north_first(srid) ? "\"y\",\"x\"" : "\"x\",\"y\"",
+    geographic ? "GeographicCRS" : "ProjectedCRS", srid);
+  return true;
+}
+
+/**
+ * @brief Write into the buffer a regular axis of a CoverageJSON grid, from
+ * the centre of its first cell to the centre of its last
+ */
+static void
+coveragejson_axis_sb(stringbuffer_t *sb, const char *name, double start,
+  double stop, int num)
+{
+  stringbuffer_aprintf(sb, "\"%s\":{\"start\":", name);
+  stringbuffer_append_double(sb, start, OUT_DEFAULT_DECIMAL_DIGITS);
+  stringbuffer_append(sb, ",\"stop\":");
+  stringbuffer_append_double(sb, stop, OUT_DEFAULT_DECIMAL_DIGITS);
+  stringbuffer_aprintf(sb, ",\"num\":%d}", num);
+}
+
+/**
+ * @brief Write into the buffer the start of a CoverageJSON grid coverage:
+ * its domain, the parameters of its bands and the opening of its ranges
+ * @param[in,out] sb Buffer
+ * @param[in] gt Geotransform of the grid, with no skew
+ * @param[in] width,height Number of columns and rows
+ * @param[in] srid Spatial reference system of the grid
+ * @param[in] nbands Number of bands
+ * @return True on success, false with an error otherwise
+ */
+static bool
+coveragejson_grid_start_sb(stringbuffer_t *sb, const double *gt, int width,
+  int height, int32_t srid, int nbands)
+{
+  stringbuffer_append(sb, "{\"type\":\"Coverage\",\"domain\":{\"type\":"
+    "\"Domain\",\"domainType\":\"Grid\",\"axes\":{");
+  coveragejson_axis_sb(sb, "x", gt[0] + gt[1] / 2.0,
+    gt[0] + ((double) width - 0.5) * gt[1], width);
+  stringbuffer_append_char(sb, ',');
+  coveragejson_axis_sb(sb, "y", gt[3] + gt[5] / 2.0,
+    gt[3] + ((double) height - 0.5) * gt[5], height);
+  stringbuffer_append(sb, "},\"referencing\":[");
+  if (! coveragejson_spatial_rs_sb(sb, srid))
+    return false;
+  stringbuffer_append(sb, "]},\"parameters\":{");
+  for (int b = 1; b <= nbands; b++)
+    stringbuffer_aprintf(sb, "%s\"band%d\":{\"type\":\"Parameter\","
+      "\"observedProperty\":{\"label\":{\"en\":\"Band %d\"}}}",
+      b > 1 ? "," : "", b, b);
+  stringbuffer_append(sb, "},\"ranges\":{");
+  return true;
+}
+
+/**
+ * @brief Write into the buffer the opening of the range of one band of a
+ * CoverageJSON grid coverage, up to its first value
+ */
+static void
+coveragejson_range_start_sb(stringbuffer_t *sb, int band, bool integer,
+  int width, int height)
+{
+  stringbuffer_aprintf(sb, "%s\"band%d\":{\"type\":\"NdArray\","
+    "\"dataType\":\"%s\",\"axisNames\":[\"y\",\"x\"],\"shape\":[%d,%d],"
+    "\"values\":[", band > 1 ? "," : "", band, integer ? "integer" : "float",
+    height, width);
+}
+
+/**
+ * @ingroup meos_raster_base_inout
+ * @brief Return a raster as a CoverageJSON grid coverage
+ * @details Each band is a parameter, `band1`, `band2` ..., whose range lists
+ * the values of the band row by row from the top row, a nodata pixel written
+ * `null`. The axes `x` and `y` run from the centre of the first pixel to the
+ * centre of the last, so a raster with a skew, whose pixels lie on no such
+ * axes, is refused, as is a raster in no spatial reference system
+ * @param[in] rast Raster
+ * @param[out] size_out Size of the result, the terminating null character
+ * included
+ * @errval NULL
+ * @csqlfn #Raster_as_coveragejson()
+ */
+char *
+raster_as_coveragejson(const Raster *rast, size_t *size_out)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(rast, NULL); VALIDATE_NOT_NULL(size_out, NULL);
+
+  rt_raster raster = rt_raster_deserialize((void *) rast, 0);
+  if (! raster)
+  {
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "Could not deserialize raster");
+    return NULL;
+  }
+  double gt[6];
+  rt_raster_get_geotransform_matrix(raster, gt);
+  if (gt[2] != 0.0 || gt[4] != 0.0)
+  {
+    raster_destroy(raster);
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "A raster with a skew lies on no grid of CoverageJSON");
+    return NULL;
+  }
+  int width = rt_raster_get_width(raster);
+  int height = rt_raster_get_height(raster);
+  int nbands = rt_raster_get_num_bands(raster);
+  stringbuffer_t *sb = stringbuffer_create();
+  bool ok = coveragejson_grid_start_sb(sb, gt, width, height,
+    rt_raster_get_srid(raster), nbands);
+  for (int b = 1; ok && b <= nbands; b++)
+  {
+    rt_band band = rt_raster_get_band(raster, b - 1);
+    rt_pixtype pt = rt_band_get_pixtype(band);
+    coveragejson_range_start_sb(sb, b, pt != PT_32BF && pt != PT_64BF,
+      width, height);
+    for (int y = 0; ok && y < height; y++)
+    {
+      for (int x = 0; x < width; x++)
+      {
+        double value;
+        int nodata;
+        if (rt_band_get_pixel(band, x, y, &value, &nodata) != ES_NONE)
+        {
+          meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+            "Could not read the pixel (%d, %d) of band %d", x, y, b);
+          ok = false;
+          break;
+        }
+        if (x > 0 || y > 0)
+          stringbuffer_append_char(sb, ',');
+        if (nodata)
+          stringbuffer_append(sb, "null");
+        else
+          stringbuffer_append_double(sb, value, OUT_DEFAULT_DECIMAL_DIGITS);
+      }
+    }
+    stringbuffer_append(sb, "]}");
+  }
+  raster_destroy(raster);
+  char *result = NULL;
+  if (ok)
+  {
+    stringbuffer_append(sb, "}}");
+    result = stringbuffer_getstringcopy(sb);
+    *size_out = (size_t) stringbuffer_getlength(sb) + 1;
+  }
+  stringbuffer_destroy(sb);
+  return result;
+}
+
+/**
+ * @ingroup meos_raster_base_inout
+ * @brief Return a Raquet tile as a CoverageJSON grid coverage
+ * @details The pixels of a tile lie on a regular grid of Web Mercator,
+ * EPSG:3857, which is the system the coverage states: the axes `x` and `y` run
+ * from the centre of the first pixel to the centre of the last over the
+ * Mercator bounds of the tile's QUADBIN cell. The band is the parameter
+ * `band1`, a nodata pixel written `null`
+ * @param[in] rq Raquet tile
+ * @param[out] size_out Size of the result, the terminating null character
+ * included
+ * @errval NULL
+ * @csqlfn #Raquet_as_coveragejson()
+ */
+char *
+raquet_as_coveragejson(const Raquet *rq, size_t *size_out)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(rq, NULL); VALIDATE_NOT_NULL(size_out, NULL);
+
+  /* The Mercator bounds of the cell, on the sphere of Web Mercator */
+  const double R = 6378137.0;
+  double lonmin, latmin, lonmax, latmax;
+  raster_quadbin_bounds(rq->quadbin, &lonmin, &latmin, &lonmax, &latmax);
+  double xmin = R * lonmin * M_PI / 180.0;
+  double xmax = R * lonmax * M_PI / 180.0;
+  double ymin = R * log(tan(M_PI / 4.0 + latmin * M_PI / 360.0));
+  double ymax = R * log(tan(M_PI / 4.0 + latmax * M_PI / 360.0));
+  int width = rq->width, height = rq->height;
+  const double gt[6] = { xmin, (xmax - xmin) / width, 0.0, ymax, 0.0,
+    (ymin - ymax) / height };
+
+  MeosPixType pt = (MeosPixType) rq->pixtype;
+  bool integer = pt != MEOS_PT_FLOAT16 && pt != MEOS_PT_FLOAT32 &&
+    pt != MEOS_PT_FLOAT64;
+  stringbuffer_t *sb = stringbuffer_create();
+  bool ok = coveragejson_grid_start_sb(sb, gt, width, height, 3857, 1);
+  if (ok)
+    coveragejson_range_start_sb(sb, 1, integer, width, height);
+  for (size_t i = 0; ok && i < (size_t) width * height; i++)
+  {
+    double value;
+    if (! raquet_pixel_value(rq->pixels, i, pt, &value))
+    {
+      ok = false;
+      break;
+    }
+    if (i > 0)
+      stringbuffer_append_char(sb, ',');
+    if (rq->has_nodata && value == rq->nodata)
+      stringbuffer_append(sb, "null");
+    else
+      stringbuffer_append_double(sb, value, OUT_DEFAULT_DECIMAL_DIGITS);
+  }
+  char *result = NULL;
+  if (ok)
+  {
+    stringbuffer_append(sb, "]}}}");
+    result = stringbuffer_getstringcopy(sb);
+    *size_out = (size_t) stringbuffer_getlength(sb) + 1;
+  }
+  stringbuffer_destroy(sb);
+  return result;
+}
+
+/**
+ * @brief Write into the buffer a timestamp as CoverageJSON writes a time,
+ * an RFC 3339 date-time, as #datetimes_as_mfjson_sb writes it for MF-JSON
+ */
+static bool
+coveragejson_time_sb(stringbuffer_t *sb, TimestampTz t)
+{
+  struct pg_tm tt;
+  fsec_t fsec;
+  int tz;
+  const char *tzn = NULL;
+  char buf[MAXDATELEN + 1];
+  if (TIMESTAMP_NOT_FINITE(t) ||
+      timestamp2tm(t, &tz, &tt, &fsec, &tzn, NULL) != 0)
+  {
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "CoverageJSON states no time for an infinite or out of range timestamp");
+    return false;
+  }
+  EncodeDateTime(&tt, fsec, true, tz, tzn, USE_XSD_DATES, buf);
+  stringbuffer_aprintf(sb, "\"%s\"", buf);
+  return true;
+}
+
+/**
+ * @ingroup meos_raster_base_inout
+ * @brief Return the values a trajectory reads as a CoverageJSON coverage
+ * @details The domain is chosen by the positions of the values, the
+ * position of each instant of the values being that of the trajectory at the
+ * instant:
+ * - one instant is a `Point`, its axes `x`, `y` and `t` one value each;
+ * - several instants at one position, the positions being equal doubles, are
+ *   a `PointSeries`, the axes `x` and `y` one value and `t` one per instant;
+ * - otherwise a `Trajectory`, one point per instant, its time the instant
+ *   and its position that of the trajectory at the instant.
+ *
+ * A stationary point's values over time are thereby the `PointSeries` the
+ * position query of OGC API - Environmental Data Retrieval answers, and the
+ * values #raster_value reads along a moving trajectory, whose instants
+ * include the exact crossings of the pixels, are written where they are read.
+ * The values are the parameter `value`
+ * @param[in] temp Temporal float, the values read along @p traj
+ * @param[in] traj Temporal geometry point the values are read along
+ * @param[out] size_out Size of the result, the terminating null character
+ * included
+ * @errval NULL
+ * @csqlfn #Tfloat_as_coveragejson()
+ */
+char *
+tfloat_as_coveragejson(const Temporal *temp, const Temporal *traj,
+  size_t *size_out)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_TFLOAT(temp, NULL); VALIDATE_TGEOMPOINT(traj, NULL);
+  VALIDATE_NOT_NULL(size_out, NULL);
+
+  int count;
+  const TInstant **insts = temporal_insts_p(temp, &count);
+  /* The position of the trajectory at each instant of the values */
+  POINT2D *pos = palloc(sizeof(POINT2D) * count);
+  for (int i = 0; i < count; i++)
+  {
+    GSERIALIZED *gs;
+    if (! tgeo_value_at_timestamptz(traj, insts[i]->t, false, &gs))
+    {
+      pfree(pos); pfree(insts);
+      meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+        "The trajectory has no position at an instant of the values");
+      return NULL;
+    }
+    pos[i] = *GSERIALIZED_POINT2D_P(gs);
+    pfree(gs);
+  }
+  bool stationary = true;
+  for (int i = 1; stationary && i < count; i++)
+    stationary = pos[i].x == pos[0].x && pos[i].y == pos[0].y;
+
+  stringbuffer_t *sb = stringbuffer_create();
+  bool ok = true;
+  const char *axis;
+  if (stationary)
+  {
+    /* A Point or a PointSeries: one position, the instants on the t axis */
+    axis = "t";
+    stringbuffer_aprintf(sb, "{\"type\":\"Coverage\",\"domain\":{\"type\":"
+      "\"Domain\",\"domainType\":\"%s\",\"axes\":{\"x\":{\"values\":[",
+      count == 1 ? "Point" : "PointSeries");
+    stringbuffer_append_double(sb, pos[0].x, OUT_DEFAULT_DECIMAL_DIGITS);
+    stringbuffer_append(sb, "]},\"y\":{\"values\":[");
+    stringbuffer_append_double(sb, pos[0].y, OUT_DEFAULT_DECIMAL_DIGITS);
+    stringbuffer_append(sb, "]},\"t\":{\"values\":[");
+    for (int i = 0; ok && i < count; i++)
+    {
+      if (i > 0)
+        stringbuffer_append_char(sb, ',');
+      ok = coveragejson_time_sb(sb, insts[i]->t);
+    }
+    stringbuffer_append(sb, "]}},\"referencing\":[{\"coordinates\":[\"t\"],"
+      "\"system\":{\"type\":\"TemporalRS\",\"calendar\":\"Gregorian\"}},");
+  }
+  else
+  {
+    /* A Trajectory: one composite tuple (t, x, y) per instant */
+    axis = "composite";
+    stringbuffer_append(sb, "{\"type\":\"Coverage\",\"domain\":{\"type\":"
+      "\"Domain\",\"domainType\":\"Trajectory\",\"axes\":{\"composite\":"
+      "{\"dataType\":\"tuple\",\"coordinates\":[\"t\",\"x\",\"y\"],"
+      "\"values\":[");
+    for (int i = 0; ok && i < count; i++)
+    {
+      stringbuffer_append(sb, i > 0 ? ",[" : "[");
+      ok = coveragejson_time_sb(sb, insts[i]->t);
+      stringbuffer_append_char(sb, ',');
+      stringbuffer_append_double(sb, pos[i].x, OUT_DEFAULT_DECIMAL_DIGITS);
+      stringbuffer_append_char(sb, ',');
+      stringbuffer_append_double(sb, pos[i].y, OUT_DEFAULT_DECIMAL_DIGITS);
+      stringbuffer_append_char(sb, ']');
+    }
+    stringbuffer_append(sb, "]}},\"referencing\":[{\"coordinates\":[\"t\"],"
+      "\"system\":{\"type\":\"TemporalRS\",\"calendar\":\"Gregorian\"}},");
+  }
+  if (ok)
+    ok = coveragejson_spatial_rs_sb(sb, tspatial_srid(traj));
+  if (ok)
+  {
+    stringbuffer_aprintf(sb, "]},\"parameters\":{\"value\":{\"type\":"
+      "\"Parameter\",\"observedProperty\":{\"label\":{\"en\":\"Value\"}}}},"
+      "\"ranges\":{\"value\":{\"type\":\"NdArray\",\"dataType\":\"float\","
+      "\"axisNames\":[\"%s\"],\"shape\":[%d],\"values\":[", axis, count);
+    for (int i = 0; i < count; i++)
+    {
+      if (i > 0)
+        stringbuffer_append_char(sb, ',');
+      stringbuffer_append_double(sb,
+        DatumGetFloat8(tinstant_value_p(insts[i])), OUT_DEFAULT_DECIMAL_DIGITS);
+    }
+    stringbuffer_append(sb, "]}}}");
+  }
+  pfree(pos); pfree(insts);
+  char *result = ok ? stringbuffer_getstringcopy(sb) : NULL;
+  if (result)
+    *size_out = (size_t) stringbuffer_getlength(sb) + 1;
+  stringbuffer_destroy(sb);
+  return result;
 }
 
 /*****************************************************************************/

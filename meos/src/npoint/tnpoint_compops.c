@@ -34,11 +34,16 @@
 
 /* PostgreSQL */
 #include <postgres.h>
+#include <utils/timestamp.h>
 /* MEOS */
 #include <meos.h>
+#include <meos_geo.h>
+#include <meos_internal_geo.h>
 #include "temporal/temporal.h"
 #include "temporal/type_util.h"
 #include "temporal/temporal_compops.h"
+#include "geo/geo_funcs.h"
+#include "geo/tgeo_spatialrels.h"
 #include "npoint/tnpoint.h"
 
 /*****************************************************************************
@@ -243,6 +248,234 @@ int
 always_ne_tnpoint_tnpoint(const Temporal *temp1, const Temporal *temp2)
 {
   return eacomp_tnpoint_tnpoint(temp1, temp2, &datum2_ne, ALWAYS);
+}
+
+/*****************************************************************************
+ * Ever/always overlaps of a temporal network point and a spatiotemporal box
+ *****************************************************************************/
+
+/**
+ * @brief Return 1 if a temporal network point ever (or always) lies in a
+ * spatiotemporal box, 0 if not, and -1 on error, as #eaoverlaps_tgeo_stbox
+ * answers it for a temporal geo
+ * @details The value ever lies in the box when its restriction to the box by
+ * #tnpoint_restrict_stbox is not empty, and always lies in it when its
+ * restriction to the complement of the box is empty; a box with only the T
+ * dimension restricts the value to its period
+ * @param[in] temp Temporal network point
+ * @param[in] box Spatiotemporal box
+ * @param[in] ever True for the ever semantics, false for the always semantics
+ */
+static int
+eaoverlaps_tnpoint_stbox(const Temporal *temp, const STBox *box, bool ever)
+{
+  /* Ensure the validity of the arguments: a box with the X dimension shares
+   * the SRID of the value, as #tnpoint_restrict_stbox reads it */
+  VALIDATE_TNPOINT(temp, -1); VALIDATE_NOT_NULL(box, -1);
+  bool hasx = MEOS_FLAGS_GET_X(box->flags);
+  if (hasx && ! ensure_valid_tnpoint_stbox(temp, box))
+    return -1;
+
+  uint8 rest = ever ? REST_AT : REST_MINUS;
+  Temporal *res = hasx ? tnpoint_restrict_stbox(temp, box, true, rest) :
+    temporal_restrict_tstzspan(temp, &box->period, rest);
+  int result = ever ? (res != NULL) : (res == NULL);
+  if (res)
+    pfree(res);
+  return result;
+}
+
+/**
+ * @ingroup meos_npoint_comp_ever
+ * @brief Return 1 if a temporal network point ever lies in a spatiotemporal
+ * box, 0 if not, and -1 on error
+ * @param[in] temp Temporal network point
+ * @param[in] bbox Spatiotemporal box
+ * @csqlfn #Ever_overlaps_tnpoint_stbox()
+ */
+int
+ever_overlaps_tnpoint_stbox(const Temporal *temp, const STBox *bbox)
+{
+  return eaoverlaps_tnpoint_stbox(temp, bbox, EVER);
+}
+
+/**
+ * @ingroup meos_npoint_comp_ever
+ * @brief Return 1 if a temporal network point ever lies in a spatiotemporal
+ * box, 0 if not, and -1 on error
+ * @param[in] bbox Spatiotemporal box
+ * @param[in] temp Temporal network point
+ * @csqlfn #Ever_overlaps_stbox_tnpoint()
+ */
+int
+ever_overlaps_stbox_tnpoint(const STBox *bbox, const Temporal *temp)
+{
+  return eaoverlaps_tnpoint_stbox(temp, bbox, EVER);
+}
+
+/**
+ * @ingroup meos_npoint_comp_ever
+ * @brief Return 1 if a temporal network point always lies in a spatiotemporal
+ * box, 0 if not, and -1 on error
+ * @param[in] temp Temporal network point
+ * @param[in] bbox Spatiotemporal box
+ * @csqlfn #Always_overlaps_tnpoint_stbox()
+ */
+int
+always_overlaps_tnpoint_stbox(const Temporal *temp, const STBox *bbox)
+{
+  return eaoverlaps_tnpoint_stbox(temp, bbox, ALWAYS);
+}
+
+/**
+ * @ingroup meos_npoint_comp_ever
+ * @brief Return 1 if a temporal network point always lies in a spatiotemporal
+ * box, 0 if not, and -1 on error
+ * @param[in] bbox Spatiotemporal box
+ * @param[in] temp Temporal network point
+ * @csqlfn #Always_overlaps_stbox_tnpoint()
+ */
+int
+always_overlaps_stbox_tnpoint(const STBox *bbox, const Temporal *temp)
+{
+  return eaoverlaps_tnpoint_stbox(temp, bbox, ALWAYS);
+}
+
+/**
+ * @brief Return in the last arguments the bounds of the bounding period of a
+ * temporal network point, read in place
+ * @param[in] temp Temporal network point
+ * @param[out] lower,upper Bounds of the period
+ * @param[out] lower_inc,upper_inc Inclusivity of the bounds
+ */
+static void
+tnpoint_period_bounds(const Temporal *temp, TimestampTz *lower,
+  TimestampTz *upper, bool *lower_inc, bool *upper_inc)
+{
+  if (temp->subtype == TINSTANT)
+  {
+    *lower = *upper = ((const TInstant *) temp)->t;
+    *lower_inc = *upper_inc = true;
+    return;
+  }
+  const Span *p = (temp->subtype == TSEQUENCE) ?
+    &((const TSequence *) temp)->period :
+    &((const TSequenceSet *) temp)->period;
+  *lower = DatumGetTimestampTz(p->lower);
+  *upper = DatumGetTimestampTz(p->upper);
+  *lower_inc = p->lower_inc;
+  *upper_inc = p->upper_inc;
+}
+
+/**
+ * @brief Return true if the bounding periods of two temporal network points
+ * share an instant, as #overlaps_span_span answers it for the two periods
+ * @param[in] temp1,temp2 Temporal network points
+ */
+static bool
+tnpoint_periods_meet(const Temporal *temp1, const Temporal *temp2)
+{
+  TimestampTz l1, u1, l2, u2;
+  bool li1, ui1, li2, ui2;
+  tnpoint_period_bounds(temp1, &l1, &u1, &li1, &ui1);
+  tnpoint_period_bounds(temp2, &l2, &u2, &li2, &ui2);
+  /* Each period starts before the other ends, or at the instant it ends
+   * when both include it */
+  return (l1 < u2 || (l1 == u2 && li1 && ui2)) &&
+    (l2 < u1 || (l2 == u1 && li2 && ui1));
+}
+
+/**
+ * @brief Return the distance within which the points the routes of two
+ * temporal network points construct at one instant are one place, given the
+ * largest bounds of construction of the routes of the two values
+ * @details A position along a route is a point computed in doubles, as
+ * #npoint_to_geompoint computes it, so two network points at one place of
+ * the map, a crossing of their routes, give two points apart by the rounding
+ * of their coordinates, and the exact distance between them is almost never
+ * zero. Each lies within the bound of construction of its route
+ * (#route_construction_bound) of the place, so the two lie within the sum of
+ * the bounds of the routes of the two values, which is the distance, with no
+ * absolute term
+ * @param[in] bound1,bound2 Largest bounds of construction of the routes of
+ * the two values, which #tnpoint_tgeompoint_bound returns with their
+ * positions
+ */
+static double
+tnpoint_meeting_band(double bound1, double bound2)
+{
+  return (bound1 + bound2) * (1.0 + 4.0 * DBL_EPSILON);
+}
+
+/**
+ * @brief Return 1 if two temporal network points are ever (or always) at one
+ * place of the map at a time they share, 0 if not, and -1 on error
+ * @details Two network points are at one place where the points their routes
+ * construct for them coincide: on one route at one fraction, at a junction
+ * where one route ends and another starts, or at a crossing of two routes,
+ * the spatial equality of the two values as the equality of their geometries
+ * is to `=` and `<>`, which compare the route and the fraction. The
+ * positions are constructed points, so they coincide within the band of
+ * #tnpoint_meeting_band, and the values are at one place at a time where the
+ * temporal points of their positions (#tnpoint_to_tgeompoint) are within that
+ * distance (#ea_dwithin_tgeo_tgeo)
+ * @param[in] temp1,temp2 Temporal network points
+ * @param[in] ever True for the ever semantics, false for the always semantics
+ */
+static int
+eaoverlaps_tnpoint_tnpoint(const Temporal *temp1, const Temporal *temp2,
+  bool ever)
+{
+  /* Ensure the validity of the arguments */
+  if (! ensure_valid_tnpoint_tnpoint(temp1, temp2))
+    return -1;
+  /* Two values whose bounding periods do not meet share no time and answer
+   * -1, as #ea_dwithin_tgeo_tgeo answers them, before their positions are
+   * constructed; it reads any other pair */
+  if (! tnpoint_periods_meet(temp1, temp2))
+    return -1;
+  double bound1, bound2;
+  Temporal *tpoint1 = tnpoint_tgeompoint_bound(temp1, &bound1);
+  Temporal *tpoint2 = tnpoint_tgeompoint_bound(temp2, &bound2);
+  int result = -1;
+  if (tpoint1 && tpoint2)
+  {
+    double band = tnpoint_meeting_band(bound1, bound2);
+    result = ea_dwithin_tgeo_tgeo_intl(tpoint1, tpoint2, band, false, ever);
+  }
+  if (tpoint1)
+    pfree(tpoint1);
+  if (tpoint2)
+    pfree(tpoint2);
+  return result;
+}
+
+/**
+ * @ingroup meos_npoint_comp_ever
+ * @brief Return 1 if two temporal network points are ever at one place of
+ * the map at a time they share, 0 if not, and -1 on error
+ * @param[in] temp1,temp2 Temporal network points
+ * @errval -1
+ * @csqlfn #Ever_overlaps_tnpoint_tnpoint()
+ */
+int
+ever_overlaps_tnpoint_tnpoint(const Temporal *temp1, const Temporal *temp2)
+{
+  return eaoverlaps_tnpoint_tnpoint(temp1, temp2, EVER);
+}
+
+/**
+ * @ingroup meos_npoint_comp_ever
+ * @brief Return 1 if two temporal network points are always at one place of
+ * the map at the times they share, 0 if not, and -1 on error
+ * @param[in] temp1,temp2 Temporal network points
+ * @errval -1
+ * @csqlfn #Always_overlaps_tnpoint_tnpoint()
+ */
+int
+always_overlaps_tnpoint_tnpoint(const Temporal *temp1, const Temporal *temp2)
+{
+  return eaoverlaps_tnpoint_tnpoint(temp1, temp2, ALWAYS);
 }
 
 /*****************************************************************************

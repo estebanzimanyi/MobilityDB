@@ -75,90 +75,18 @@
  * @brief Return true if the three values are collinear
  * @details A circular buffer interpolates its centre and its radius
  * linearly, so each coordinate of them is collinear exactly as
- * #float_collinear decides it. A constructed middle buffer has its centre
- * within the rounding of the interpolated centre (#coordinate_tolerance) and
- * its radius as #float_collinear decides it
+ * #float_collinear decides it
  * @param[in] cb1,cb2,cb3 Values
  * @param[in] t1,t2,t3 Timestamps of the values, in increasing order
- * @param[in] constructed True when the middle value is constructed, false
- * when the three values are input values
  */
 bool
 cbuffer_collinear(const Cbuffer *cb1, const Cbuffer *cb2, const Cbuffer *cb3,
-  TimestampTz t1, TimestampTz t2, TimestampTz t3, bool constructed)
+  TimestampTz t1, TimestampTz t2, TimestampTz t3)
 {
-  if (! float_collinear(cb1->radius, cb2->radius, cb3->radius, t1, t2, t3,
-      constructed))
-    return false;
-  if (! constructed)
-    return float_collinear(cb1->x, cb2->x, cb3->x, t1, t2, t3, false) &&
-      float_collinear(cb1->y, cb2->y, cb3->y, t1, t2, t3, false);
-  double ratio = (double) (t2 - t1) / (double) (t3 - t1);
-  double x = cb1->x + (cb3->x - cb1->x) * ratio;
-  double y = cb1->y + (cb3->y - cb1->y) * ratio;
-  double maxcoord = Max(Max(fabs(cb1->x), fabs(cb1->y)),
-    Max(fabs(cb3->x), fabs(cb3->y)));
-  return (hypot(cb2->x - x, cb2->y - y) <= coordinate_tolerance(maxcoord,
-    Max(fabs(cb2->x), fabs(cb2->y))));
-}
-
-/**
- * @brief Return the location of the closest location on a circular buffer
- * segment to a circular buffer
- * @details The result is a float in [0,1] that represents the location as a
- * fraction of the segment length.
- * @param[in] start,end Circular buffers defining the segment
- * @param[in] value Circular buffer to locate
- */
-long double
-cbuffersegm_locate(const Cbuffer *start, const Cbuffer *end,
-  const Cbuffer *value)
-{
-  long double result1 = -1.0;
-  long double result2 = -1.0;
-  if (! (float8_eq(start->x, end->x) && float8_eq(start->y, end->y)))
-  {
-    GSERIALIZED *gs1 = cbuffer_point(start);
-    GSERIALIZED *gs2 = cbuffer_point(end);
-    GSERIALIZED *gs = cbuffer_point(value);
-    result1 = pointsegm_locate(PointerGetDatum(gs1), PointerGetDatum(gs2),
-      PointerGetDatum(gs), NULL);
-    pfree(gs1); pfree(gs2); pfree(gs);
-    if (result1 < 0.0)
-      return -1.0;
-  }
-  else
-  {
-    /* If constant segment and the point of the value is different */
-    if (! (float8_eq(start->x, value->x) && float8_eq(start->y, value->y)))
-      return -1.0;
-  }
-  if (start->radius != end->radius)
-  {
-    result2 = floatsegm_locate(start->radius, end->radius, value->radius);
-    if (result2 < 0.0)
-      return -1.0;
-  }
-  else
-  {
-    /* The radius is constant on the segment: a value carrying another
-     * radius is never on it, as npointsegm_locate answers a value on another
-     * road */
-    if (start->radius != value->radius)
-      return -1.0;
-    /* Otherwise return result1 where
-     * - result1 = -1.0 if gs1 == gs2 == gs, or
-     * - result1 in [0,1] if gs1 != gs2 */
-    return result1;
-  }
-  if (result1 >= 0.0 && result2 >= 0.0)
-    return (fabsl(result1 - result2) <= MEOS_EPSILON) ? result1 : -1.0;
-  if (result1 < 0.0 && result2 >= 0)
-    return result2;
-  else if(result1 >= 0 && result2 <= 0)
-    return result1;
-  else /* The three values are equal */
-    return -1.0;
+  return float_collinear(cb1->radius, cb2->radius, cb3->radius, t1, t2,
+      t3) &&
+    float_collinear(cb1->x, cb2->x, cb3->x, t1, t2, t3) &&
+    float_collinear(cb1->y, cb2->y, cb3->y, t1, t2, t3);
 }
 
 /**
@@ -428,6 +356,60 @@ cbuffer_as_ewkt(const Cbuffer *cb, int maxdd, size_t *size_out)
   if (! ensure_not_negative(maxdd))
     return NULL;
   return spatialbase_as_ewkt(PointerGetDatum(cb), T_CBUFFER, maxdd, size_out);
+}
+
+/**
+ * @brief Return the (Extended) Well-Known Text (WKT or EWKT) representation
+ * of an array of circular buffers, each written by #cbuffer_as_text or #cbuffer_as_ewkt
+ * @param[in] cbarr Array of circular buffers
+ * @param[in] count Number of elements in the input array
+ * @param[in] maxdd Maximum number of decimal digits
+ * @param[in] extended True when the output is in EWKT
+ */
+static char **
+cbufferarr_wkt_out(const Cbuffer **cbarr, int count, int maxdd, bool extended)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(cbarr, NULL);
+  if (! ensure_positive(count) || ! ensure_not_negative(maxdd))
+    return NULL;
+
+  char **result = palloc(sizeof(char *) * count);
+  size_t size_out;
+  for (int i = 0; i < count; i++)
+    result[i] = extended ? cbuffer_as_ewkt(cbarr[i], maxdd, &size_out) :
+      cbuffer_as_text(cbarr[i], maxdd, &size_out);
+  return result;
+}
+
+/**
+ * @ingroup meos_cbuffer_base_inout
+ * @brief Return the Well-Known Text (WKT) representation of an array of
+ * circular buffers
+ * @param[in] cbarr Array of circular buffers
+ * @param[in] count Number of elements in the input array
+ * @param[in] maxdd Maximum number of decimal digits
+ * @csqlfn #Spatialarr_as_text()
+ */
+char **
+cbufferarr_as_text(const Cbuffer **cbarr, int count, int maxdd)
+{
+  return cbufferarr_wkt_out(cbarr, count, maxdd, false);
+}
+
+/**
+ * @ingroup meos_cbuffer_base_inout
+ * @brief Return the Extended Well-Known Text (EWKT) representation of an
+ * array of circular buffers
+ * @param[in] cbarr Array of circular buffers
+ * @param[in] count Number of elements in the input array
+ * @param[in] maxdd Maximum number of decimal digits
+ * @csqlfn #Spatialarr_as_ewkt()
+ */
+char **
+cbufferarr_as_ewkt(const Cbuffer **cbarr, int count, int maxdd)
+{
+  return cbufferarr_wkt_out(cbarr, count, maxdd, true);
 }
 
 /*****************************************************************************
@@ -725,13 +707,20 @@ geom_to_cbuffer(const GSERIALIZED *gs)
 /**
  * @ingroup meos_cbuffer_base_conversion
  * @brief Return a geometry converted from an array of circular buffers
+ * @details Tests its arguments as #cbufferarr_round does; a single buffer
+ * answers its own geometry
  * @param[in] cbarr Array of circular buffers
  * @param[in] count Number of elements in the input array
+ * @errval NULL
  */
 GSERIALIZED *
 cbufferarr_to_geom(const Cbuffer **cbarr, int count)
 {
-  assert(cbarr); assert(count > 1);
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(cbarr, NULL);
+  if (! ensure_positive(count))
+    return NULL;
+
   GSERIALIZED **geoms = palloc(sizeof(GSERIALIZED *) * count);
   /* SRID of the first element of the array */
   int32_t srid = cbuffer_srid(cbarr[0]);
@@ -1008,6 +997,8 @@ cbuffer_set_srid_intl(Cbuffer *cb, int32_t srid)
 /**
  * @ingroup meos_cbuffer_base_srid
  * @brief Return a circular buffer with the coordinates set to an SRID
+ * @details The invalid SRID is refused and any other SRID is clamped as
+ * #geo_set_srid clamps it
  * @param[in] cb Circular buffer
  * @param[in] srid SRID
  * @csqlfn #Cbuffer_set_srid()
@@ -1020,7 +1011,7 @@ cbuffer_set_srid(const Cbuffer *cb, int32_t srid)
   if (! ensure_srid_valid(srid))
     return NULL;
   Cbuffer *result = cbuffer_copy(cb);
-  result->srid = srid;
+  cbuffer_set_srid_intl(result, clamp_srid(srid));
   return result;
 }
 
@@ -1261,11 +1252,9 @@ cbuffer_geo_distance(const Cbuffer *cb, const GSERIALIZED *gs)
   DistGeom g;
   if (dist_geom_build(gs, &g))
   {
-    DistNad n = {.best = DBL_MAX, .exact = DBL_MAX};
-    dist_segm_nad(c->x, c->y, cb->radius, c->x, c->y, cb->radius, &g, &n);
-    double best = dist_nad_exact(&n);
+    double best = dist_disc_nad(c->x, c->y, cb->radius, &g);
     dist_geom_free(&g);
-    return best < 0.0 ? 0.0 : best;
+    return best;
   }
   GSERIALIZED *geo = cbuffer_to_geom(cb);
   double result = geom_distance2d(geo, gs);
@@ -1277,8 +1266,9 @@ cbuffer_geo_distance(const Cbuffer *cb, const GSERIALIZED *gs)
  * @ingroup meos_cbuffer_base_dist
  * @brief Return the distance between a circular buffer and a geometry
  * @details The double nearest the distance of the geometry to the disc, the
- * disc read as its centre and radius. A geometry of straight edges is read in
- * place by #geom_distance2d_disc; a geometry carrying an arc is read on its
+ * disc read as its centre and radius. A geometry of straight edges, a
+ * triangle, a TIN and a polyhedral surface among them, is read in place by
+ * #geom_distance2d_disc; a geometry carrying an arc is read on its
  * edges by the exact kernels the nearest approach distance of a temporal
  * circular buffer at rest reads (#dist_segm_nad, as #nad_tcbuffer_geo answers
  * an instant). A geometry with no edge decomposition is measured against the
@@ -1321,14 +1311,14 @@ distance_cbuffer_geo(const Cbuffer *cb, const GSERIALIZED *gs)
  * @errval -1.0
  */
 double
-distance_cbuffer_stbox(const Cbuffer *cb, const STBox *box)
+distance_cbuffer_stbox(const Cbuffer *cb, const STBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  if (! ensure_valid_cbuffer_stbox(cb, box))
+  if (! ensure_valid_cbuffer_stbox(cb, bbox))
     return -1.0;
 
   GSERIALIZED *geo1 = cbuffer_to_geom(cb);
-  GSERIALIZED *geo2 = stbox_geo(box);
+  GSERIALIZED *geo2 = stbox_geo(bbox);
   double result = geom_distance2d(geo1, geo2);
   pfree(geo1); pfree(geo2); 
   return result;

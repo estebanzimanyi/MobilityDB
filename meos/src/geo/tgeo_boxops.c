@@ -57,7 +57,9 @@
 #include <meos_internal_geo.h>
 #include "temporal/temporal.h"
 #include "temporal/temporal_boxops.h"
+#include "temporal/bbox_index.h"
 #include "geo/stbox.h"
+#include "geo/stbox_index.h"
 #include "geo/tgeo.h"
 #include "geo/tgeo_spatialfuncs.h"
 #if CBUFFER
@@ -99,17 +101,17 @@ extern int edge_calculate_gbox(const POINT3D *A1, const POINT3D *A2, GBOX *gbox)
  * @brief Return in the last argument the spatiotemporal box of a temporal geo
  * instant
  * @param[in] inst Temporal instant
- * @param[out] box Spatiotemporal box
+ * @param[out] bbox Spatiotemporal box
  */
 void
-tgeoinst_set_stbox(const TInstant *inst, STBox *box)
+tgeoinst_set_stbox(const TInstant *inst, STBox *bbox)
 {
   assert(tgeo_type_all(inst->temptype));
   const GSERIALIZED *gs = DatumGetGserializedP(tinstant_value_p(inst));
-  geo_set_stbox(gs, box);
+  geo_set_stbox(gs, bbox);
   span_set(TimestampTzGetDatum(inst->t), TimestampTzGetDatum(inst->t),
-    true, true, T_TIMESTAMPTZ, T_TSTZSPAN, &box->period);
-  MEOS_FLAGS_SET_T(box->flags, true);
+    true, true, T_TIMESTAMPTZ, T_TSTZSPAN, &bbox->period);
+  MEOS_FLAGS_SET_T(bbox->flags, true);
   return;
 }
 
@@ -170,15 +172,15 @@ tspatialinst_set_stbox(const TInstant *inst, STBox *box)
  * @brief Return in the last argument the spatiotemporal box of a temporal
  * spatial sequence
  * @param[in] seq Temporal sequence
- * @param[out] box Spatiotemporal box
+ * @param[out] bbox Spatiotemporal box
  * @note The function copes with both temporal points and temporal network
  * points
  */
 void
-tspatialseq_set_stbox(const TSequence *seq, STBox *box)
+tspatialseq_set_stbox(const TSequence *seq, STBox *bbox)
 {
-  assert(seq); assert(box); assert(tspatial_type(seq->temptype));
-  memcpy(box, TSEQUENCE_BBOX_PTR(seq), sizeof(STBox));
+  assert(seq); assert(bbox); assert(tspatial_type(seq->temptype));
+  memcpy(bbox, TSEQUENCE_BBOX_PTR(seq), sizeof(STBox));
   return;
 }
 
@@ -187,15 +189,15 @@ tspatialseq_set_stbox(const TSequence *seq, STBox *box)
  * @brief Return in the last argument the spatiotemporal box of a temporal
  * spatial sequence set
  * @param[in] ss Temporal sequence set
- * @param[out] box Spatiotemporal box
+ * @param[out] bbox Spatiotemporal box
  * @note The function copes with both temporal points and temporal network
  * points
  */
 void
-tspatialseqset_set_stbox(const TSequenceSet *ss, STBox *box)
+tspatialseqset_set_stbox(const TSequenceSet *ss, STBox *bbox)
 {
-  assert(ss); assert(box); assert(tspatial_type(ss->temptype));
-  memcpy(box, TSEQUENCESET_BBOX_PTR(ss), sizeof(STBox));
+  assert(ss); assert(bbox); assert(tspatial_type(ss->temptype));
+  memcpy(bbox, TSEQUENCESET_BBOX_PTR(ss), sizeof(STBox));
   return;
 }
 
@@ -495,10 +497,12 @@ spatialarr_set_bbox(const Datum *values, MeosType basetype, int count,
  * https://github.com/MobilityDB/mest
  *****************************************************************************/
 
+/* GENERATED-BOXSPLIT-BEGIN tgeo — tools/codegen/inherited/generate.py from templates/boxsplit.c.tmpl; DO NOT EDIT BY HAND;
+ * edit the template + manifest.d/boxsplit.yaml and re-run. */
 /**
  * @ingroup meos_internal_geo_bbox
- * @brief Return a singleton array of spatiotemporal boxes from a temporal
- * geo instant
+ * @brief Return a singleton array of spatiotemporal boxes from a
+ * temporal geo instant
  * @param[in] inst Temporal instant
  */
 STBox *
@@ -532,7 +536,7 @@ tgeoseq_disc_stboxes(const TSequence *seq)
  * @brief Return an array of spatiotemporal boxes from the segments of a
  * temporal geo sequence with continuous interpolation (iterator function)
  * @param[in] seq Temporal sequence
- * @param[out] result Spatiotemporal box
+ * @param[out] result Array of boxes
  * @return Number of elements in the ouput array
  */
 static int
@@ -606,6 +610,31 @@ tgeoseqset_stboxes(const TSequenceSet *ss, int *count)
 }
 
 /**
+ * @ingroup meos_internal_geo_bbox
+ * @brief Return an array of spatiotemporal boxes from the instants or segments
+ * of a temporal geo, its arguments valid
+ * @details The internal twin of #tgeo_stboxes, which an index calls
+ * @param[in] temp Temporal geo
+ * @param[out] count Number of values of the output array
+ */
+STBox *
+tgeo_stboxes_intl(const Temporal *temp, int *count)
+{
+  assert(temp); assert(count); assert(tspatial_type(temp->temptype));
+  assert(temptype_subtype(temp->subtype));
+  switch (temp->subtype)
+  {
+    case TINSTANT:
+      *count = 1;
+      return tgeoinst_stboxes((TInstant *) temp);
+    case TSEQUENCE:
+      return tgeoseq_stboxes((TSequence *) temp, count);
+    default: /* TSEQUENCESET */
+      return tgeoseqset_stboxes((TSequenceSet *) temp, count);
+  }
+}
+
+/**
  * @ingroup meos_geo_bbox_split
  * @brief Return an array of spatiotemporal boxes from the instants or segments
  * of a temporal geo
@@ -620,28 +649,18 @@ STBox *
 tgeo_stboxes(const Temporal *temp, int *count)
 {
   /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
   *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_TSPATIAL(temp, NULL); VALIDATE_NOT_NULL(count, NULL);
-
-  assert(temptype_subtype(temp->subtype));
-  switch (temp->subtype)
-  {
-    case TINSTANT:
-      *count = 1;
-      return tgeoinst_stboxes((TInstant *) temp);
-    case TSEQUENCE:
-      return tgeoseq_stboxes((TSequence *) temp, count);
-    default: /* TSEQUENCESET */
-      return tgeoseqset_stboxes((TSequenceSet *) temp, count);
-  }
+  VALIDATE_TSPATIAL(temp, NULL);
+  return tgeo_stboxes_intl(temp, count);
 }
 
 /*****************************************************************************/
 
 /**
  * @brief Return an array of N spatiotemporal boxes from the instants
- * of a temporal point sequence with discrete interpolation
+ * of a temporal geo sequence with discrete interpolation
  * @param[in] seq Temporal sequence
  * @param[in] box_count Number of boxes
  * @param[out] count Number of elements in the output array
@@ -691,7 +710,7 @@ tgeoseq_disc_split_n_stboxes(const TSequence *seq, int box_count, int *count)
  * temporal geo sequence with continuous interpolation (iterator function)
  * @param[in] seq Temporal geo
  * @param[in] box_count Number of boxes
- * @param[out] result Number of elements in the ouput array
+ * @param[out] result Array of boxes
  */
 static int
 tgeoseq_cont_split_n_stboxes_iter(const TSequence *seq, int box_count,
@@ -771,7 +790,8 @@ tgeoseq_split_n_stboxes(const TSequence *seq, int box_count, int *count)
  * @param[in] box_count Number of boxes
  * @param[out] count Number of elements in the output array
  * @return If `ss->totalcount <= box_count`, the result contains one box per
- * segment. Otherwise, consecutive input segments are combined into a single box in
+ * segment. Otherwise, consecutive input segments are combined into a single box
+ * in
  * the result to reach the given number of boxes.
  */
 STBox *
@@ -781,10 +801,11 @@ tgeoseqset_split_n_stboxes(const TSequenceSet *ss, int box_count, int *count)
   assert(box_count > 0);
 
   /* One bounding box per segment */
-  int nboxes = (ss->totalcount <= box_count) ? ss->totalcount : box_count;
-  STBox *result = palloc(sizeof(STBox) * nboxes);
   if (ss->totalcount <= box_count)
     return tgeoseqset_stboxes(ss, count);
+
+  /* At most box_count boxes, the segments being more */
+  STBox *result = palloc(sizeof(STBox) * box_count);
 
   /* Number of bounding boxes per composing sequence determined from the
    * proportion of seq->count and ss->totalcount */
@@ -840,6 +861,34 @@ tgeoseqset_split_n_stboxes(const TSequenceSet *ss, int box_count, int *count)
 }
 
 /**
+ * @ingroup meos_internal_geo_bbox
+ * @brief Return an array of N spatiotemporal boxes obtained by merging
+ * consecutive instants or segments of a temporal geo, its arguments valid
+ * @details The internal twin of #tgeo_split_n_stboxes, which an index calls
+ * @param[in] temp Temporal geo
+ * @param[in] box_count Number of boxes
+ * @param[out] count Number of elements in the output array
+ */
+STBox *
+tgeo_split_n_stboxes_intl(const Temporal *temp, int box_count, int *count)
+{
+  assert(temp); assert(count); assert(tspatial_type(temp->temptype));
+  assert(box_count > 0);
+  assert(temptype_subtype(temp->subtype));
+  switch (temp->subtype)
+  {
+    case TINSTANT:
+      *count = 1;
+      return tgeoinst_stboxes((TInstant *) temp);
+    case TSEQUENCE:
+      return tgeoseq_split_n_stboxes((TSequence *) temp, box_count, count);
+    default: /* TSEQUENCESET */
+      return tgeoseqset_split_n_stboxes((TSequenceSet *) temp, box_count,
+        count);
+  }
+}
+
+/**
  * @ingroup meos_geo_bbox_split
  * @brief Return an array of N spatiotemporal boxes obtained by merging
  * consecutive instants or segments of a temporal geo
@@ -855,24 +904,13 @@ STBox *
 tgeo_split_n_stboxes(const Temporal *temp, int box_count, int *count)
 {
   /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
   *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(count, NULL); VALIDATE_TSPATIAL(temp, NULL);
+  VALIDATE_TSPATIAL(temp, NULL);
   if (! ensure_positive(box_count))
     return NULL;
-
-  assert(temptype_subtype(temp->subtype));
-  switch (temp->subtype)
-  {
-    case TINSTANT:
-      *count = 1;
-      return tgeoinst_stboxes((TInstant *) temp);
-    case TSEQUENCE:
-      return tgeoseq_split_n_stboxes((TSequence *) temp, box_count, count);
-    default: /* TSEQUENCESET */
-      return tgeoseqset_split_n_stboxes((TSequenceSet *) temp, box_count,
-        count);
-  }
+  return tgeo_split_n_stboxes_intl(temp, box_count, count);
 }
 
 /*****************************************************************************
@@ -883,23 +921,23 @@ tgeo_split_n_stboxes(const Temporal *temp, int box_count, int *count)
  * @brief Return an array of spatiotemporal boxes obtained by merging
  * consecutive instants of a temporal geo sequence with discrete interpolation
  * @param[in] seq Temporal sequence
- * @param[in] elems_per_box Number of input instants merged into an output box
+ * @param[in] elem_count Number of input instants merged into an output box
  * @param[out] count Number of elements in the output array
  */
 static STBox *
-tgeoseq_disc_split_each_n_stboxes(const TSequence *seq, int elems_per_box,
+tgeoseq_disc_split_each_n_stboxes(const TSequence *seq, int elem_count,
   int *count)
 {
   assert(seq); assert(count); assert(tspatial_type(seq->temptype));
   assert(MEOS_FLAGS_GET_INTERP(seq->flags) == DISCRETE);
-  assert(elems_per_box > 0);
+  assert(elem_count > 0);
 
-  int nboxes = ceil((double) seq->count / (double) elems_per_box);
+  int nboxes = ceil((double) seq->count / (double) elem_count);
   STBox *result = palloc(sizeof(STBox) * nboxes);
   int k = 0;
   for (int i = 0; i < seq->count; ++i)
   {
-    if (i % elems_per_box == 0)
+    if (i % elem_count == 0)
       tspatialinst_set_stbox(TSEQUENCE_INST_N(seq, i), &result[k++]);
     else
     {
@@ -918,17 +956,17 @@ tgeoseq_disc_split_each_n_stboxes(const TSequence *seq, int elems_per_box,
  * consecutive segments of a temporal geo sequence (iterator function)
  * @details The sequence has continuous interpolation.
  * @param[in] seq Temporal sequence
- * @param[in] elems_per_box Number of input segments merged into an output box
+ * @param[in] elem_count Number of input segments merged into an output box
  * @param[out] result Array of boxes
  * @return Number of elements in the output array
  */
 static int
 tgeoseq_cont_split_each_n_stboxes_iter(const TSequence *seq,
-  int elems_per_box, STBox *result)
+  int elem_count, STBox *result)
 {
   assert(seq); assert(result); assert(tspatial_type(seq->temptype));
   assert(MEOS_FLAGS_GET_INTERP(seq->flags) != DISCRETE);
-  assert(elems_per_box > 0);
+  assert(elem_count > 0);
 
   /* Instantaneous sequence */
   if (seq->count == 1)
@@ -938,11 +976,11 @@ tgeoseq_cont_split_each_n_stboxes_iter(const TSequence *seq,
   }
 
   /* General case */
-  int nboxes = ceil((double) (seq->count - 1) / (double) elems_per_box);
+  int nboxes = ceil((double) (seq->count - 1) / (double) elem_count);
   for (int k = 0; k < nboxes; k++)
   {
-    int first = k * elems_per_box;
-    int last = Min(first + elems_per_box, seq->count - 1);
+    int first = k * elem_count;
+    int last = Min(first + elem_count, seq->count - 1);
     tsequence_set_bbox_slice(seq, first, last, &result[k]);
   }
   return nboxes;
@@ -955,24 +993,24 @@ tgeoseq_cont_split_each_n_stboxes_iter(const TSequence *seq,
  * @details The choice between instants or segments depends, respectively, on
  * whether the interpolation is discrete or continuous.
  * @param[in] seq Temporal sequence
- * @param[in] elems_per_box Number of input segments merged into an output box
+ * @param[in] elem_count Number of input segments merged into an output box
  * @param[out] count Number of elements in the output array
  */
-static STBox *
-tgeoseq_split_each_n_stboxes(const TSequence *seq, int elems_per_box,
+STBox *
+tgeoseq_split_each_n_stboxes(const TSequence *seq, int elem_count,
   int *count)
 {
   assert(seq); assert(count); assert(tspatial_type(seq->temptype));
-  assert(elems_per_box > 0);
+  assert(elem_count > 0);
 
   if (MEOS_FLAGS_GET_INTERP(seq->flags) == DISCRETE)
-    return tgeoseq_disc_split_each_n_stboxes(seq, elems_per_box, count);
+    return tgeoseq_disc_split_each_n_stboxes(seq, elem_count, count);
 
   /* Number of instants or segments */
   int nelems = (seq->count == 1) ? 1 : seq->count - 1;
-  int nboxes = ceil((double) nelems / (double) elems_per_box);
+  int nboxes = ceil((double) nelems / (double) elem_count);
   STBox *result = palloc(sizeof(STBox) * nboxes);
-  *count = tgeoseq_cont_split_each_n_stboxes_iter(seq, elems_per_box,
+  *count = tgeoseq_cont_split_each_n_stboxes_iter(seq, elem_count,
     result);
   return result;
 }
@@ -982,29 +1020,61 @@ tgeoseq_split_each_n_stboxes(const TSequence *seq, int elems_per_box,
  * @brief Return an array of spatiotemporal boxes obtained by merging
  * consecutive segments of a temporal geo sequence set 
  * @param[in] ss Temporal sequence set
- * @param[in] elems_per_box Number of input segments merged into an output box
+ * @param[in] elem_count Number of input segments merged into an output box
  * @param[out] count Number of elements in the output array
  */
-static STBox *
-tgeoseqset_split_each_n_stboxes(const TSequenceSet *ss, int elems_per_box,
+STBox *
+tgeoseqset_split_each_n_stboxes(const TSequenceSet *ss, int elem_count,
   int *count)
 {
   assert(ss); assert(count); assert(tspatial_type(ss->temptype));
-  assert(elems_per_box > 0);
+  assert(elem_count > 0);
 
   /* Singleton sequence set */
   if (ss->count == 1)
     return tgeoseq_split_each_n_stboxes(TSEQUENCESET_SEQ_N(ss, 0),
-      elems_per_box, count);
+      elem_count, count);
 
   /* Iterate for every composing sequence */
   int nboxes = 0;
   STBox *result = palloc(sizeof(STBox) * ss->totalcount);
   for (int i = 0; i < ss->count; ++i)
     nboxes += tgeoseq_cont_split_each_n_stboxes_iter(
-      TSEQUENCESET_SEQ_N(ss, i), elems_per_box, &result[nboxes]);
+      TSEQUENCESET_SEQ_N(ss, i), elem_count, &result[nboxes]);
   *count = nboxes;
   return result;
+}
+
+/**
+ * @ingroup meos_internal_geo_bbox
+ * @brief Return an array of spatiotemporal boxes obtained by merging
+ * consecutive instants or segments of a temporal geo, its arguments valid
+ * @details The internal twin of #tgeo_split_each_n_stboxes, which an index
+ * calls
+ * @param[in] temp Temporal value
+ * @param[in] elem_count Number of input instants or segments merged into an
+ * output box
+ * @param[out] count Number of values of the output array
+ */
+STBox *
+tgeo_split_each_n_stboxes_intl(const Temporal *temp, int elem_count,
+  int *count)
+{
+  assert(temp); assert(count); assert(tspatial_type(temp->temptype));
+  assert(elem_count > 0);
+  assert(temptype_subtype(temp->subtype));
+  switch (temp->subtype)
+  {
+    case TINSTANT:
+      *count = 1;
+      return tgeoinst_stboxes((TInstant *) temp);
+    case TSEQUENCE:
+      return tgeoseq_split_each_n_stboxes((TSequence *) temp, elem_count,
+        count);
+    default: /* TSEQUENCESET */
+      return tgeoseqset_split_each_n_stboxes((TSequenceSet *) temp,
+        elem_count, count);
+  }
 }
 
 /**
@@ -1014,36 +1084,194 @@ tgeoseqset_split_each_n_stboxes(const TSequenceSet *ss, int elems_per_box,
  * @details The choice between instants or segments depends, respectively, on
  * whether the interpolation is discrete or continuous.
  * @param[in] temp Temporal value
- * @param[in] elems_per_box Number of input instants or segments merged into an
+ * @param[in] elem_count Number of input instants or segments merged into an
  * output box
  * @param[out] count Number of values of the output array
  * @errval NULL
  * @csqlfn #Tgeo_split_each_n_stboxes()
  */
 STBox *
-tgeo_split_each_n_stboxes(const Temporal *temp, int elems_per_box, int *count)
+tgeo_split_each_n_stboxes(const Temporal *temp, int elem_count, int *count)
 {
   /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
   *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(count, NULL); VALIDATE_TSPATIAL(temp, NULL);
-  if (! ensure_positive(elems_per_box))
+  VALIDATE_TSPATIAL(temp, NULL);
+  if (! ensure_positive(elem_count))
     return NULL;
-
-  assert(temptype_subtype(temp->subtype));
-  switch (temp->subtype)
-  {
-    case TINSTANT:
-      *count = 1;
-      return tspatial_to_stbox(temp);
-    case TSEQUENCE:
-      return tgeoseq_split_each_n_stboxes((TSequence *) temp, elems_per_box,
-        count);
-    default: /* TSEQUENCESET */
-      return tgeoseqset_split_each_n_stboxes((TSequenceSet *) temp,
-        elems_per_box, count);
-  }
+  return tgeo_split_each_n_stboxes_intl(temp, elem_count, count);
 }
+
+/*****************************************************************************
+ * merge_n_stboxes and merge_each_n_stboxes functions
+ *****************************************************************************/
+
+/**
+ * @ingroup meos_internal_geo_bbox
+ * @brief Return an array of N spatiotemporal boxes obtained by merging the
+ * boxes of
+ * the consecutive instants or segments of a temporal geo, each time the
+ * consecutive pair whose union adds the least size to theirs, its arguments
+ * valid
+ * @details The internal twin of #tgeo_merge_n_stboxes, which an index calls
+ * @param[in] temp Temporal value
+ * @param[in] box_count Number of boxes
+ * @param[out] count Number of values of the output array
+ */
+STBox *
+tgeo_merge_n_stboxes_intl(const Temporal *temp, int box_count, int *count)
+{
+  assert(temp); assert(count); assert(tspatial_type(temp->temptype));
+  assert(box_count > 0);
+  STBox *result = tgeo_stboxes_intl(temp, count);
+  if (result)
+    *count = bbox_merge_n(T_STBOX, result, *count, box_count, &stbox_adjust,
+      &stbox_size);
+  return result;
+}
+
+/**
+ * @ingroup meos_geo_bbox_split
+ * @brief Return an array of N spatiotemporal boxes obtained by merging the
+ * boxes of
+ * the consecutive instants or segments of a temporal geo, each time the
+ * consecutive pair whose union adds the least size to theirs
+ * @details The merge twin of #tgeo_split_n_stboxes, by #bbox_merge_n
+ * @param[in] temp Temporal value
+ * @param[in] box_count Number of boxes
+ * @param[out] count Number of values of the output array
+ * @errval NULL
+ * @csqlfn #Tgeo_merge_n_stboxes()
+ */
+STBox *
+tgeo_merge_n_stboxes(const Temporal *temp, int box_count, int *count)
+{
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  VALIDATE_TSPATIAL(temp, NULL);
+  if (! ensure_positive(box_count))
+    return NULL;
+  return tgeo_merge_n_stboxes_intl(temp, box_count, count);
+}
+
+/**
+ * @ingroup meos_internal_geo_bbox
+ * @brief Return an array of spatiotemporal boxes obtained by merging the boxes
+ * of the
+ * consecutive instants or segments of a temporal geo, each time the consecutive
+ * pair whose union adds the least size to theirs, until a box holds on
+ * average a number of them, its arguments valid
+ * @details The internal twin of #tgeo_merge_each_n_stboxes, which an index
+ * calls
+ * @param[in] temp Temporal value
+ * @param[in] elem_count Number of input instants or segments merged into an
+ * output box on average
+ * @param[out] count Number of values of the output array
+ */
+STBox *
+tgeo_merge_each_n_stboxes_intl(const Temporal *temp, int elem_count,
+  int *count)
+{
+  assert(temp); assert(count); assert(tspatial_type(temp->temptype));
+  assert(elem_count > 0);
+  STBox *result = tgeo_stboxes_intl(temp, count);
+  if (result)
+    *count = bbox_merge_each_n(T_STBOX, result, *count, elem_count,
+      &stbox_adjust, &stbox_size);
+  return result;
+}
+
+/**
+ * @ingroup meos_geo_bbox_split
+ * @brief Return an array of spatiotemporal boxes obtained by merging the boxes
+ * of the
+ * consecutive instants or segments of a temporal geo, each time the consecutive
+ * pair whose union adds the least size to theirs, until a box holds on
+ * average a number of them
+ * @details The merge twin of #tgeo_split_each_n_stboxes, by
+ * #bbox_merge_each_n
+ * @param[in] temp Temporal value
+ * @param[in] elem_count Number of input instants or segments merged into an
+ * output box on average
+ * @param[out] count Number of values of the output array
+ * @errval NULL
+ * @csqlfn #Tgeo_merge_each_n_stboxes()
+ */
+STBox *
+tgeo_merge_each_n_stboxes(const Temporal *temp, int elem_count, int *count)
+{
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  VALIDATE_TSPATIAL(temp, NULL);
+  if (! ensure_positive(elem_count))
+    return NULL;
+  return tgeo_merge_each_n_stboxes_intl(temp, elem_count, count);
+}
+
+/*****************************************************************************
+ * merge_query_stboxes function
+ *****************************************************************************/
+
+/**
+ * @ingroup meos_internal_geo_bbox
+ * @brief Return an array of spatiotemporal boxes obtained by merging
+ * the boxes of the consecutive instants or segments of a
+ * temporal geo into those a query of the extents of a query box
+ * is expected to read least, its arguments valid
+ * @details The internal twin of #tgeo_merge_query_stboxes, which an index
+ * calls
+ * @param[in] temp Temporal value
+ * @param[in] query Query box
+ * @param[out] count Number of values of the output array
+ */
+STBox *
+tgeo_merge_query_stboxes_intl(const Temporal *temp, const STBox *query,
+  int *count)
+{
+  assert(temp); assert(query); assert(count);
+  assert(tspatial_type(temp->temptype));
+  assert(ensure_valid_tspatial_stbox(temp, query));
+  STBox *result = tgeo_stboxes_intl(temp, count);
+  if (result)
+    *count = bbox_merge_query(T_STBOX, result, *count, query, &stbox_adjust,
+      &stbox_query_size);
+  return result;
+}
+
+/**
+ * @ingroup meos_geo_bbox_split
+ * @brief Return an array of spatiotemporal boxes obtained by merging
+ * the boxes of the consecutive instants or segments of a
+ * temporal geo into those a query of the extents of a query box
+ * is expected to read least
+ * @details The query twin of #tgeo_merge_n_stboxes, by #bbox_merge_query:
+ * the widths of the query box are the extents of the query, its position is
+ * not read, and a dimension it lacks restricts no query
+ * @param[in] temp Temporal value
+ * @param[in] query Query box
+ * @param[out] count Number of values of the output array
+ * @errval NULL
+ * @csqlfn #Tgeo_merge_query_stboxes()
+ */
+STBox *
+tgeo_merge_query_stboxes(const Temporal *temp, const STBox *query,
+  int *count)
+{
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  VALIDATE_TSPATIAL(temp, NULL); VALIDATE_NOT_NULL(query, NULL);
+  if (! ensure_valid_tspatial_stbox(temp, query))
+    return NULL;
+  return tgeo_merge_query_stboxes_intl(temp, query, count);
+}
+/* GENERATED-BOXSPLIT-END tgeo */
 
 /*****************************************************************************
  * Gboxes function
@@ -1245,9 +1473,10 @@ STBox *
 geo_stboxes(const GSERIALIZED *gs, int *count)
 {
   /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
   *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(count, NULL); VALIDATE_NOT_NULL(gs, NULL);
+  VALIDATE_NOT_NULL(gs, NULL);
   if (! ensure_mline_type(gs))
     return NULL;
   /* An empty geometry has no point, so it has no box */
@@ -1257,7 +1486,9 @@ geo_stboxes(const GSERIALIZED *gs, int *count)
   GBOX *gboxes = geo_gboxes(gs, count);
   assert(gboxes);
   int32_t srid = gserialized_get_srid(gs);
-  STBox *result = palloc(sizeof(STBox) * *count);
+  /* A box is filled for the dimensions of its geometry, so it starts from
+   * zero, as #trgeoinst_set_stbox starts its box */
+  STBox *result = palloc0(sizeof(STBox) * *count);
   for (int i = 0; i < *count; i++)
     gbox_set_stbox(&gboxes[i], srid, &result[i]);
   pfree(gboxes);
@@ -1498,9 +1729,10 @@ STBox *
 geo_split_n_stboxes(const GSERIALIZED *gs, int box_count, int *count)
 {
   /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
   *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(count, NULL); VALIDATE_NOT_NULL(gs, NULL);
+  VALIDATE_NOT_NULL(gs, NULL);
   if (! ensure_positive(box_count) || ! ensure_mline_type(gs))
     return NULL;
   /* An empty geometry has no point, so it has no box */
@@ -1511,12 +1743,116 @@ geo_split_n_stboxes(const GSERIALIZED *gs, int box_count, int *count)
   if (! gboxes)
     return NULL;
   int32_t srid = gserialized_get_srid(gs);
-  STBox *result = palloc(sizeof(STBox) * *count);
+  /* A box is filled for the dimensions of its geometry, so it starts from
+   * zero, as #trgeoinst_set_stbox starts its box */
+  STBox *result = palloc0(sizeof(STBox) * *count);
   for (int i = 0; i < *count; i++)
     gbox_set_stbox(&gboxes[i], srid, &result[i]);
   pfree(gboxes);
   return result;
 }
+
+/**
+ * @ingroup meos_geo_base_bbox
+ * @brief Return an array of N spatiotemporal boxes obtained by merging the boxes of the
+ * consecutive segments of a (multi)line, each time the consecutive pair whose union
+ * adds the least size to theirs
+ * @details The merge twin of #geo_split_n_stboxes, by #bbox_merge_n
+ * @param[in] gs (multi)line
+ * @param[in] box_count Number of boxes
+ * @param[out] count Number of values of the output array
+ * @errval NULL
+ * @csqlfn #Geo_merge_n_stboxes()
+ */
+STBox *
+geo_merge_n_stboxes(const GSERIALIZED *gs, int box_count, int *count)
+{
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(gs, NULL);
+  if (! ensure_mline_type(gs))
+    return NULL;
+  if (! ensure_positive(box_count))
+    return NULL;
+
+  STBox *result = geo_stboxes(gs, count);
+  if (result)
+    *count = bbox_merge_n(T_STBOX, result, *count, box_count, &stbox_adjust,
+      &stbox_size);
+  return result;
+}
+
+/**
+ * @ingroup meos_geo_base_bbox
+ * @brief Return an array of spatiotemporal boxes obtained by merging the boxes of the
+ * consecutive segments of a (multi)line, each time the consecutive pair whose union
+ * adds the least size to theirs, until a box holds on average a number of
+ * them
+ * @details The merge twin of the function splitting each N elements, by
+ * #bbox_merge_each_n
+ * @param[in] gs (multi)line
+ * @param[in] elem_count Number of input elements merged into an output box
+ * on average
+ * @param[out] count Number of values of the output array
+ * @errval NULL
+ * @csqlfn #Geo_merge_each_n_stboxes()
+ */
+STBox *
+geo_merge_each_n_stboxes(const GSERIALIZED *gs, int elem_count, int *count)
+{
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(gs, NULL);
+  if (! ensure_mline_type(gs))
+    return NULL;
+  if (! ensure_positive(elem_count))
+    return NULL;
+
+  STBox *result = geo_stboxes(gs, count);
+  if (result)
+    *count = bbox_merge_each_n(T_STBOX, result, *count, elem_count,
+      &stbox_adjust, &stbox_size);
+  return result;
+}
+
+/**
+ * @ingroup meos_geo_base_bbox
+ * @brief Return an array of spatiotemporal boxes obtained by merging the
+ * boxes of the consecutive segments of a (multi)line into those a query of
+ * the extents of a query box is expected to read least
+ * @details The query twin of #geo_merge_n_stboxes, by #bbox_merge_query: the
+ * widths of the query box are the extents of the query, its position is not
+ * read, and a dimension it lacks restricts no query
+ * @param[in] gs (multi)line
+ * @param[in] query Query box
+ * @param[out] count Number of values of the output array
+ * @errval NULL
+ * @csqlfn #Geo_merge_query_stboxes()
+ */
+STBox *
+geo_merge_query_stboxes(const GSERIALIZED *gs, const STBox *query, int *count)
+{
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(gs, NULL); VALIDATE_NOT_NULL(query, NULL);
+  if (! ensure_mline_type(gs))
+    return NULL;
+  if (MEOS_FLAGS_GET_X(query->flags) && ! ensure_valid_stbox_geo(query, gs))
+    return NULL;
+
+  STBox *result = geo_stboxes(gs, count);
+  if (result)
+    *count = bbox_merge_query(T_STBOX, result, *count, query, &stbox_adjust,
+      &stbox_query_size);
+  return result;
+}
+
 
 /*****************************************************************************/
 
@@ -1689,9 +2025,10 @@ STBox *
 geo_split_each_n_stboxes(const GSERIALIZED *gs, int elems_per_box, int *count)
 {
   /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
   *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(count, NULL); VALIDATE_NOT_NULL(gs, NULL);
+  VALIDATE_NOT_NULL(gs, NULL);
   if (! ensure_positive(elems_per_box) || ! ensure_mline_type(gs))
     return NULL;
   /* An empty geometry has no point, so it has no box */
@@ -1702,7 +2039,9 @@ geo_split_each_n_stboxes(const GSERIALIZED *gs, int elems_per_box, int *count)
   if (! gboxes)
     return NULL;
   int32_t srid = gserialized_get_srid(gs);
-  STBox *result = palloc(sizeof(STBox) * *count);
+  /* A box is filled for the dimensions of its geometry, so it starts from
+   * zero, as #trgeoinst_set_stbox starts its box */
+  STBox *result = palloc0(sizeof(STBox) * *count);
   for (int i = 0; i < *count; i++)
     gbox_set_stbox(&gboxes[i], srid, &result[i]);
   pfree(gboxes);
@@ -1751,14 +2090,14 @@ boxop_tspatial_tspatial(const Temporal *temp1, const Temporal *temp2,
  * @ingroup meos_geo_bbox_topo
  * @brief Return true if a spatiotemporal box and the spatiotemporal box of a
  * spatiotemporal value are adjacent
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] temp Spatiotemporal value
  * @csqlfn #Adjacent_stbox_tspatial()
  */
 bool
-adjacent_stbox_tspatial(const STBox *box, const Temporal *temp)
+adjacent_stbox_tspatial(const STBox *bbox, const Temporal *temp)
 {
-  return boxop_tspatial_stbox(temp, box, &adjacent_stbox_stbox, INVERT);
+  return boxop_tspatial_stbox(temp, bbox, &adjacent_stbox_stbox, INVERT);
 }
 
 /**
@@ -1766,13 +2105,13 @@ adjacent_stbox_tspatial(const STBox *box, const Temporal *temp)
  * @brief Return true if the spatiotemporal box of a spatiotemporal value and
  * a spatiotemporal box are adjacent
  * @param[in] temp Spatiotemporal value
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @csqlfn #Adjacent_tspatial_stbox()
  */
 bool
-adjacent_tspatial_stbox(const Temporal *temp, const STBox *box)
+adjacent_tspatial_stbox(const Temporal *temp, const STBox *bbox)
 {
-  return boxop_tspatial_stbox(temp, box, &adjacent_stbox_stbox, INVERT_NO);
+  return boxop_tspatial_stbox(temp, bbox, &adjacent_stbox_stbox, INVERT_NO);
 }
 
 /**
@@ -1792,14 +2131,14 @@ adjacent_tspatial_tspatial(const Temporal *temp1, const Temporal *temp2)
  * @ingroup meos_geo_bbox_topo
  * @brief Return true if a spatiotemporal box and the spatiotemporal box of a
  * spatiotemporal value are equal in the common dimensions
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] temp Spatiotemporal value
  * @csqlfn #Same_stbox_tspatial()
  */
 bool
-same_stbox_tspatial(const STBox *box, const Temporal *temp)
+same_stbox_tspatial(const STBox *bbox, const Temporal *temp)
 {
-  return boxop_tspatial_stbox(temp, box, &same_stbox_stbox, INVERT);
+  return boxop_tspatial_stbox(temp, bbox, &same_stbox_stbox, INVERT);
 }
 
 /**
@@ -1807,13 +2146,13 @@ same_stbox_tspatial(const STBox *box, const Temporal *temp)
  * @brief Return true if the spatiotemporal box of a spatiotemporal value and
  * a spatiotemporal box are equal in the common dimensions
  * @param[in] temp Spatiotemporal value
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @csqlfn #Same_tspatial_stbox()
  */
 bool
-same_tspatial_stbox(const Temporal *temp, const STBox *box)
+same_tspatial_stbox(const Temporal *temp, const STBox *bbox)
 {
-  return boxop_tspatial_stbox(temp, box, &same_stbox_stbox, INVERT_NO);
+  return boxop_tspatial_stbox(temp, bbox, &same_stbox_stbox, INVERT_NO);
 }
 
 /**
@@ -1833,14 +2172,14 @@ same_tspatial_tspatial(const Temporal *temp1, const Temporal *temp2)
  * @ingroup meos_geo_bbox_topo
  * @brief Return true if a spatiotemporal box is contained in the
  * spatiotemporal box of a spatiotemporal value
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] temp Spatiotemporal value
  * @csqlfn #Contained_stbox_tspatial()
  */
 bool
-contained_stbox_tspatial(const STBox *box, const Temporal *temp)
+contained_stbox_tspatial(const STBox *bbox, const Temporal *temp)
 {
-  return boxop_tspatial_stbox(temp, box, &contained_stbox_stbox, INVERT);
+  return boxop_tspatial_stbox(temp, bbox, &contained_stbox_stbox, INVERT);
 }
 
 /**
@@ -1848,13 +2187,13 @@ contained_stbox_tspatial(const STBox *box, const Temporal *temp)
  * @brief Return true if the spatiotemporal box of a spatiotemporal value is
  * contained in the spatiotemporal box
  * @param[in] temp Spatiotemporal value
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @csqlfn #Contained_tspatial_stbox()
  */
 bool
-contained_tspatial_stbox(const Temporal *temp, const STBox *box)
+contained_tspatial_stbox(const Temporal *temp, const STBox *bbox)
 {
-  return boxop_tspatial_stbox(temp, box, &contained_stbox_stbox, INVERT_NO);
+  return boxop_tspatial_stbox(temp, bbox, &contained_stbox_stbox, INVERT_NO);
 }
 
 /**
@@ -1874,14 +2213,14 @@ contained_tspatial_tspatial(const Temporal *temp1, const Temporal *temp2)
  * @ingroup meos_geo_bbox_topo
  * @brief Return true if a spatiotemporal box contains the one of a temporal
  * point
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] temp Spatiotemporal value
  * @csqlfn #Contains_stbox_tspatial()
  */
 bool
-contains_stbox_tspatial(const STBox *box, const Temporal *temp)
+contains_stbox_tspatial(const STBox *bbox, const Temporal *temp)
 {
-  return boxop_tspatial_stbox(temp, box, &contains_stbox_stbox, INVERT);
+  return boxop_tspatial_stbox(temp, bbox, &contains_stbox_stbox, INVERT);
 }
 
 /**
@@ -1889,13 +2228,13 @@ contains_stbox_tspatial(const STBox *box, const Temporal *temp)
  * @brief Return true if the spatiotemporal box of a spatiotemporal value
  * contains a spatiotemporal box
  * @param[in] temp Spatiotemporal value
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @csqlfn #Contains_tspatial_stbox()
  */
 bool
-contains_tspatial_stbox(const Temporal *temp, const STBox *box)
+contains_tspatial_stbox(const Temporal *temp, const STBox *bbox)
 {
-  return boxop_tspatial_stbox(temp, box, &contains_stbox_stbox, INVERT_NO);
+  return boxop_tspatial_stbox(temp, bbox, &contains_stbox_stbox, INVERT_NO);
 }
 
 /**
@@ -1915,14 +2254,14 @@ contains_tspatial_tspatial(const Temporal *temp1, const Temporal *temp2)
  * @ingroup meos_geo_bbox_topo
  * @brief Return true if a spatiotemporal box and the spatiotemporal box of a
  * spatiotemporal value overlap
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] temp Spatiotemporal value
  * @csqlfn #Overlaps_stbox_tspatial()
  */
 bool
-overlaps_stbox_tspatial(const STBox *box, const Temporal *temp)
+overlaps_stbox_tspatial(const STBox *bbox, const Temporal *temp)
 {
-  return boxop_tspatial_stbox(temp, box, &overlaps_stbox_stbox, INVERT);
+  return boxop_tspatial_stbox(temp, bbox, &overlaps_stbox_stbox, INVERT);
 }
 
 /**
@@ -1930,13 +2269,13 @@ overlaps_stbox_tspatial(const STBox *box, const Temporal *temp)
  * @brief Return true if the spatiotemporal box of a spatiotemporal value and
  * a spatiotemporal box overlap
  * @param[in] temp Spatiotemporal value
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @csqlfn #Overlaps_tspatial_stbox()
  */
 bool
-overlaps_tspatial_stbox(const Temporal *temp, const STBox *box)
+overlaps_tspatial_stbox(const Temporal *temp, const STBox *bbox)
 {
-  return boxop_tspatial_stbox(temp, box, &overlaps_stbox_stbox, INVERT_NO);
+  return boxop_tspatial_stbox(temp, bbox, &overlaps_stbox_stbox, INVERT_NO);
 }
 
 /**

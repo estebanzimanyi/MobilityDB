@@ -33,10 +33,9 @@
 /**
  * @file
  * @brief SP-GiST quadtree and kdtree operator classes for `ts2cell`
- * @details The bounding box of a `ts2cell` value is the spatiotemporal box of
- * its cell, and both operator classes mirror `tcbuffer_quadtree_ops` and
- * `tcbuffer_kdtree_ops` of `mobilitydb/sql/cbuffer/216_tcbuffer_indexes.in.sql`.
- * Every support function takes `(internal, internal)`, so the operator classes
+ * @details The bounding box of a `ts2cell` value is a spatiotemporal box, and
+ * both operator classes are those of `stbox_quadtree_ops` and
+ * `stbox_kdtree_ops` over the values of the type. Every support function takes `(internal, internal)`, so the operator classes
  * name the `stbox_spgist_config`, `stbox_quadtree_*`, `stbox_kdtree_*`,
  * `stbox_spgist_leaf_consistent` and `tspatial_spgist_compress` functions
  * directly.
@@ -56,6 +55,7 @@ CREATE OPERATOR CLASS ts2cell_quadtree_ops
   OPERATOR  2    &< (ts2cell, ts2cell),
   -- overlaps
   OPERATOR  3    && (ts2cell, tstzspan),
+  OPERATOR  3    && (ts2cell, tstzspanset),
   OPERATOR  3    && (ts2cell, stbox),
   OPERATOR  3    && (ts2cell, ts2cell),
   -- overlaps or right
@@ -66,14 +66,17 @@ CREATE OPERATOR CLASS ts2cell_quadtree_ops
   OPERATOR  5    >> (ts2cell, ts2cell),
   -- same
   OPERATOR  6    ~= (ts2cell, tstzspan),
+  OPERATOR  6    ~= (ts2cell, tstzspanset),
   OPERATOR  6    ~= (ts2cell, stbox),
   OPERATOR  6    ~= (ts2cell, ts2cell),
   -- contains
   OPERATOR  7    @> (ts2cell, tstzspan),
+  OPERATOR  7    @> (ts2cell, tstzspanset),
   OPERATOR  7    @> (ts2cell, stbox),
   OPERATOR  7    @> (ts2cell, ts2cell),
   -- contained by
   OPERATOR  8    <@ (ts2cell, tstzspan),
+  OPERATOR  8    <@ (ts2cell, tstzspanset),
   OPERATOR  8    <@ (ts2cell, stbox),
   OPERATOR  8    <@ (ts2cell, ts2cell),
   -- overlaps or below
@@ -90,24 +93,33 @@ CREATE OPERATOR CLASS ts2cell_quadtree_ops
   OPERATOR  12    |&> (ts2cell, ts2cell),
   -- adjacent
   OPERATOR  17    -|- (ts2cell, tstzspan),
+  OPERATOR  17    -|- (ts2cell, tstzspanset),
   OPERATOR  17    -|- (ts2cell, stbox),
   OPERATOR  17    -|- (ts2cell, ts2cell),
   -- overlaps or before
   OPERATOR  28    &<# (ts2cell, tstzspan),
+  OPERATOR  28    &<# (ts2cell, tstzspanset),
   OPERATOR  28    &<# (ts2cell, stbox),
   OPERATOR  28    &<# (ts2cell, ts2cell),
   -- strictly before
   OPERATOR  29    <<# (ts2cell, tstzspan),
+  OPERATOR  29    <<# (ts2cell, tstzspanset),
   OPERATOR  29    <<# (ts2cell, stbox),
   OPERATOR  29    <<# (ts2cell, ts2cell),
   -- strictly after
   OPERATOR  30    #>> (ts2cell, tstzspan),
+  OPERATOR  30    #>> (ts2cell, tstzspanset),
   OPERATOR  30    #>> (ts2cell, stbox),
   OPERATOR  30    #>> (ts2cell, ts2cell),
   -- overlaps or after
   OPERATOR  31    #&> (ts2cell, tstzspan),
+  OPERATOR  31    #&> (ts2cell, tstzspanset),
   OPERATOR  31    #&> (ts2cell, stbox),
   OPERATOR  31    #&> (ts2cell, ts2cell),
+  -- ever overlaps
+  OPERATOR  36    ?&& (ts2cell, stbox),
+  -- always overlaps
+  OPERATOR  37    %&& (ts2cell, stbox),
   -- functions
   FUNCTION  1 stbox_spgist_config(internal, internal),
   FUNCTION  2 stbox_quadtree_choose(internal, internal),
@@ -130,6 +142,7 @@ CREATE OPERATOR CLASS ts2cell_kdtree_ops
   OPERATOR  2    &< (ts2cell, ts2cell),
   -- overlaps
   OPERATOR  3    && (ts2cell, tstzspan),
+  OPERATOR  3    && (ts2cell, tstzspanset),
   OPERATOR  3    && (ts2cell, stbox),
   OPERATOR  3    && (ts2cell, ts2cell),
   -- overlaps or right
@@ -140,14 +153,17 @@ CREATE OPERATOR CLASS ts2cell_kdtree_ops
   OPERATOR  5    >> (ts2cell, ts2cell),
   -- same
   OPERATOR  6    ~= (ts2cell, tstzspan),
+  OPERATOR  6    ~= (ts2cell, tstzspanset),
   OPERATOR  6    ~= (ts2cell, stbox),
   OPERATOR  6    ~= (ts2cell, ts2cell),
   -- contains
   OPERATOR  7    @> (ts2cell, tstzspan),
+  OPERATOR  7    @> (ts2cell, tstzspanset),
   OPERATOR  7    @> (ts2cell, stbox),
   OPERATOR  7    @> (ts2cell, ts2cell),
   -- contained by
   OPERATOR  8    <@ (ts2cell, tstzspan),
+  OPERATOR  8    <@ (ts2cell, tstzspanset),
   OPERATOR  8    <@ (ts2cell, stbox),
   OPERATOR  8    <@ (ts2cell, ts2cell),
   -- overlaps or below
@@ -164,24 +180,33 @@ CREATE OPERATOR CLASS ts2cell_kdtree_ops
   OPERATOR  12    |&> (ts2cell, ts2cell),
   -- adjacent
   OPERATOR  17    -|- (ts2cell, tstzspan),
+  OPERATOR  17    -|- (ts2cell, tstzspanset),
   OPERATOR  17    -|- (ts2cell, stbox),
   OPERATOR  17    -|- (ts2cell, ts2cell),
   -- overlaps or before
   OPERATOR  28    &<# (ts2cell, tstzspan),
+  OPERATOR  28    &<# (ts2cell, tstzspanset),
   OPERATOR  28    &<# (ts2cell, stbox),
   OPERATOR  28    &<# (ts2cell, ts2cell),
   -- strictly before
   OPERATOR  29    <<# (ts2cell, tstzspan),
+  OPERATOR  29    <<# (ts2cell, tstzspanset),
   OPERATOR  29    <<# (ts2cell, stbox),
   OPERATOR  29    <<# (ts2cell, ts2cell),
   -- strictly after
   OPERATOR  30    #>> (ts2cell, tstzspan),
+  OPERATOR  30    #>> (ts2cell, tstzspanset),
   OPERATOR  30    #>> (ts2cell, stbox),
   OPERATOR  30    #>> (ts2cell, ts2cell),
   -- overlaps or after
   OPERATOR  31    #&> (ts2cell, tstzspan),
+  OPERATOR  31    #&> (ts2cell, tstzspanset),
   OPERATOR  31    #&> (ts2cell, stbox),
   OPERATOR  31    #&> (ts2cell, ts2cell),
+  -- ever overlaps
+  OPERATOR  36    ?&& (ts2cell, stbox),
+  -- always overlaps
+  OPERATOR  37    %&& (ts2cell, stbox),
   -- functions
   FUNCTION  1 stbox_spgist_config(internal, internal),
   FUNCTION  2 stbox_kdtree_choose(internal, internal),
@@ -269,7 +294,11 @@ ALTER OPERATOR FAMILY stbox_quadtree_ops USING spgist ADD
   -- strictly after
   OPERATOR  30    #>> (stbox, ts2cell),
   -- overlaps or after
-  OPERATOR  31    #&> (stbox, ts2cell);
+  OPERATOR  31    #&> (stbox, ts2cell),
+  -- ever overlaps
+  OPERATOR  36    ?&& (stbox, ts2cell),
+  -- always overlaps
+  OPERATOR  37    %&& (stbox, ts2cell);
 
 ALTER OPERATOR FAMILY stbox_kdtree_ops USING spgist ADD
   -- strictly left
@@ -305,6 +334,10 @@ ALTER OPERATOR FAMILY stbox_kdtree_ops USING spgist ADD
   -- strictly after
   OPERATOR  30    #>> (stbox, ts2cell),
   -- overlaps or after
-  OPERATOR  31    #&> (stbox, ts2cell);
+  OPERATOR  31    #&> (stbox, ts2cell),
+  -- ever overlaps
+  OPERATOR  36    ?&& (stbox, ts2cell),
+  -- always overlaps
+  OPERATOR  37    %&& (stbox, ts2cell);
 
 /******************************************************************************/

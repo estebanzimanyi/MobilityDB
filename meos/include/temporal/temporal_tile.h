@@ -60,13 +60,14 @@ typedef struct TboxGridState
 
 extern int span_num_bins(const Span *s, Datum size, Datum origin,
   bool border_inc, Datum *start_bin, Datum *end_bin);
+extern bool tile_count_mult(int *ntiles, double count, int *dimcount);
 
 extern Span *span_bins(const Span *s, Datum vsize, Datum vorigin, bool border_inc, int *count);
 extern Span *spanset_bins(const SpanSet *ss, Datum vsize, Datum vorigin, bool border_inc, int *count);
 
 extern Temporal **temporal_time_split_intl(const Temporal *temp,
-  TimestampTz start, TimestampTz end, int64 tunits, TimestampTz torigin,
-  int count, TimestampTz **bins, int *newcount);
+  const Temporal *orig, TimestampTz start, TimestampTz end, int64 tunits,
+  TimestampTz torigin, int count, TimestampTz **bins, int *newcount);
 
 extern TboxGridState *tbox_tile_state_make(const Temporal *temp,
   const TBox *box, Datum vsize, const Interval *duration, Datum xorigin,

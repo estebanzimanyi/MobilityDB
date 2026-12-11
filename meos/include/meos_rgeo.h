@@ -42,6 +42,14 @@
 #include <meos_pose.h>
 #include <meos_internal.h>
 
+/* The functions declared below are the MEOS API, which the MobilityDB
+ * extension exports as libmeos does, so that another extension loaded in the
+ * backend can call them; every other function of the extension stays hidden */
+#if defined(__GNUC__) && ! defined(_WIN32) && ! defined(__CYGWIN__)
+#pragma GCC visibility push(default)
+#endif
+
+
 /*****************************************************************************
  * Validity macros
  *****************************************************************************/
@@ -77,7 +85,7 @@
 
 extern Temporal *trgeometry_in(const char *str);
 extern Temporal *trgeometry_from_mfjson(const char *mfjson);
-extern char *trgeometry_out(const Temporal *temp, size_t *size_out);
+extern char *trgeometry_out(const Temporal *temp, int maxdd, size_t *size_out);
 extern char *trgeometry_as_text(const Temporal *temp, int maxdd, size_t *size_out);
 extern char *trgeometry_as_ewkt(const Temporal *temp, int maxdd, size_t *size_out);
 
@@ -105,21 +113,13 @@ extern Temporal *trgeometry_to_tgeography(const Temporal *temp);
  * Accessor functions
  *****************************************************************************/
 
-extern TInstant *trgeometry_end_instant(const Temporal *temp);
-extern TSequence *trgeometry_end_sequence(const Temporal *temp);
 extern GSERIALIZED *trgeometry_end_value(const Temporal *temp);
 extern GSERIALIZED *trgeometry_geom(const Temporal *temp);
-extern TInstant *trgeometry_instant_n(const Temporal *temp, int n);
-extern TInstant **trgeometry_instants(const Temporal *temp, int *count);
 extern Set *trgeometry_points(const Temporal *temp);
 extern Temporal *trgeometry_yaw(const Temporal *temp);
 extern Temporal *trgeometry_pitch(const Temporal *temp);
 extern Temporal *trgeometry_roll(const Temporal *temp);
-extern TSequence **trgeometry_segments(const Temporal *temp, int *count);
-extern TSequence *trgeometry_sequence_n(const Temporal *temp, int i);
-extern TSequence **trgeometry_sequences(const Temporal *temp, int *count);
-extern TInstant *trgeometry_start_instant(const Temporal *temp);
-extern TSequence *trgeometry_start_sequence(const Temporal *temp);
+extern double trgeometry_space_time_volume(const Temporal *temp);
 extern GSERIALIZED *trgeometry_start_value(const Temporal *temp);
 extern Pose *trgeometry_value(const Temporal *temp);
 extern Pose **trgeometry_values(const Temporal *temp, int *count);
@@ -137,6 +137,9 @@ extern STBox *trgeometry_space_time_boxes(const Temporal *temp, double xsize, do
  * per-segment spatiotemporal boxes */
 extern STBox *trgeometry_stboxes(const Temporal *temp, int *count);
 extern STBox *trgeometry_split_n_stboxes(const Temporal *temp, int box_count, int *count);
+extern STBox *trgeometry_merge_each_n_stboxes(const Temporal *temp, int elem_count, int *count);
+extern STBox *trgeometry_merge_n_stboxes(const Temporal *temp, int box_count, int *count);
+extern STBox *trgeometry_merge_query_stboxes(const Temporal *temp, const STBox *query, int *count);
 extern STBox *trgeometry_split_each_n_stboxes(const Temporal *temp, int elem_count, int *count);
 extern double trgeometry_length(const Temporal *temp);
 extern Temporal *trgeometry_cumulative_length(const Temporal *temp);
@@ -148,21 +151,11 @@ extern GSERIALIZED *trgeometry_twcentroid(const Temporal *temp);
  * Transformation functions
  *****************************************************************************/
 
-extern Temporal *trgeometry_append_tinstant(Temporal *temp, const TInstant *inst, interpType interp, double maxdist, const Interval *maxt, bool expand);
-extern Temporal *trgeometry_append_tsequence(Temporal *temp, const TSequence *seq, bool expand);
-extern Temporal *trgeometry_delete_timestamptz(const Temporal *temp, TimestampTz t, bool connect);
-extern Temporal *trgeometry_delete_tstzset(const Temporal *temp, const Set *s, bool connect);
-extern Temporal *trgeometry_delete_tstzspan(const Temporal *temp, const Span *s, bool connect);
-extern Temporal *trgeometry_delete_tstzspanset(const Temporal *temp, const SpanSet *ss, bool connect);
 extern Temporal *trgeometry_force2d(const Temporal *temp);
-extern Temporal *trgeometry_merge(const Temporal *temp1, const Temporal *temp2);
-extern Temporal *trgeometry_merge_array(Temporal **temparr, int count);
-extern Temporal *trgeometry_round(const Temporal *temp, int maxdd);
 extern Temporal *trgeometry_rotate(const Temporal *temp, double angle, double x0, double y0);
 extern Temporal *trgeometry_rotate_x(const Temporal *temp, double angle);
 extern Temporal *trgeometry_rotate_y(const Temporal *temp, double angle);
 extern Temporal *trgeometry_rotate_z(const Temporal *temp, double angle);
-extern Temporal *trgeometry_set_interp(const Temporal *temp, interpType interp);
 extern Temporal *trgeometry_translate(const Temporal *temp, double deltax, double deltay, double deltaz);
 extern TInstant *trgeometry_as_tinstant(const Temporal *temp);
 extern TSequence *trgeometry_as_tsequence(const Temporal *temp, interpType interp);
@@ -172,32 +165,15 @@ extern TSequenceSet *trgeometry_as_tsequenceset(const Temporal *temp, interpType
  * Restriction functions
  *****************************************************************************/
 
-extern Temporal *trgeometry_after_timestamptz(const Temporal *temp, TimestampTz t, bool strict);
-extern Temporal *trgeometry_before_timestamptz(const Temporal *temp, TimestampTz t, bool strict);
 
-extern Temporal *trgeometry_restrict_values(const Temporal *temp, const Set *s, bool atfunc);
 
-extern Temporal *trgeometry_restrict_timestamptz(const Temporal *temp, TimestampTz t, bool atfunc);
-extern Temporal *trgeometry_restrict_tstzset(const Temporal *temp, const Set *s, bool atfunc);
-extern Temporal *trgeometry_restrict_tstzspan(const Temporal *temp, const Span *s, bool atfunc);
-extern Temporal *trgeometry_restrict_tstzspanset(const Temporal *temp, const SpanSet *ss, bool atfunc);
 
 extern Temporal *trgeometry_at_geom(const Temporal *temp, const GSERIALIZED *gs);
 extern Temporal *trgeometry_minus_geom(const Temporal *temp, const GSERIALIZED *gs);
-extern Temporal *trgeometry_at_stbox(const Temporal *temp, const STBox *box, bool border_inc);
-extern Temporal *trgeometry_minus_stbox(const Temporal *temp, const STBox *box, bool border_inc);
+extern Temporal *trgeometry_at_stbox(const Temporal *temp, const STBox *bbox, bool border_inc);
+extern Temporal *trgeometry_minus_stbox(const Temporal *temp, const STBox *bbox, bool border_inc);
 extern Temporal *trgeometry_at_value(const Temporal *temp, const Pose *pose);
 extern Temporal *trgeometry_minus_value(const Temporal *temp, const Pose *pose);
-extern Temporal *trgeometry_at_values(const Temporal *temp, const Set *s);
-extern Temporal *trgeometry_minus_values(const Temporal *temp, const Set *s);
-extern Temporal *trgeometry_at_timestamptz(const Temporal *temp, TimestampTz t);
-extern Temporal *trgeometry_minus_timestamptz(const Temporal *temp, TimestampTz t);
-extern Temporal *trgeometry_at_tstzset(const Temporal *temp, const Set *s);
-extern Temporal *trgeometry_minus_tstzset(const Temporal *temp, const Set *s);
-extern Temporal *trgeometry_at_tstzspan(const Temporal *temp, const Span *s);
-extern Temporal *trgeometry_minus_tstzspan(const Temporal *temp, const Span *s);
-extern Temporal *trgeometry_at_tstzspanset(const Temporal *temp, const SpanSet *ss);
-extern Temporal *trgeometry_minus_tstzspanset(const Temporal *temp, const SpanSet *ss);
 // extern Temporal *trgeometry_at_geo(const Temporal *temp, const GSERIALIZED *gs);
 // extern Temporal *trgeometry_minus_geo(const Temporal *temp, const GSERIALIZED *gs);
 
@@ -208,9 +184,9 @@ extern Temporal *trgeometry_minus_tstzspanset(const Temporal *temp, const SpanSe
 extern Temporal *tdistance_trgeometry_geo(const Temporal *temp, const GSERIALIZED *gs);
 extern Temporal *tdistance_trgeometry_tpoint(const Temporal *temp1, const Temporal *temp2);
 extern Temporal *tdistance_trgeometry_trgeometry(const Temporal *temp1, const Temporal *temp2);
-extern double nad_stbox_trgeometry(const STBox *box, const Temporal *temp);
+extern double nad_stbox_trgeometry(const STBox *bbox, const Temporal *temp);
 extern double nad_trgeometry_geo(const Temporal *temp, const GSERIALIZED *gs);
-extern double nad_trgeometry_stbox(const Temporal *temp, const STBox *box);
+extern double nad_trgeometry_stbox(const Temporal *temp, const STBox *bbox);
 extern double nad_trgeometry_tpoint(const Temporal *temp1, const Temporal *temp2);
 extern double nad_trgeometry_trgeometry(const Temporal *temp1, const Temporal *temp2);
 extern TInstant *nai_trgeometry_geo(const Temporal *temp, const GSERIALIZED *gs);
@@ -241,12 +217,16 @@ extern int always_eq_trgeometry_trgeometry(const Temporal *temp1, const Temporal
 extern int always_ne_geo_trgeometry(const GSERIALIZED *gs, const Temporal *temp);
 extern int always_ne_trgeometry_geo(const Temporal *temp, const GSERIALIZED *gs);
 extern int always_ne_trgeometry_trgeometry(const Temporal *temp1, const Temporal *temp2);
+extern int always_overlaps_stbox_trgeometry(const STBox *bbox, const Temporal *temp);
+extern int always_overlaps_trgeometry_stbox(const Temporal *temp, const STBox *bbox);
 extern int ever_eq_geo_trgeometry(const GSERIALIZED *gs, const Temporal *temp);
 extern int ever_eq_trgeometry_geo(const Temporal *temp, const GSERIALIZED *gs);
 extern int ever_eq_trgeometry_trgeometry(const Temporal *temp1, const Temporal *temp2);
 extern int ever_ne_geo_trgeometry(const GSERIALIZED *gs, const Temporal *temp);
 extern int ever_ne_trgeometry_geo(const Temporal *temp, const GSERIALIZED *gs);
 extern int ever_ne_trgeometry_trgeometry(const Temporal *temp1, const Temporal *temp2);
+extern int ever_overlaps_stbox_trgeometry(const STBox *bbox, const Temporal *temp);
+extern int ever_overlaps_trgeometry_stbox(const Temporal *temp, const STBox *bbox);
 extern Temporal *teq_geo_trgeometry(const GSERIALIZED *gs, const Temporal *temp);
 extern Temporal *teq_trgeometry_geo(const Temporal *temp, const GSERIALIZED *gs);
 extern Temporal *tne_geo_trgeometry(const GSERIALIZED *gs, const Temporal *temp);
@@ -307,5 +287,9 @@ extern int adwithin_trgeometry_trgeometry(const Temporal *temp1, const Temporal 
 
 
 /*****************************************************************************/
+
+#if defined(__GNUC__) && ! defined(_WIN32) && ! defined(__CYGWIN__)
+#pragma GCC visibility pop
+#endif
 
 #endif /* __MEOS_RGEO_H__ */

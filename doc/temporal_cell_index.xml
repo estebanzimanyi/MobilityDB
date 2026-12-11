@@ -337,6 +337,65 @@ SELECT raquetFromHexWKB(asHexWKB(raquet('\x01020304'::bytea, 2, 2,
 -- true
 </programlisting>
 			</listitem>
+			<listitem xml:id="raster_asCoverageJSON">
+				<indexterm significance="normal"><primary><varname>asCoverageJSON</varname></primary></indexterm>
+				<para>Return a raster, a Raquet tile or the values a trajectory reads as a CoverageJSON coverage</para>
+				<programlisting role="syntax" xml:space="preserve" format="linespecific">
+asCoverageJSON(raster) → text
+asCoverageJSON(raquet) → text
+asCoverageJSON(tfloat,tgeompoint) → text
+</programlisting>
+				<para>CoverageJSON is the encoding of OGC API – Coverages and OGC API – Environmental Data Retrieval. A <varname>raster</varname> is a <varname>Grid</varname> coverage: its axes <varname>x</varname> and <varname>y</varname> run from the centre of the first pixel to the centre of the last, each band is a parameter <varname>band1</varname>, <varname>band2</varname> ..., whose values run row by row from the top row, and a nodata pixel is <varname>null</varname>; a raster with a skew, whose pixels lie on no such axes, and a raster in no spatial reference system raise an error. A <varname>raquet</varname> tile is a grid of Web Mercator, EPSG:3857, over the bounds of its QUADBIN cell. The values a trajectory reads, such as those of <link linkend="raster_rasterValue"><varname>rasterValue</varname></link>, are a <varname>Trajectory</varname> coverage whose points are the instants of the values, each at the position of the trajectory at its instant; values read at one place are a <varname>Point</varname> for one instant and a <varname>PointSeries</varname> for several, the instants on its axis <varname>t</varname>, the coverages the position query of OGC API – Environmental Data Retrieval answers. EPSG:4326 is stated as OGC CRS84, whose longitude comes first as MobilityDB states it.</para>
+				<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT asCoverageJSON(ST_SetValues(ST_AddBand(
+  ST_MakeEmptyRaster(3, 2, 10.0, 20.0, 2.0, -2.0, 0.0, 0.0, 3857),
+  '16BSI'::text, 7::float8, 0::float8), 1, 1, 1,
+  ARRAY[[1, 2, 3], [4, -5, 0]]::double precision[][]))::json
+  #> '{ranges,band1,values}';
+-- [1,2,3,4,-5,null]
+</programlisting>
+			</listitem>
+			<listitem xml:id="raster_asGDALRaster">
+				<indexterm significance="normal"><primary><varname>asGDALRaster</varname></primary></indexterm>
+				<indexterm significance="normal"><primary><varname>asTIFF</varname></primary></indexterm>
+				<indexterm significance="normal"><primary><varname>asPNG</varname></primary></indexterm>
+				<indexterm significance="normal"><primary><varname>asJPEG</varname></primary></indexterm>
+				<para>Return a raster written in a format of GDAL</para>
+				<programlisting role="syntax" xml:space="preserve" format="linespecific">
+asGDALRaster(rast raster,format text,options text[]=NULL,srid integer=NULL) → bytea
+asTIFF(rast raster,options text[]=NULL,srid integer=NULL) → bytea
+asPNG(rast raster,options text[]=NULL) → bytea
+asJPEG(rast raster,options text[]=NULL) → bytea
+</programlisting>
+				<para>Writes the raster as PostGIS's <varname>ST_AsGDALRaster</varname>, <varname>ST_AsTIFF</varname>, <varname>ST_AsPNG</varname> and <varname>ST_AsJPEG</varname> write it, so that the bytes are those PostGIS writes. <varname>format</varname> is the short name of a GDAL driver that writes a copy of a raster into memory, such as <varname>GTiff</varname>, <varname>PNG</varname> or <varname>JPEG</varname>; <varname>options</varname> are the creation options of the driver, each <varname>KEY=VALUE</varname>; <varname>srid</varname> is the spatial reference system the file states, the raster's own when <varname>NULL</varname>, the pixels not being reprojected. A GeoTIFF holds one pixel type and one nodata value for all its bands, PNG one to four bands of 8 or 16 unsigned bits, JPEG one or three bands of 8 unsigned bits; a format refusing the bands of the raster raises an error.</para>
+				<programlisting language="sql" xml:space="preserve" format="linespecific">
+WITH r AS (
+  SELECT ST_SetValues(ST_AddBand(ST_MakeEmptyRaster(2, 2, 0.0, 2.0, 1.0, -1.0,
+    0.0, 0.0, 4326), '8BUI'::text, 0::float8, NULL::float8), 1, 1, 1,
+    ARRAY[[1, 2], [3, 4]]::double precision[][]) AS rast)
+SELECT asTIFF(rast) = ST_AsTIFF(rast),
+  encode(substring(asPNG(rast) from 2 for 3), 'escape')
+FROM r;
+-- true | PNG
+</programlisting>
+			</listitem>
+			<listitem xml:id="rasterFromGDALRaster">
+				<indexterm significance="normal"><primary><varname>rasterFromGDALRaster</varname></primary></indexterm>
+				<para>Return a raster read from the bytes of a file in a format of GDAL</para>
+				<programlisting role="syntax" xml:space="preserve" format="linespecific">
+rasterFromGDALRaster(gdaldata bytea,srid integer=0) → raster
+</programlisting>
+				<para>Reads the raster as PostGIS's <varname>ST_FromGDALRaster</varname> reads it, the format found by GDAL from the bytes. <varname>srid</varname> is the spatial reference system of the result, the one the file states when 0.</para>
+				<programlisting language="sql" xml:space="preserve" format="linespecific">
+WITH r AS (
+  SELECT ST_AddBand(ST_MakeEmptyRaster(2, 2, 0.0, 2.0, 1.0, -1.0, 0.0, 0.0,
+    3857), '16BSI'::text, 7::float8, 0::float8) AS rast)
+SELECT SRID(rasterFromGDALRaster(asTIFF(rast))),
+  SRID(rasterFromGDALRaster(asTIFF(rast), 4326))
+FROM r;
+-- 3857 | 4326
+</programlisting>
+			</listitem>
 		</itemizedlist>	</sect1>
 	<sect1 xml:id="tcell_constructors">
 		<title>Constructors</title>
@@ -463,6 +522,21 @@ FROM (SELECT addBand(makeEmptyRaster(2, 2, 0, 2, 1, -1, 0, 0, 3857),
 -- 2
 </programlisting>
 			</listitem>
+			<listitem xml:id="raquetFromRow">
+				<indexterm significance="normal"><primary><varname>raquetFromRow</varname></primary></indexterm>
+				<para>Return the tile of one band of a row of a Raquet file</para>
+				<programlisting role="syntax" xml:space="preserve" format="linespecific">
+raquetFromRow(block bigint,band bytea,metadata text,bandnum integer=1) → raquet
+</programlisting>
+				<para>A Raquet file is a Parquet table whose rows are the tiles of a raster, keyed by their QUADBIN cell in the column <varname>block</varname>, the row of block 0 holding the metadata of the file as JSON. An engine that reads Parquet scans the rows and hands each to <varname>raquetFromRow</varname> with the metadata, which states the size of a tile, the type and nodata value of each band, the layout of the bands, sequential (one column per band) or interleaved (the bands of a pixel side by side in one column), and their compression: none, <varname>gzip</varname>, or <varname>jpeg</varname> and <varname>webp</varname>, an image of every band. <varname>bandnum</varname> is the band of the bytes, or the band taken from an interleaved column. The row of block 0, a band the metadata does not state, bytes of another size than the tile, and a band stating a scale or an offset raise an error.</para>
+				<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT pixels(raquetFromRow(quadbinTileToCell(1, 0, 1)::bigint,
+  '\x010a0214031e0428'::bytea,
+  '{"band_layout": "interleaved", "tiling": {"block_width": 2, "block_height": 2},
+    "bands": [{"type": "uint8"}, {"type": "uint8"}]}', 2));
+-- \x0a141e28
+</programlisting>
+			</listitem>
 			<listitem xml:id="raquetRead">
 				<indexterm significance="normal"><primary><varname>raquetRead</varname></primary></indexterm>
 				<para>Decode a raster file into a Raquet raster tile via GDAL</para>
@@ -516,7 +590,7 @@ SELECT (tbigint '42@2001-01-01')::tquadbin;
 				<programlisting role="syntax" xml:space="preserve" format="linespecific">
 {th3index,tquadbin,ts2cell}::{tgeogpoint,tgeompoint}
 </programlisting>
-				<para>The conversions follow the rule of <xref linkend="geo_geog_convert"/>.</para>
+				<para>The conversions follow the rule of <link linkend="geo_geog_convert"><varname>geomset::geogset</varname></link>.</para>
 				<para>The cast of a QUADBIN cell answers a point of the Web-Mercator plane the grid is defined on, while the cast of an S2 cell answers a geodetic one; each grid declares the single cast its own definition calls for. H3 declares both, so it is the one grid where the caller chooses between the geodetic and the SRID-4326 planar representation.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT asText((th3index '831c02fffffffff@2001-01-01')::tgeogpoint, 6);
@@ -793,7 +867,7 @@ SELECT height(raquet('\x01020304'::bytea, 2, 2, quadbin '4817ffffffffffff', 'uin
 bandPixelType(raster,band integer=1) → text
 bandPixelType(raquet) → text
 </programlisting>
-				<para>The returned name is the one the constructors accept, that is, one of <varname>uint8</varname>, <varname>int8</varname>, <varname>uint16</varname>, <varname>int16</varname>, <varname>uint32</varname>, <varname>int32</varname>, <varname>uint64</varname>, <varname>int64</varname>, <varname>float16</varname>, <varname>float32</varname>, or <varname>float64</varname>. The constructors read the name without regard to case, so the name PostGIS raster gives a pixel type carries into them as it stands; the name returned here is the lower-case spelling the RaQuet specification gives a tile's <varname>type</varname> field, for a PostGIS band as for a tile, so a band and a tile of the same type report the same name.</para>
+				<para>The returned name is the one the constructors accept, that is, one of <varname>uint8</varname>, <varname>int8</varname>, <varname>uint16</varname>, <varname>int16</varname>, <varname>uint32</varname>, <varname>int32</varname>, <varname>uint64</varname>, <varname>int64</varname>, <varname>float16</varname>, <varname>float32</varname>, or <varname>float64</varname>. The constructors, and every function taking a pixel type such as <link linkend="raster_reclass"><varname>reclass</varname></link> and <link linkend="raster_slope"><varname>slope</varname></link>, read the name without regard to case, so the name PostGIS raster gives a pixel type carries into them as it stands, and so does the name returned here; the name returned here is the lower-case spelling the RaQuet specification gives a tile's <varname>type</varname> field, for a PostGIS band as for a tile, so a band and a tile of the same type report the same name.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT bandPixelType(ST_AddBand(ST_MakeEmptyRaster(1, 1, 0, 0, 1), '16BSI'));
 -- int16
@@ -1079,6 +1153,51 @@ SELECT atTime(ts2cell '[47c3c@2001-01-01, 47c3c@2001-01-04]',
 -- [47c3c@2001-01-02, 47c3c@2001-01-03]
 </programlisting>
 			</listitem>
+
+			<listitem xml:id="tcell_atStbox">
+				<indexterm significance="normal"><primary><varname>atStbox</varname></primary></indexterm>
+				<indexterm significance="normal"><primary><varname>minusStbox</varname></primary></indexterm>
+				<para>Restrict a temporal QUADBIN, H3 or S2 cell to (the complement of) a spatiotemporal box</para>
+				<programlisting role="syntax" xml:space="preserve" format="linespecific">
+atStbox(tquadbin,stbox,borderInc boolean=true) &#8594; tquadbin
+minusStbox(tquadbin,stbox,borderInc boolean=true) &#8594; tquadbin
+atStbox(th3index,stbox,borderInc boolean=true) &#8594; th3index
+minusStbox(th3index,stbox,borderInc boolean=true) &#8594; th3index
+atStbox(ts2cell,stbox,borderInc boolean=true) &#8594; ts2cell
+minusStbox(ts2cell,stbox,borderInc boolean=true) &#8594; ts2cell
+</programlisting>
+				<para>A cell lies in a box at an instant when its tile, with the boundary points it owns, shares a point with the box. A tile holds its west and north boundaries and its north-west corner, and a tile of the last row its south boundary too, as for <link linkend="tcell_tgeompoint_to_th3"><varname>tquadbin</varname></link>, so a box touching a tile only along its east meridian or its south parallel leaves it out. The box holds its upper borders unless <varname>borderInc</varname> is false. The box has the SRID 4326 of the cell; a box with the time dimension alone restricts the value to its period.</para>
+				<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT asText(atStbox(tquadbin(quadbinTileToCell(0, 0, 1), timestamptz '2001-01-01'),
+  stbox 'SRID=4326;STBOX X((0,10),(10,20))'));
+-- NULL
+SELECT asText(atStbox(tquadbin(quadbinTileToCell(1, 0, 1), timestamptz '2001-01-01'),
+  stbox 'SRID=4326;STBOX X((0,10),(10,20))'));
+-- 4817ffffffffffff@2001-01-01
+SELECT asText(atStbox(tquadbin '[4817ffffffffffff@2001-01-01, 4813ffffffffffff@2001-01-02,
+  4817ffffffffffff@2001-01-03]', stbox 'SRID=4326;STBOX X((10,10),(20,20))'));
+/* {[4817ffffffffffff@2001-01-01, 4817ffffffffffff@2001-01-02),
+   [4817ffffffffffff@2001-01-03]} */
+SELECT asText(minusStbox(tquadbin '[4817ffffffffffff@2001-01-01, 4813ffffffffffff@2001-01-02,
+  4817ffffffffffff@2001-01-03]', stbox 'SRID=4326;STBOX X((10,10),(20,20))'));
+-- {[4813ffffffffffff@2001-01-02, 4813ffffffffffff@2001-01-03)}
+</programlisting>
+				<para>An H3 cell takes a geodetic box, and lies in it at an instant when the cell, with the boundary points it owns, shares a position with the box. The cell is the region its outline bounds, its edges great-circle arcs, holding its north and west sides, as for <link linkend="tcell_tgeompoint_to_th3"><varname>th3index</varname></link>. The box is read on its bounds, the meridians and parallels of its longitudes and latitudes, never on the polygon of its corners, whose edges are great circles that leave the parallels: in the box <varname>X((0,40),(90,50))</varname> the cell around <varname>Point(45 55)</varname> lies inside the polygon of the corners and outside the box. A vertex of the cell lies in the box by its degrees, as a position does, and an edge enters it where its great circle crosses the meridians and parallels of the box, as the path of a <varname>tgeogpoint</varname> between two instants does, so a cell and a temporal geography point travelling along its edges are read alike. The cell itself is read on the geodetic positions of its vertices, which lie up to 5&#183;10<superscript>-15</superscript> degrees from their degrees, and the crossings of an edge with the parallels of the box are computed in floating-point trigonometry: a box whose bound passes that close to a vertex of a cell may be read on either side of it. An S2 cell is read alike, on the outline whose vertices are the corners of its tile of the cube, its edges great-circle arcs, holding its low-i and low-j sides and the corner between them, as for <link linkend="tcell_tgeompoint_to_th3"><varname>ts2cell</varname></link>.</para>
+				<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT asText(atStbox(th3index(h3index '832d5afffffffff', timestamptz '2001-01-01'),
+  stbox 'SRID=4326;GEODSTBOX X((0,40),(90,50))'));
+-- 832d5afffffffff@2001-01-01
+SELECT asText(atStbox(th3index(h3index '8310a5fffffffff', timestamptz '2001-01-01'),
+  stbox 'SRID=4326;GEODSTBOX X((0,40),(90,50))'));
+-- NULL
+SELECT asText(atStbox(ts2cell '47c3c@2001-01-01',
+  stbox 'SRID=4326;GEODSTBOX X((4,51),(5,52))'));
+-- 47c3c@2001-01-01
+SELECT asText(atStbox(ts2cell '47c3c@2001-01-01',
+  stbox 'SRID=4326;GEODSTBOX X((5,51),(6,52))'));
+-- NULL
+</programlisting>
+			</listitem>
 		</itemizedlist>
 	</sect1>
 	<sect1 xml:id="tcell_geo_coverage">
@@ -1130,15 +1249,19 @@ SELECT geoToS2CellSet(geography 'SRID=4326;Point(4.35 50.85)', 10);
 </programlisting>
 			</listitem>
 
-			<listitem xml:id="tcell_ever_eq_set">
+			<listitem xml:id="tcell_ever_always_set">
 				<indexterm significance="normal"><primary><varname>eEqual</varname></primary></indexterm>
-				<para>Return whether a temporal cell trajectory ever takes one of the cells in a cell set</para>
+				<indexterm significance="normal"><primary><varname>aEqual</varname></primary></indexterm>
+				<para>Return whether a temporal cell trajectory ever (always) takes one of the cells in a cell set</para>
 				<programlisting role="syntax" xml:space="preserve" format="linespecific">
 h3indexset ?= th3index → boolean
 quadbinset ?= tquadbin → boolean
 s2cellset ?= ts2cell → boolean
+h3indexset %= th3index → boolean
+quadbinset %= tquadbin → boolean
+s2cellset %= ts2cell → boolean
 </programlisting>
-				<para>Combined with the cell set constructor it answers whether a trip ever passes through a region without materialising the trajectory geometry, a conservative prefilter for the exact <varname>eIntersects</varname>. It rests on a kernel every grid shares.</para>
+				<para>Combined with the cell set constructor, the ever form answers whether a trip ever passes through a region without materialising the trajectory geometry, a conservative prefilter for the exact <varname>eIntersects</varname>, and the always form whether it stays in the region. Both rest on a kernel every grid shares.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT geoToH3IndexSet(geometry 'SRID=4326;Point(4.35 50.85)', 7) ?=
   th3index '871fa4418ffffff@2001-01-01';
@@ -1149,6 +1272,12 @@ SELECT geoToQuadbinSet(geometry 'SRID=4326;Point(4.35 50.85)', 10) ?=
 SELECT geoToS2CellSet(geography 'SRID=4326;Point(4.35 50.85)', 10) ?=
   ts2cell '47c3c3@2001-01-01';
 -- t
+SELECT geoToH3IndexSet(geometry 'SRID=4326;Point(4.35 50.85)', 7) %=
+  th3index '[871fa4418ffffff@2001-01-01, 871fa4418ffffff@2001-01-02]';
+-- t
+SELECT geoToH3IndexSet(geometry 'SRID=4326;Point(4.35 50.85)', 7) %=
+  th3index '[871fa4418ffffff@2001-01-01, 871fa44a8ffffff@2001-01-02]';
+-- f
 </programlisting>
 			</listitem>
 		</itemizedlist>
@@ -1519,6 +1648,29 @@ SELECT ts2cell '47c3c@2001-01-01' ~= ts2cell '47c3c@2001-01-01';
 </programlisting>
 			</listitem>
 
+			<listitem xml:id="tcell_ever_always_overlaps">
+				<indexterm significance="normal"><primary><varname>?&amp;&amp;</varname></primary></indexterm>
+				<indexterm significance="normal"><primary><varname>%&amp;&amp;</varname></primary></indexterm>
+				<para>Ever and always overlaps of a temporal QUADBIN, H3 or S2 cell and a spatiotemporal box</para>
+				<programlisting role="syntax" xml:space="preserve" format="linespecific">
+tquadbin {?&amp;&amp;, %&amp;&amp;} stbox → boolean
+stbox {?&amp;&amp;, %&amp;&amp;} tquadbin → boolean
+th3index {?&amp;&amp;, %&amp;&amp;} stbox → boolean
+stbox {?&amp;&amp;, %&amp;&amp;} th3index → boolean
+ts2cell {?&amp;&amp;, %&amp;&amp;} stbox → boolean
+stbox {?&amp;&amp;, %&amp;&amp;} ts2cell → boolean
+</programlisting>
+				<para>Whether the value lies in a spatiotemporal box at some instant, or at every instant at which it is defined, as <link linkend="ttype_ever_always_overlaps"><varname>?&amp;&amp;</varname> and <varname>%&amp;&amp;</varname></link> state it for the temporal geometries; a cell lies in a box when its tile, its H3 cell or its S2 cell, with the boundary points it owns, shares a point with the box, as <link linkend="tcell_atStbox"><varname>atStbox</varname></link> restricts it.</para>
+				<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT tquadbin '[4817ffffffffffff@2001-01-01, 4813ffffffffffff@2001-01-02]' ?&amp;&amp;
+  stbox 'SRID=4326;STBOX X((10,10),(20,20))';
+-- t
+SELECT tquadbin '[4817ffffffffffff@2001-01-01, 4813ffffffffffff@2001-01-02]' %&amp;&amp;
+  stbox 'SRID=4326;STBOX X((10,10),(20,20))';
+-- f
+</programlisting>
+			</listitem>
+
 			<listitem xml:id="tcell_position">
 				<indexterm significance="normal"><primary><varname>&lt;&lt;</varname></primary></indexterm>
 				<indexterm significance="normal"><primary><varname>&amp;&lt;</varname></primary></indexterm>
@@ -1578,7 +1730,7 @@ SELECT ts2cell '47c3c@2001-01-01' #&gt;&gt; ts2cell '47c4@2001-01-05';
 cellArea(cell) → float
 cellArea(tcell) → tfloat
 </programlisting>
-				<para>A cell area shrinks toward the poles on the QUADBIN grid, as Web-Mercator squares cover progressively less ground at higher latitudes. An H3 or an S2 cell is defined on the sphere, so its area varies only with resolution and with the cell's position in the base solid.</para>
+				<para>A cell area shrinks toward the poles on the QUADBIN grid, as Web-Mercator squares cover progressively less ground at higher latitudes. The first and the last rows of the grid hold every position beyond the latitude limit of Web Mercator, 85.051129 degrees, so their boundary, their box and their area reach the poles, and the cells of a resolution cover the whole sphere: the cell of resolution 0 has the area of the sphere. An H3 or an S2 cell is defined on the sphere, so its area varies only with resolution and with the cell's position in the base solid.</para>
 				<para>The unit is the square metre for every grid, so <varname>cellArea</varname> answers the same quantity whichever grid holds the cell. The h3-pg function <varname>h3_cell_area</varname> answers square kilometres unless asked otherwise, so for an H3 cell <varname>cellArea</varname> answers a million times its default.</para>
 							<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT cellArea(th3index '871fa44a8ffffff@2001-01-01');
@@ -2351,7 +2503,7 @@ SELECT isValidIndex(quadbin '504b5fffffffffff');
 				<programlisting role="syntax" xml:space="preserve" format="linespecific">
 quadbinCellSibling(quadbin,text) → quadbin
 </programlisting>
-				<para><varname>up</varname> / <varname>down</varname> / <varname>left</varname> / <varname>right</varname>. The answer is NULL for a sibling beyond an edge of the grid, which has no cell there: a column does not wrap at the antimeridian and a row does not cross a pole.</para>
+				<para><varname>up</varname> / <varname>down</varname> / <varname>left</varname> / <varname>right</varname>, in any case, as <varname>cell_sibling</varname> of the CARTO reference reads the direction; another direction raises an error. The answer is NULL for a sibling beyond an edge of the grid, which has no cell there: a column does not wrap at the antimeridian and a row does not cross a pole.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT quadbinCellSibling(
   quadbinCellSibling(quadbin '48427fffffffffff', 'right'), 'left')
@@ -2667,8 +2819,8 @@ rasterValue(tgeompoint,rast raster,band integer=1,exclude_nodata_value boolean=t
   resample text='nearest') → tfloat
 rasterValue(tgeompoint,path text,band integer=1) → tfloat
 </programlisting>
-				<para>Reads band <varname>band</varname> along <varname>traj</varname>, taking the value of the pixel each position falls in. A trajectory that states nothing between its instants is read at its instants and answers an instant-set <varname>tfloat</varname>. A trajectory that moves between them passes over the pixels between them, so each segment is traversed pixel by pixel, and it answers a step <varname>tfloat</varname> holding each value from the instant the trip reaches the pixel holding it, a pixel whose corner the trip only clips included. Under an exclusive upper bound, a pixel the trajectory reaches only at its end, holding it for no time, carries no value into the result, so the reads of a trajectory cut at successive half-open periods merge into the read of the whole trajectory. A position outside the raster or over a nodata pixel carries no value and ends the run, so a trip that leaves and re-enters the raster answers one sequence per visit, and <varname>NULL</varname> when it never meets a pixel carrying data. A band whose pixels cannot be read, such as a band stored outside the database in a file that cannot be opened, raises an error rather than reading as a band without values. The form taking <varname>path</varname> reads a raster file on the server, in any format GDAL supports, through GDAL, where PostGIS allows a raster band stored outside the database to be read: <varname>postgis.enable_outdb_rasters</varname> must be on and <varname>postgis.gdal_enabled_drivers</varname> must enable the driver of the file. It answers what the form taking a <varname>raster</varname> answers over the same raster.</para>
-				<para><varname>exclude_nodata_value</varname> and <varname>resample</varname> are those of the PostGIS <varname>ST_Value</varname>: with the first false a position over a nodata pixel keeps the nodata value where it is otherwise dropped, and the second reads the pixel under the position with <varname>nearest</varname> or <varname>bilinear</varname>, named without regard to case. A bilinear value varies within a pixel. Along a segment of a trajectory that moves between its instants it is, over each half-pixel square the segment crosses, a polynomial of degree two in time, so a trajectory read with <varname>bilinear</varname> answers a linear <varname>tfloat</varname> holding the value at the instants of the trajectory, where it crosses the pixel edges and the lines through the pixel centres, and at the extremum each of those pieces reaches, linear between them, as the product of two temporal floats holds its extremum. Its minimum and maximum are those of the value, and it is the value itself where the trajectory moves along a grid axis, over which the value is linear; elsewhere, between the instants it holds, it is the chord of the value. The value jumps across a pixel edge where a pixel read there holds nodata, which takes the value of the pixel the position falls in, and a new sequence then starts at the instant the trajectory crosses the edge.</para>
+				<para>Reads band <varname>band</varname> along <varname>traj</varname>, taking the value of the pixel each position falls in. A trajectory that states nothing between its instants is read at its instants and answers an instant-set <varname>tfloat</varname>. A trajectory that moves between them passes over the pixels between them, so each segment is traversed pixel by pixel, and it answers a step <varname>tfloat</varname> in which each pixel holds exactly the instants whose position lies in it, a pixel holding the grid lines of its own column and row, its west and north sides where the rows grow southward. A crossing falling exactly on a microsecond gives that instant to the pixel holding the line crossed; a crossing between two microseconds leaves the earlier one to the pixel left, and the pixel entered starts after it, so the result is a sequence set wherever a bound is exclusive. A pixel whose corner the trip only clips holds its value over that chord, and a corner the trip passes through exactly gives that instant alone to the pixel the corner belongs to. On a raster whose georeferencing is affine, a PostGIS raster or a raster file, the pixel of a position and the instant of each crossing are decided exactly from the doubles of the positions and of the georeferencing; on a Raquet tile whose width and height are powers of 2, whose pixels are the QUADBIN tiles of that many more zoom levels, they are decided exactly from the bounds of those tiles. Under an exclusive upper bound, a pixel the trajectory reaches only at its end, holding it for no time, carries no value into the result, so the reads of a trajectory cut at successive half-open periods merge into the read of the whole trajectory. A position outside the raster or over a nodata pixel carries no value and ends the run, so a trip that leaves and re-enters the raster answers one sequence per visit, and <varname>NULL</varname> when it never meets a pixel carrying data. A band whose pixels cannot be read, such as a band stored outside the database in a file that cannot be opened, raises an error rather than reading as a band without values. The form taking <varname>path</varname> reads a raster file on the server, in any format GDAL supports, through GDAL, where PostGIS allows a raster band stored outside the database to be read: <varname>postgis.enable_outdb_rasters</varname> must be on and <varname>postgis.gdal_enabled_drivers</varname> must enable the driver of the file. It answers what the form taking a <varname>raster</varname> answers over the same raster.</para>
+				<para><varname>exclude_nodata_value</varname> and <varname>resample</varname> are those of the PostGIS <varname>ST_Value</varname>: with the first false a position over a nodata pixel keeps the nodata value where it is otherwise dropped, and the second reads the pixel under the position with <varname>nearest</varname> or <varname>bilinear</varname>, named without regard to case. A bilinear value varies within a pixel. Along a segment of a trajectory that moves between its instants it is, over each half-pixel square the segment crosses, a polynomial of degree two in time, so a trajectory read with <varname>bilinear</varname> answers a linear <varname>tfloat</varname> holding the value at the instants of the trajectory, where it crosses the pixel edges and the lines through the pixel centres, and at the extremum each of those pieces reaches, linear between them, as the product of two temporal floats holds its extremum. The value at a crossing is the one read on the line at the exact crossing, and the crossing is dated at the microsecond nearest to it, a tie going to the even timestamp, so where the values of the crossings along a grid axis lie on a line, the answer holds none of the crossings between them. Its minimum and maximum are those of the value, and it is the value itself where the trajectory moves along a grid axis, over which the value is linear; elsewhere, between the instants it holds, it is the chord of the value. The value jumps across a pixel edge where a pixel read there holds nodata, which takes the value of the pixel the position falls in, and a new sequence then starts at the instant the trajectory crosses the edge.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 -- Build a 3x3 synthetic elevation raster (SRID 4326, 1 degree pixels)
 WITH rast AS (
@@ -2679,8 +2831,9 @@ WITH rast AS (
     [70.0::float4, 80.0::float4, 90.0::float4]]) AS r )
 SELECT rasterValue(tgeompoint 'SRID=4326;[POINT(0.5 2.5)@2001-01-01,
   POINT(2.5 2.5)@2001-01-02, POINT(0.5 0.5)@2001-01-03]', r)::text FROM rast;
-/* Interp=Step;[10@2001-01-01, 20@2001-01-01 06:00:00, 30@2001-01-01 18:00:00,
-   50@2001-01-02 06:00:00, 70@2001-01-02 18:00:00, 70@2001-01-03] */
+/* Interp=Step;{[10@2001-01-01, 20@2001-01-01 06:00:00, 30@2001-01-01 18:00:00,
+   60@2001-01-02 06:00:00], (50@2001-01-02 06:00:00, 80@2001-01-02 18:00:00],
+   (70@2001-01-02 18:00:00, 70@2001-01-03]} */
 -- A bilinear read reaching its maximum between two pixel centres
 WITH rast AS (
   SELECT ST_SetValues(ST_AddBand( ST_MakeEmptyRaster(2, 2, 0.0, 2.0, 1.0, -1.0, 0.0, 0.0,
@@ -3255,6 +3408,39 @@ GROUP BY t.tripid, t.trip;
 </programlisting>
 			</listitem>
 
+			<listitem xml:id="raster_rasterValueSeries">
+				<indexterm significance="normal"><primary><varname>rasterValue</varname></primary></indexterm>
+				<indexterm significance="normal"><primary><varname>rasterTileValue</varname></primary></indexterm>
+				<para>Sample a raster series along a trajectory</para>
+				<programlisting role="syntax" xml:space="preserve" format="linespecific">
+rasterValue(tgeompoint,rast raster[],validtime tstzspan[],band integer=1) → tfloat
+rasterTileValue(tgeompoint,rast raquet[],validtime tstzspan[]) → tfloat
+</programlisting>
+				<para>A raster that changes in time is a series of rows <varname>(validtime, rast)</varname>, each raster valid over its period, not a temporal raster: a value holding a whole raster at every instant would weigh a raster per instant, and nothing between two rasters interpolates. These forms read a series given as the array of its rasters and the array of their periods, paired one to one: each raster is read over the part of <varname>traj</varname> within its period, as <link linkend="raster_rasterValue"><varname>rasterValue</varname></link> and <link linkend="raster_rasterTileValue"><varname>rasterTileValue</varname></link> read one raster, and the reads are merged in the order of the periods, whatever the order of the arrays. Rows sharing one period are the tiles of one raster in space, read together as <link linkend="raster_rasterTileValueArray"><varname>rasterTileValue</varname></link> reads an array of tiles. Two rows of one place and one period are one tile given twice, which a Raquet file never holds: they are read where they hold one value and raise an error where they hold two, as merging two temporal values that differ at one timestamp does. A part of the trip within no period has no value, as a nodata pixel has none. Two distinct periods that overlap, and arrays of different lengths, raise an error. A query passes the rows meeting the trip, which the indexes on the period and on the extent of the raster select, and gathers them with <varname>array_agg</varname>.</para>
+				<programlisting language="sql" xml:space="preserve" format="linespecific">
+-- A raster of 10 | 20 valid until 06:00 and one of 30 | 40 valid after it,
+-- read along a trip crossing from the western pixel into the eastern one at 12:00
+WITH rast AS (
+  SELECT ST_SetValues(ST_AddBand(ST_MakeEmptyRaster(2, 1, 0.0, 1.0, 1.0, -1.0,
+    0.0, 0.0, 4326), '8BUI'::text, 0::float8, NULL::float8), 1, 1, 1,
+    ARRAY[[10, 20]]::double precision[][]) AS a,
+  ST_SetValues(ST_AddBand(ST_MakeEmptyRaster(2, 1, 0.0, 1.0, 1.0, -1.0,
+    0.0, 0.0, 4326), '8BUI'::text, 0::float8, NULL::float8), 1, 1, 1,
+    ARRAY[[30, 40]]::double precision[][]) AS b )
+SELECT asText(rasterValue(
+  tgeompoint 'SRID=4326;[Point(0.5 0.5)@2001-01-01, Point(1.5 0.5)@2001-01-02]',
+  ARRAY[a, b], ARRAY[tstzspan '[2001-01-01, 2001-01-01 06:00)',
+  tstzspan '[2001-01-01 06:00, 2001-01-02]'])) FROM rast;
+-- Interp=Step;[10@2001-01-01 00:00:00+00, 30@2001-01-01 06:00:00+00,
+--   40@2001-01-01 12:00:00+00, 40@2001-01-02 00:00:00+00]
+-- The rows of a series meeting each trip
+SELECT t.tripid, rasterValue(t.trip, array_agg(s.rast), array_agg(s.validtime))
+FROM trips t JOIN ndvi_series s
+  ON s.validtime &amp;&amp; t.trip::tstzspan AND s.rast::geometry &amp;&amp; t.trip::geometry
+GROUP BY t.tripid, t.trip;
+</programlisting>
+			</listitem>
+
 			<listitem xml:id="raster_rasterTileValueQuadbin">
 				<indexterm significance="normal"><primary><varname>rasterTileValueQuadbin</varname></primary></indexterm>
 				<para>Sample a Raquet raster chip along a trajectory using a QUADBIN cell for georeferencing</para>
@@ -3283,8 +3469,13 @@ JOIN sst_raquet r ON r.block IN (SELECT unnest(getValues(tquadbin(t.trip, 6)))::
 				<programlisting role="syntax" xml:space="preserve" format="linespecific">
 atRasterValue(tgeompoint,rast raster,vspan floatspan,band integer=1) → tgeompoint
 atRasterValue(tgeompoint,path text,vspan floatspan,band integer=1) → tgeompoint
+atRasterValue(tgeompoint,rast raquet,vspan floatspan) → tgeompoint
+atRasterValue(tgeompoint,rast raquet[],vspan floatspan) → tgeompoint
+atRasterValue(tgeompoint,rast raster[],validtime tstzspan[],vspan floatspan,
+  band integer=1) → tgeompoint
+atRasterValue(tgeompoint,rast raquet[],validtime tstzspan[],vspan floatspan) → tgeompoint
 </programlisting>
-				<para>Reads <varname>rasterValue</varname> along <varname>traj</varname> and returns the sub-trajectory restricted to the times when the pixel value lies within <varname>vspan</varname>. Returns <varname>NULL</varname> when no time satisfies the condition. The form taking <varname>path</varname> reads a raster file on the server, as the corresponding form of <link linkend="raster_rasterValue"><varname>rasterValue</varname></link> does.</para>
+				<para>Reads <varname>rasterValue</varname> along <varname>traj</varname> and returns the sub-trajectory restricted to the times when the pixel value lies within <varname>vspan</varname>. Returns <varname>NULL</varname> when no time satisfies the condition. The form taking <varname>path</varname> reads a raster file on the server, as the corresponding form of <link linkend="raster_rasterValue"><varname>rasterValue</varname></link> does. The forms taking a <varname>raquet</varname> tile or an array of tiles read the values <link linkend="raster_rasterTileValue"><varname>rasterTileValue</varname></link> reads, the tile of highest zoom answering where tiles overlap. The forms taking an array of rasters or of tiles and the array of their periods read the series <link linkend="raster_rasterValueSeries"><varname>rasterValue</varname></link> reads.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 WITH rast AS (
   SELECT ST_SetValues(ST_AddBand( ST_MakeEmptyRaster(3, 3, 0.0, 3.0, 1.0, -1.0, 0.0, 0.0,
@@ -3306,8 +3497,13 @@ SELECT asText(atRasterValue(tgeompoint 'SRID=4326;
 				<programlisting role="syntax" xml:space="preserve" format="linespecific">
 minusRasterValue(tgeompoint,rast raster,vspan floatspan,band integer=1) → tgeompoint
 minusRasterValue(tgeompoint,path text,vspan floatspan,band integer=1) → tgeompoint
+minusRasterValue(tgeompoint,rast raquet,vspan floatspan) → tgeompoint
+minusRasterValue(tgeompoint,rast raquet[],vspan floatspan) → tgeompoint
+minusRasterValue(tgeompoint,rast raster[],validtime tstzspan[],vspan floatspan,
+  band integer=1) → tgeompoint
+minusRasterValue(tgeompoint,rast raquet[],validtime tstzspan[],vspan floatspan) → tgeompoint
 </programlisting>
-				<para>The complement of <varname>atRasterValue</varname>: returns the sub-trajectory restricted to the times when the pixel value lies outside <varname>vspan</varname>. Returns <varname>NULL</varname> when the pixel value lies within <varname>vspan</varname> at every time. The form taking <varname>path</varname> reads a raster file on the server, as the corresponding form of <link linkend="raster_rasterValue"><varname>rasterValue</varname></link> does.</para>
+				<para>The complement of <varname>atRasterValue</varname>: returns the sub-trajectory restricted to the times when the pixel value lies outside <varname>vspan</varname>. Returns <varname>NULL</varname> when the pixel value lies within <varname>vspan</varname> at every time. The form taking <varname>path</varname> reads a raster file on the server, as the corresponding form of <link linkend="raster_rasterValue"><varname>rasterValue</varname></link> does. The forms taking a <varname>raquet</varname> tile or an array of tiles read the values <link linkend="raster_rasterTileValue"><varname>rasterTileValue</varname></link> reads, the tile of highest zoom answering where tiles overlap. The forms taking an array of rasters or of tiles and the array of their periods read the series <link linkend="raster_rasterValueSeries"><varname>rasterValue</varname></link> reads.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 -- Keep only the instant whose raster value (10) is below 40
 SELECT asText(minusRasterValue(traj, elev_raster, floatspan '[40, 9999]')) FROM trips,
@@ -3321,8 +3517,13 @@ SELECT asText(minusRasterValue(traj, elev_raster, floatspan '[40, 9999]')) FROM 
 				<programlisting role="syntax" xml:space="preserve" format="linespecific">
 eRasterValue(tgeompoint,rast raster,vspan floatspan,band integer=1) → boolean
 eRasterValue(tgeompoint,path text,vspan floatspan,band integer=1) → boolean
+eRasterValue(tgeompoint,rast raquet,vspan floatspan) → boolean
+eRasterValue(tgeompoint,rast raquet[],vspan floatspan) → boolean
+eRasterValue(tgeompoint,rast raster[],validtime tstzspan[],vspan floatspan,
+  band integer=1) → boolean
+eRasterValue(tgeompoint,rast raquet[],validtime tstzspan[],vspan floatspan) → boolean
 </programlisting>
-				<para>Returns <varname>true</varname> when <varname>traj</varname> ever reads a pixel value within <varname>vspan</varname>, <varname>false</varname> otherwise. Returns <varname>NULL</varname> only when the input is <varname>NULL</varname>. The form taking <varname>path</varname> reads a raster file on the server, as the corresponding form of <link linkend="raster_rasterValue"><varname>rasterValue</varname></link> does.</para>
+				<para>Returns <varname>true</varname> when <varname>traj</varname> ever reads a pixel value within <varname>vspan</varname>, <varname>false</varname> otherwise. Returns <varname>NULL</varname> only when the input is <varname>NULL</varname>. The form taking <varname>path</varname> reads a raster file on the server, as the corresponding form of <link linkend="raster_rasterValue"><varname>rasterValue</varname></link> does. The forms taking a <varname>raquet</varname> tile or an array of tiles read the values <link linkend="raster_rasterTileValue"><varname>rasterTileValue</varname></link> reads, the tile of highest zoom answering where tiles overlap. The forms taking an array of rasters or of tiles and the array of their periods read the series <link linkend="raster_rasterValueSeries"><varname>rasterValue</varname></link> reads.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 -- Trips that ever crossed terrain above 200 m
 SELECT tripid FROM trips,
@@ -3336,8 +3537,13 @@ SELECT tripid FROM trips,
 				<programlisting role="syntax" xml:space="preserve" format="linespecific">
 aRasterValue(tgeompoint,rast raster,vspan floatspan,band integer=1) → boolean
 aRasterValue(tgeompoint,path text,vspan floatspan,band integer=1) → boolean
+aRasterValue(tgeompoint,rast raquet,vspan floatspan) → boolean
+aRasterValue(tgeompoint,rast raquet[],vspan floatspan) → boolean
+aRasterValue(tgeompoint,rast raster[],validtime tstzspan[],vspan floatspan,
+  band integer=1) → boolean
+aRasterValue(tgeompoint,rast raquet[],validtime tstzspan[],vspan floatspan) → boolean
 </programlisting>
-				<para>Returns <varname>true</varname> when every pixel value <varname>traj</varname> reads over the raster lies within <varname>vspan</varname>, <varname>false</varname> when at least one does not. Returns <varname>NULL</varname> only when the input is <varname>NULL</varname>. The form taking <varname>path</varname> reads a raster file on the server, as the corresponding form of <link linkend="raster_rasterValue"><varname>rasterValue</varname></link> does.</para>
+				<para>Returns <varname>true</varname> when every pixel value <varname>traj</varname> reads over the raster lies within <varname>vspan</varname>, <varname>false</varname> when at least one does not. Returns <varname>NULL</varname> only when the input is <varname>NULL</varname>. The form taking <varname>path</varname> reads a raster file on the server, as the corresponding form of <link linkend="raster_rasterValue"><varname>rasterValue</varname></link> does. The forms taking a <varname>raquet</varname> tile or an array of tiles read the values <link linkend="raster_rasterTileValue"><varname>rasterTileValue</varname></link> reads, the tile of highest zoom answering where tiles overlap. The forms taking an array of rasters or of tiles and the array of their periods read the series <link linkend="raster_rasterValueSeries"><varname>rasterValue</varname></link> reads.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 -- Trips that stayed entirely below 100 m elevation
 SELECT tripid FROM trips,

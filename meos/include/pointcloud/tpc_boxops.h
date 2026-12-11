@@ -47,6 +47,7 @@
 extern void tpcbox_expand(const TPCBox *box1, TPCBox *box2);
 
 extern void tstzspan_set_tpcbox(const Span *s, TPCBox *box);
+extern void tstzspanset_set_tpcbox(const SpanSet *ss, TPCBox *box);
 extern void tpointcloudinst_set_tpcbox(const TInstant *inst, TPCBox *box);
 extern void tpointcloudinstarr_set_tpcbox(TInstant **instants, int count,
   bool lower_inc, bool upper_inc, interpType interp, TPCBox *box);
@@ -69,7 +70,29 @@ extern bool boxop_tpointcloud_tpointcloud(const Temporal *temp1,
  * filtering is recovered by the operator's recheck. STBox is
  * typedef'd via meos.h above. */
 extern void tpcbox_set_stbox(const TPCBox *src, STBox *dst);
+extern bool ensure_valid_tpointcloud_tpcbox(const Temporal *temp,
+  const TPCBox *box);
+extern Temporal *tpcpoint_restrict_tpcbox(const Temporal *temp,
+  const TPCBox *box, bool border_inc, bool atfunc);
+extern Temporal *tpcpatch_restrict_tpcbox(const Temporal *temp,
+  const TPCBox *box, bool border_inc, bool atfunc);
+extern Temporal *tpcpatch_restrict_tpcbox_fine(const Temporal *temp,
+  const TPCBox *box, bool border_inc, bool atfunc);
 
 /*****************************************************************************/
+
+extern TPCBox *tpointcloudinst_tpcboxes(const TInstant *inst);
+extern TPCBox *tpointcloudseq_tpcboxes(const TSequence *seq, int *count);
+extern TPCBox *tpointcloudseqset_tpcboxes(const TSequenceSet *ss, int *count);
+extern TPCBox *tpointcloudseq_split_n_tpcboxes(const TSequence *seq, int box_count, int *count);
+extern TPCBox *tpointcloudseqset_split_n_tpcboxes(const TSequenceSet *ss, int box_count, int *count);
+extern TPCBox *tpointcloudseq_split_each_n_tpcboxes(const TSequence *seq, int elem_count, int *count);
+extern TPCBox *tpointcloudseqset_split_each_n_tpcboxes(const TSequenceSet *ss, int elem_count, int *count);
+extern TPCBox *tpointcloud_tpcboxes_intl(const Temporal *temp, int *count);
+extern TPCBox *tpointcloud_split_n_tpcboxes_intl(const Temporal *temp, int box_count, int *count);
+extern TPCBox *tpointcloud_split_each_n_tpcboxes_intl(const Temporal *temp, int elem_count, int *count);
+extern TPCBox *tpointcloud_merge_n_tpcboxes_intl(const Temporal *temp, int box_count, int *count);
+extern TPCBox *tpointcloud_merge_each_n_tpcboxes_intl(const Temporal *temp, int elem_count, int *count);
+extern TPCBox *tpointcloud_merge_query_tpcboxes_intl(const Temporal *temp, const TPCBox *query, int *count);
 
 #endif /* __TPC_BOXOPS_H__ */

@@ -287,9 +287,11 @@ jsonbset_delete_array(const Set *set, text **keys, int count)
 bool *
 jsonbset_exists(const Set *set, const text *key, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
   VALIDATE_JSONBSET(set, NULL); VALIDATE_NOT_NULL(key, NULL);
-  VALIDATE_NOT_NULL(count, NULL);
 
   LiftedFunctionInfo lfinfo;
   memset(&lfinfo, 0, sizeof(LiftedFunctionInfo));
@@ -454,13 +456,16 @@ jsonbset_to_alphanumset(const Set *set, const char *key, MeosType resbasetype,
   memset(&lfinfo, 0, sizeof(LiftedFunctionInfo));
   lfinfo.func = (varfunc) &datum_jsonb_to_alphanum;
   lfinfo.argtype[0] = T_JSONB;
-  lfinfo.numparam = 3;
+  lfinfo.numparam = 4;
   lfinfo.param[0] = PointerGetDatum(key);
   lfinfo.param[1] = resbasetype;
   lfinfo.param[2] = null_handle;
+  lfinfo.param[3] = PointerGetDatum(&lfinfo.resabsent);
   lfinfo.restype = restype;
-  /* Set the error value to test */
+  /* Every number is an answer, so the function states a result with no
+   * value in resabsent */
   lfinfo.reserror = jsonb_to_alphanum_error(resbasetype);
+  lfinfo.reportsabsent = true;
   lfinfo.resnull = null_handle; /* Handle NULL result */
   return lfunc_set(set, &lfinfo);
 }
@@ -782,6 +787,7 @@ jsonbset_insert(const Set *set, text **path_elems, int path_len,
 {
   /* Ensure the validity of the arguments */
   VALIDATE_JSONBSET(set, NULL); VALIDATE_NOT_NULL(path_elems, NULL);
+  VALIDATE_NOT_NULL(newjb, NULL);
   if (! ensure_positive(path_len))
     return NULL;
 
@@ -831,6 +837,10 @@ jsonbset_path_exists_intl(const Set *set, const JsonPath *jp,
   lfinfo.param[1] = PointerGetDatum(vars);
   lfinfo.param[2] = BoolGetDatum(silent);
   lfinfo.param[3] = BoolGetDatum(tz);
+  /* A value whose path raises a suppressed error has no answer and is left
+   * out, as in #jsonbset_path_query_first */
+  lfinfo.reserror = jsonb_to_alphanum_error(T_BOOL);
+  lfinfo.resnull = NULL_DELETE;
   return lfunc_set_bool(set, &lfinfo, count);
 }
 
@@ -853,9 +863,12 @@ bool *
 jsonbset_path_exists(const Set *set, const JsonPath *jp, const Jsonb *vars,
   bool silent, bool tz, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
   VALIDATE_JSONBSET(set, NULL); VALIDATE_NOT_NULL(jp, NULL);
-  VALIDATE_NOT_NULL(vars, NULL); VALIDATE_NOT_NULL(count, NULL);
+  VALIDATE_NOT_NULL(vars, NULL);
   return jsonbset_path_exists_intl(set, jp, vars, silent, tz, count);
 }
 
@@ -892,6 +905,10 @@ jsonbset_path_match_intl(const Set *set, const JsonPath *jp,
   lfinfo.param[1] = PointerGetDatum(vars);
   lfinfo.param[2] = BoolGetDatum(silent);
   lfinfo.param[3] = BoolGetDatum(tz);
+  /* A value whose predicate has no answer is left out, as in
+   * #jsonbset_path_query_first */
+  lfinfo.reserror = jsonb_to_alphanum_error(T_BOOL);
+  lfinfo.resnull = NULL_DELETE;
   return lfunc_set_bool(set, &lfinfo, count);
 }
 
@@ -914,9 +931,12 @@ bool *
 jsonbset_path_match(const Set *set, const JsonPath *jp, const Jsonb *vars,
   bool silent, bool tz, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
   VALIDATE_JSONBSET(set, NULL); VALIDATE_NOT_NULL(jp, NULL);
-  VALIDATE_NOT_NULL(vars, NULL); VALIDATE_NOT_NULL(count, NULL);
+  VALIDATE_NOT_NULL(vars, NULL);
   return jsonbset_path_match_intl(set, jp, vars, silent, tz, count);
 }
 

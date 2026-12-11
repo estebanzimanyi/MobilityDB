@@ -127,6 +127,14 @@
 
 #include "meos_error.h"
 
+/* The functions declared below are the MEOS API, which the MobilityDB
+ * extension exports as libmeos does, so that another extension loaded in the
+ * backend can call them; every other function of the extension stays hidden */
+#if defined(__GNUC__) && ! defined(_WIN32) && ! defined(__CYGWIN__)
+#pragma GCC visibility push(default)
+#endif
+
+
 /*****************************************************************************
  * Type definitions
  *****************************************************************************/
@@ -159,7 +167,9 @@ typedef struct
   uint8 basetype;       /**< span basetype */
   bool lower_inc;       /**< lower bound is inclusive (vs exclusive) */
   bool upper_inc;       /**< upper bound is inclusive (vs exclusive) */
-  char padding[4];      /**< Not used */
+  int16 flags;          /**< Flags, read only on the keys of a multi-entry
+                             index, see #MEOS_FLAG_WHOLE */
+  char padding[2];      /**< Not used */
   Datum lower;          /**< lower bound value */
   Datum upper;          /**< upper bound value */
 } Span;
@@ -426,7 +436,7 @@ extern void rtree_free(RTree *rtree);
 extern int rtree_num_entries(const RTree *rtree);
 extern int64 rtree_mem_size(const RTree *rtree);
 extern int rtree_height(const RTree *rtree);
-extern bool rtree_insert(RTree *rtree, void *box, int64 id);
+extern bool rtree_insert(RTree *rtree, void *bbox, int64 id);
 extern bool rtree_load(RTree *rtree, const void *boxes, const int64 *ids, int count);
 extern bool rtree_insert_temporal(RTree *rtree, const Temporal *temp, int64 id);
 extern bool rtree_insert_temporal_split(RTree *rtree, const Temporal *temp, int64 id, int maxboxes);
@@ -475,7 +485,7 @@ extern void sptree_free(SPTree *sptree);
 extern int sptree_num_entries(const SPTree *sptree);
 extern int64 sptree_mem_size(const SPTree *sptree);
 extern int sptree_height(const SPTree *sptree);
-extern bool sptree_insert(SPTree *sptree, void *box, int64 id);
+extern bool sptree_insert(SPTree *sptree, void *bbox, int64 id);
 extern bool sptree_load(SPTree *sptree, const void *boxes, const int64 *ids, int count);
 extern bool sptree_insert_temporal(SPTree *sptree, const Temporal *temp, int64 id);
 extern bool sptree_insert_temporal_split(SPTree *sptree, const Temporal *temp, int64 id, int maxboxes);
@@ -548,8 +558,6 @@ extern void meos_finalize(void);
 
 extern char *meos_version(size_t *size_out);
 extern char *meos_full_version(size_t *size_out);
-extern char *mobilitydb_version(size_t *size_out);
-extern char *mobilitydb_full_version(size_t *size_out);
 
 /*============================================================================
  * Functions for set and span types
@@ -624,8 +632,11 @@ extern SpanSet *bigint_to_spanset(int64 i);
 extern Set *date_to_set(DateADT d);
 extern Span *date_to_span(DateADT d);
 extern SpanSet *date_to_spanset(DateADT d);
+extern int32 date_to_unix_days(DateADT d);
+extern Set *dateset_origins(const Set *s, const text *zone);
 extern Set *dateset_to_tstzset(const Set *s);
 extern Span *datespan_to_tstzspan(const Span *s);
+extern Set *datespan_weekdays(const Span *s, int weekdays);
 extern SpanSet *datespanset_to_tstzspanset(const SpanSet *ss);
 extern Set *float_to_set(double d);
 extern Span *float_to_span(double d);
@@ -643,17 +654,24 @@ extern Span *intspan_to_bigintspan(const Span *s);
 extern Span *bigintspan_to_intspan(const Span *s);
 extern Span *bigintspan_to_floatspan(const Span *s);
 extern SpanSet *intspanset_to_floatspanset(const SpanSet *ss);
+extern Interval *interval_from_parts(int32 months, int32 days, int64 us);
+extern bool interval_to_parts(const Interval *interv, int32 *months, int32 *days, int64 *us);
 extern Span *set_to_span(const Set *s);
 extern SpanSet *set_to_spanset(const Set *s);
 extern SpanSet *span_to_spanset(const Span *s);
 extern Set *text_to_set(const text *txt);
+extern int64 timestamp_to_unix_us(Timestamp ts);
 extern Set *timestamptz_to_set(TimestampTz t);
 extern Span *timestamptz_to_span(TimestampTz t);
 extern SpanSet *timestamptz_to_spanset(TimestampTz t);
+extern int64 timestamptz_to_unix_ms(TimestampTz t);
 extern int64 timestamptz_to_unix_us(TimestampTz t);
 extern Set *tstzset_to_dateset(const Set *s);
 extern Span *tstzspan_to_datespan(const Span *s);
 extern SpanSet *tstzspanset_to_datespanset(const SpanSet *ss);
+extern DateADT unix_days_to_date(int32 days);
+extern TimestampTz unix_ms_to_timestamptz(int64 ms);
+extern Timestamp unix_us_to_timestamp(int64 us);
 extern TimestampTz unix_us_to_timestamptz(int64 us);
 
 /*****************************************************************************
@@ -748,32 +766,56 @@ extern TimestampTz tstzspanset_upper(const SpanSet *ss);
  * Transformation functions for set and span types
  *****************************************************************************/
 
-extern Set *bigintset_shift_scale(const Set *s, int64 shift, int64 width, bool hasshift, bool haswidth);
-extern Span *bigintspan_shift_scale(const Span *s, int64 shift, int64 width, bool hasshift, bool haswidth);
-extern SpanSet *bigintspanset_shift_scale(const SpanSet *ss, int64 shift, int64 width, bool hasshift, bool haswidth);
-extern Set *dateset_shift_scale(const Set *s, int shift, int width, bool hasshift, bool haswidth);
-extern Span *datespan_shift_scale(const Span *s, int shift, int width, bool hasshift, bool haswidth);
-extern SpanSet *datespanset_shift_scale(const SpanSet *ss, int shift, int width, bool hasshift, bool haswidth);
+extern Set *bigintset_scale(const Set *s, int64 width);
+extern Set *bigintset_shift_scale(const Set *s, int64 shift, int64 width);
+extern Set *bigintset_shift(const Set *s, int64 shift);
+extern Span *bigintspan_scale(const Span *s, int64 width);
+extern Span *bigintspan_shift_scale(const Span *s, int64 shift, int64 width);
+extern Span *bigintspan_shift(const Span *s, int64 shift);
+extern SpanSet *bigintspanset_scale(const SpanSet *ss, int64 width);
+extern SpanSet *bigintspanset_shift_scale(const SpanSet *ss, int64 shift, int64 width);
+extern SpanSet *bigintspanset_shift(const SpanSet *ss, int64 shift);
+extern Set *dateset_scale(const Set *s, int width);
+extern Set *dateset_shift_scale(const Set *s, int shift, int width);
+extern Set *dateset_shift(const Set *s, int shift);
+extern Span *datespan_scale(const Span *s, int width);
+extern Span *datespan_shift_scale(const Span *s, int shift, int width);
+extern Span *datespan_shift(const Span *s, int shift);
+extern SpanSet *datespanset_scale(const SpanSet *ss, int width);
+extern SpanSet *datespanset_shift_scale(const SpanSet *ss, int shift, int width);
+extern SpanSet *datespanset_shift(const SpanSet *ss, int shift);
 extern Set *floatset_ceil(const Set *s);
 extern Set *floatset_degrees(const Set *s, bool normalize);
 extern Set *floatset_floor(const Set *s);
 extern Set *floatset_radians(const Set *s);
-extern Set *floatset_shift_scale(const Set *s, double shift, double width, bool hasshift, bool haswidth);
+extern Set *floatset_scale(const Set *s, double width);
+extern Set *floatset_shift_scale(const Set *s, double shift, double width);
+extern Set *floatset_shift(const Set *s, double shift);
 extern Span *floatspan_ceil(const Span *s);
 extern Span *floatspan_degrees(const Span *s, bool normalize);
 extern Span *floatspan_floor(const Span *s);
 extern Span *floatspan_radians(const Span *s);
 extern Span *floatspan_round(const Span *s, int maxdd);
-extern Span *floatspan_shift_scale(const Span *s, double shift, double width, bool hasshift, bool haswidth);
+extern Span *floatspan_scale(const Span *s, double width);
+extern Span *floatspan_shift_scale(const Span *s, double shift, double width);
+extern Span *floatspan_shift(const Span *s, double shift);
 extern SpanSet *floatspanset_ceil(const SpanSet *ss);
 extern SpanSet *floatspanset_floor(const SpanSet *ss);
 extern SpanSet *floatspanset_degrees(const SpanSet *ss, bool normalize);
 extern SpanSet *floatspanset_radians(const SpanSet *ss);
 extern SpanSet *floatspanset_round(const SpanSet *ss, int maxdd);
-extern SpanSet *floatspanset_shift_scale(const SpanSet *ss, double shift, double width, bool hasshift, bool haswidth);
-extern Set *intset_shift_scale(const Set *s, int shift, int width, bool hasshift, bool haswidth);
-extern Span *intspan_shift_scale(const Span *s, int shift, int width, bool hasshift, bool haswidth);
-extern SpanSet *intspanset_shift_scale(const SpanSet *ss, int shift, int width, bool hasshift, bool haswidth);
+extern SpanSet *floatspanset_scale(const SpanSet *ss, double width);
+extern SpanSet *floatspanset_shift_scale(const SpanSet *ss, double shift, double width);
+extern SpanSet *floatspanset_shift(const SpanSet *ss, double shift);
+extern Set *intset_scale(const Set *s, int width);
+extern Set *intset_shift_scale(const Set *s, int shift, int width);
+extern Set *intset_shift(const Set *s, int shift);
+extern Span *intspan_scale(const Span *s, int width);
+extern Span *intspan_shift_scale(const Span *s, int shift, int width);
+extern Span *intspan_shift(const Span *s, int shift);
+extern SpanSet *intspanset_scale(const SpanSet *ss, int width);
+extern SpanSet *intspanset_shift_scale(const SpanSet *ss, int shift, int width);
+extern SpanSet *intspanset_shift(const SpanSet *ss, int shift);
 extern Span *tstzspan_expand(const Span *s, const Interval *interv);
 extern Set *set_round(const Set *s, int maxdd);
 extern Set *textcat_text_textset(const text *txt, const Set *s);
@@ -831,9 +873,15 @@ extern uint8_t *spanset_sortkey(const SpanSet *ss, size_t *size);
 /* Split functions */
 
 extern Span *set_spans(const Set *s, int *count);
+extern Span *set_merge_each_n_spans(const Set *s, int elems_per_span, int *count);
+extern Span *set_merge_n_spans(const Set *s, int span_count, int *count);
+extern Span *set_merge_query_spans(const Set *s, const Span *query, int *count);
 extern Span *set_split_each_n_spans(const Set *s, int elems_per_span, int *count);
 extern Span *set_split_n_spans(const Set *s, int span_count, int *count);
 extern Span *spanset_spans(const SpanSet *ss, int *count);
+extern Span *spanset_merge_each_n_spans(const SpanSet *ss, int elems_per_span, int *count);
+extern Span *spanset_merge_n_spans(const SpanSet *ss, int span_count, int *count);
+extern Span *spanset_merge_query_spans(const SpanSet *ss, const Span *query, int *count);
 extern Span *spanset_split_each_n_spans(const SpanSet *ss, int elems_per_span, int *count);
 extern Span *spanset_split_n_spans(const SpanSet *ss, int span_count, int *count);
 
@@ -1086,12 +1134,15 @@ extern Set *intersection_set_date(const Set *s, DateADT d);
 extern Set *intersection_set_float(const Set *s, double d);
 extern Set *intersection_set_int(const Set *s, int i);
 extern Set *intersection_set_set(const Set *s1, const Set *s2);
+extern SpanSet *intersection_set_span(const Set *set, const Span *s);
+extern SpanSet *intersection_set_spanset(const Set *set, const SpanSet *ss);
 extern Set *intersection_set_text(const Set *s, const text *txt);
 extern Set *intersection_set_timestamptz(const Set *s, TimestampTz t);
 extern Span *intersection_span_bigint(const Span *s, int64 i);
 extern Span *intersection_span_date(const Span *s, DateADT d);
 extern Span *intersection_span_float(const Span *s, double d);
 extern Span *intersection_span_int(const Span *s, int i);
+extern SpanSet *intersection_span_set(const Span *s, const Set *set);
 extern Span *intersection_span_span(const Span *s1, const Span *s2);
 extern SpanSet *intersection_span_spanset(const Span *s, const SpanSet *ss);
 extern Span *intersection_span_timestamptz(const Span *s, TimestampTz t);
@@ -1099,6 +1150,7 @@ extern SpanSet *intersection_spanset_bigint(const SpanSet *ss, int64 i);
 extern SpanSet *intersection_spanset_date(const SpanSet *ss, DateADT d);
 extern SpanSet *intersection_spanset_float(const SpanSet *ss, double d);
 extern SpanSet *intersection_spanset_int(const SpanSet *ss, int i);
+extern SpanSet *intersection_spanset_set(const SpanSet *ss, const Set *set);
 extern SpanSet *intersection_spanset_span(const SpanSet *ss, const Span *s);
 extern SpanSet *intersection_spanset_spanset(const SpanSet *ss1, const SpanSet *ss2);
 extern SpanSet *intersection_spanset_timestamptz(const SpanSet *ss, TimestampTz t);
@@ -1123,12 +1175,15 @@ extern Set *minus_set_date(const Set *s, DateADT d);
 extern Set *minus_set_float(const Set *s, double d);
 extern Set *minus_set_int(const Set *s, int i);
 extern Set *minus_set_set(const Set *s1, const Set *s2);
+extern SpanSet *minus_set_span(const Set *set, const Span *s);
+extern SpanSet *minus_set_spanset(const Set *set, const SpanSet *ss);
 extern Set *minus_set_text(const Set *s, const text *txt);
 extern Set *minus_set_timestamptz(const Set *s, TimestampTz t);
 extern SpanSet *minus_span_bigint(const Span *s, int64 i);
 extern SpanSet *minus_span_date(const Span *s, DateADT d);
 extern SpanSet *minus_span_float(const Span *s, double d);
 extern SpanSet *minus_span_int(const Span *s, int i);
+extern SpanSet *minus_span_set(const Span *s, const Set *set);
 extern SpanSet *minus_span_span(const Span *s1, const Span *s2);
 extern SpanSet *minus_span_spanset(const Span *s, const SpanSet *ss);
 extern SpanSet *minus_span_timestamptz(const Span *s, TimestampTz t);
@@ -1136,6 +1191,7 @@ extern SpanSet *minus_spanset_bigint(const SpanSet *ss, int64 i);
 extern SpanSet *minus_spanset_date(const SpanSet *ss, DateADT d);
 extern SpanSet *minus_spanset_float(const SpanSet *ss, double d);
 extern SpanSet *minus_spanset_int(const SpanSet *ss, int i);
+extern SpanSet *minus_spanset_set(const SpanSet *ss, const Set *set);
 extern SpanSet *minus_spanset_span(const SpanSet *ss, const Span *s);
 extern SpanSet *minus_spanset_spanset(const SpanSet *ss1, const SpanSet *ss2);
 extern SpanSet *minus_spanset_timestamptz(const SpanSet *ss, TimestampTz t);
@@ -1160,12 +1216,15 @@ extern Set *union_set_date(const Set *s, DateADT d);
 extern Set *union_set_float(const Set *s, double d);
 extern Set *union_set_int(const Set *s, int i);
 extern Set *union_set_set(const Set *s1, const Set *s2);
+extern SpanSet *union_set_span(const Set *set, const Span *s);
+extern SpanSet *union_set_spanset(const Set *set, const SpanSet *ss);
 extern Set *union_set_text(const Set *s, const text *txt);
 extern Set *union_set_timestamptz(const Set *s, TimestampTz t);
 extern SpanSet *union_span_bigint(const Span *s, int64 i);
 extern SpanSet *union_span_date(const Span *s, DateADT d);
 extern SpanSet *union_span_float(const Span *s, double d);
 extern SpanSet *union_span_int(const Span *s, int i);
+extern SpanSet *union_span_set(const Span *s, const Set *set);
 extern SpanSet *union_span_span(const Span *s1, const Span *s2);
 extern SpanSet *union_span_spanset(const Span *s, const SpanSet *ss);
 extern SpanSet *union_span_timestamptz(const Span *s, TimestampTz t);
@@ -1173,6 +1232,7 @@ extern SpanSet *union_spanset_bigint(const SpanSet *ss, int64 i);
 extern SpanSet *union_spanset_date(const SpanSet *ss, DateADT d);
 extern SpanSet *union_spanset_float(const SpanSet *ss, double d);
 extern SpanSet *union_spanset_int(const SpanSet *ss, int i);
+extern SpanSet *union_spanset_set(const SpanSet *ss, const Set *set);
 extern SpanSet *union_spanset_span(const SpanSet *ss, const Span *s);
 extern SpanSet *union_spanset_spanset(const SpanSet *ss1, const SpanSet *ss2);
 extern SpanSet *union_spanset_timestamptz(const SpanSet *ss, TimestampTz t);
@@ -1186,18 +1246,26 @@ extern SpanSet *union_timestamptz_spanset(TimestampTz t, SpanSet *ss);
  *****************************************************************************/
 
 extern int64 distance_bigintset_bigintset(const Set *s1, const Set *s2);
+extern int64 distance_bigintset_bigintspan(const Set *set, const Span *s);
+extern int64 distance_bigintset_bigintspanset(const Set *set, const SpanSet *ss);
 extern int64 distance_bigintspan_bigintspan(const Span *s1, const Span *s2);
 extern int64 distance_bigintspanset_bigintspan(const SpanSet *ss, const Span *s);
 extern int64 distance_bigintspanset_bigintspanset(const SpanSet *ss1, const SpanSet *ss2);
 extern int distance_dateset_dateset(const Set *s1, const Set *s2);
+extern int distance_dateset_datespan(const Set *set, const Span *s);
+extern int distance_dateset_datespanset(const Set *set, const SpanSet *ss);
 extern int distance_datespan_datespan(const Span *s1, const Span *s2);
 extern int distance_datespanset_datespan(const SpanSet *ss, const Span *s);
 extern int distance_datespanset_datespanset(const SpanSet *ss1, const SpanSet *ss2);
 extern double distance_floatset_floatset(const Set *s1, const Set *s2);
+extern double distance_floatset_floatspan(const Set *set, const Span *s);
+extern double distance_floatset_floatspanset(const Set *set, const SpanSet *ss);
 extern double distance_floatspan_floatspan(const Span *s1, const Span *s2);
 extern double distance_floatspanset_floatspan(const SpanSet *ss, const Span *s);
 extern double distance_floatspanset_floatspanset(const SpanSet *ss1, const SpanSet *ss2);
 extern int distance_intset_intset(const Set *s1, const Set *s2);
+extern int distance_intset_intspan(const Set *set, const Span *s);
+extern int distance_intset_intspanset(const Set *set, const SpanSet *ss);
 extern int distance_intspan_intspan(const Span *s1, const Span *s2);
 extern int distance_intspanset_intspan(const SpanSet *ss, const Span *s);
 extern int distance_intspanset_intspanset(const SpanSet *ss1, const SpanSet *ss2);
@@ -1217,6 +1285,8 @@ extern double distance_spanset_float(const SpanSet *ss, double d);
 extern int distance_spanset_int(const SpanSet *ss, int i);
 extern Interval *distance_spanset_timestamptz(const SpanSet *ss, TimestampTz t);
 extern Interval *distance_tstzset_tstzset(const Set *s1, const Set *s2);
+extern Interval *distance_tstzset_tstzspan(const Set *set, const Span *s);
+extern Interval *distance_tstzset_tstzspanset(const Set *set, const SpanSet *ss);
 extern Interval *distance_tstzspan_tstzspan(const Span *s1, const Span *s2);
 extern Interval *distance_tstzspanset_tstzspan(const SpanSet *ss, const Span *s);
 extern Interval *distance_tstzspanset_tstzspanset(const SpanSet *ss1, const SpanSet *ss2);
@@ -1284,12 +1354,12 @@ extern Span *tstzspanset_bins(const SpanSet *ss, const Interval *duration, Times
  * Input and output functions for box types
  *****************************************************************************/
 
-extern char *tbox_as_hexwkb(const TBox *box, uint8_t variant, size_t *size_out);
-extern uint8_t *tbox_as_wkb(const TBox *box, uint8_t variant, size_t *size_out);
+extern char *tbox_as_hexwkb(const TBox *bbox, uint8_t variant, size_t *size_out);
+extern uint8_t *tbox_as_wkb(const TBox *bbox, uint8_t variant, size_t *size_out);
 extern TBox *tbox_from_hexwkb(const char *hexwkb);
 extern TBox *tbox_from_wkb(const uint8_t *wkb, size_t size);
 extern TBox *tbox_in(const char *str);
-extern char *tbox_out(const TBox *box, int maxdd, size_t *size_out);
+extern char *tbox_out(const TBox *bbox, int maxdd, size_t *size_out);
 
 /*****************************************************************************
  * Constructor functions for box types
@@ -1303,7 +1373,7 @@ extern TBox *int_tstzspan_to_tbox(int i, const Span *s);
 extern TBox *bigint_tstzspan_to_tbox(int64 i, const Span *s);
 extern TBox *numspan_tstzspan_to_tbox(const Span *s, const Span *p);
 extern TBox *numspan_timestamptz_to_tbox(const Span *span, TimestampTz t);
-extern TBox *tbox_copy(const TBox *box);
+extern TBox *tbox_copy(const TBox *bbox);
 extern TBox *tbox_make(const Span *s, const Span *p);
 
 /*****************************************************************************
@@ -1316,50 +1386,57 @@ extern TBox *bigint_to_tbox(int64 i);
 extern TBox *set_to_tbox(const Set *s);
 extern TBox *span_to_tbox(const Span *s);
 extern TBox *spanset_to_tbox(const SpanSet *ss);
-extern Span *tbox_to_intspan(const TBox *box);
-extern Span *tbox_to_bigintspan(const TBox *box);
-extern Span *tbox_to_floatspan(const TBox *box);
-extern Span *tbox_to_tstzspan(const TBox *box);
+extern Span *tbox_to_intspan(const TBox *bbox);
+extern Span *tbox_to_bigintspan(const TBox *bbox);
+extern Span *tbox_to_floatspan(const TBox *bbox);
+extern Span *tbox_to_span(const TBox *bbox);
+extern Span *tbox_to_tstzspan(const TBox *bbox);
 extern TBox *timestamptz_to_tbox(TimestampTz t);
 
 /*****************************************************************************
  * Accessor functions for box types
  *****************************************************************************/
 
-extern uint32 tbox_hash(const TBox *box);
-extern uint64 tbox_hash_extended(const TBox *box, uint64 seed);
-extern bool tbox_hast(const TBox *box);
-extern bool tbox_hasx(const TBox *box);
-extern bool tbox_tmax(const TBox *box, TimestampTz *result);
-extern bool tbox_tmax_inc(const TBox *box, bool *result);
-extern bool tbox_tmin(const TBox *box, TimestampTz *result);
-extern bool tbox_tmin_inc(const TBox *box, bool *result);
-extern bool tbox_xmax(const TBox *box, double *result);
-extern bool tbox_xmax_inc(const TBox *box, bool *result);
-extern bool tbox_xmin(const TBox *box, double *result);
-extern bool tbox_xmin_inc(const TBox *box, bool *result);
-extern bool tboxfloat_xmax(const TBox *box, double *result);
-extern bool tboxfloat_xmin(const TBox *box, double *result);
-extern bool tboxint_xmax(const TBox *box, int *result);
-extern bool tboxbigint_xmax(const TBox *box, int64 *result);
-extern bool tboxint_xmin(const TBox *box, int *result);
-extern bool tboxbigint_xmin(const TBox *box, int64 *result);
+extern uint32 tbox_hash(const TBox *bbox);
+extern uint64 tbox_hash_extended(const TBox *bbox, uint64 seed);
+extern bool tbox_hast(const TBox *bbox);
+extern bool tbox_hasx(const TBox *bbox);
+extern bool tbox_tmax(const TBox *bbox, TimestampTz *result);
+extern bool tbox_tmax_inc(const TBox *bbox, bool *result);
+extern bool tbox_tmin(const TBox *bbox, TimestampTz *result);
+extern bool tbox_tmin_inc(const TBox *bbox, bool *result);
+extern bool tbox_xmax(const TBox *bbox, double *result);
+extern bool tbox_xmax_inc(const TBox *bbox, bool *result);
+extern bool tbox_xmin(const TBox *bbox, double *result);
+extern bool tbox_xmin_inc(const TBox *bbox, bool *result);
+extern bool tboxfloat_xmax(const TBox *bbox, double *result);
+extern bool tboxfloat_xmin(const TBox *bbox, double *result);
+extern bool tboxint_xmax(const TBox *bbox, int *result);
+extern bool tboxbigint_xmax(const TBox *bbox, int64 *result);
+extern bool tboxint_xmin(const TBox *bbox, int *result);
+extern bool tboxbigint_xmin(const TBox *bbox, int64 *result);
 
 /*****************************************************************************
  * Transformation functions for box types
  *****************************************************************************/
 
-extern TBox *tfloatbox_expand(const TBox *box, double d);
-extern TBox *tintbox_expand(const TBox *box, int i);
-extern TBox *tbox_expand_time(const TBox *box, const Interval *interv);
-extern TBox *tbox_round(const TBox *box, int maxdd);
-extern TBox *tfloatbox_shift_scale(const TBox *box, double shift, double width, bool hasshift, bool haswidth);
-extern TBox *tintbox_shift_scale(const TBox *box, int shift, int width, bool hasshift, bool haswidth);
-extern TBox *tbox_scale_time(const TBox *box, const Interval *duration);
-extern TBox *tbox_shift_scale_time(const TBox *box, const Interval *shift, const Interval *duration);
-extern TBox *tbox_shift_time(const TBox *box, const Interval *shift);
-extern TBox *tbigintbox_expand(const TBox *box, int64 i);
-extern TBox *tbigintbox_shift_scale(const TBox *box, int64 shift, int64 width, bool hasshift, bool haswidth);
+extern TBox *tfloatbox_expand(const TBox *bbox, double d);
+extern TBox *tintbox_expand(const TBox *bbox, int i);
+extern TBox *tbox_expand_time(const TBox *bbox, const Interval *interv);
+extern TBox *tbox_round(const TBox *bbox, int maxdd);
+extern TBox *tfloatbox_scale_value(const TBox *bbox, double width);
+extern TBox *tfloatbox_shift_scale_value(const TBox *bbox, double shift, double width);
+extern TBox *tfloatbox_shift_value(const TBox *bbox, double shift);
+extern TBox *tintbox_scale_value(const TBox *bbox, int width);
+extern TBox *tintbox_shift_scale_value(const TBox *bbox, int shift, int width);
+extern TBox *tintbox_shift_value(const TBox *bbox, int shift);
+extern TBox *tbox_scale_time(const TBox *bbox, const Interval *duration);
+extern TBox *tbox_shift_scale_time(const TBox *bbox, const Interval *shift, const Interval *duration);
+extern TBox *tbox_shift_time(const TBox *bbox, const Interval *shift);
+extern TBox *tbigintbox_expand(const TBox *bbox, int64 i);
+extern TBox *tbigintbox_scale_value(const TBox *bbox, int64 width);
+extern TBox *tbigintbox_shift_scale_value(const TBox *bbox, int64 shift, int64 width);
+extern TBox *tbigintbox_shift_value(const TBox *bbox, int64 shift);
 
 /*****************************************************************************
  * Set functions for box types
@@ -1397,47 +1474,75 @@ extern bool right_tbox_tbox(const TBox *box1, const TBox *box2);
 
 /* Topological functions for a span and a temporal box */
 
-extern bool adjacent_numspan_tbox(const Span *s, const TBox *box);
-extern bool adjacent_tbox_numspan(const TBox *box, const Span *s);
-extern bool adjacent_tbox_tstzspan(const TBox *box, const Span *s);
-extern bool adjacent_tstzspan_tbox(const Span *s, const TBox *box);
-extern bool contained_numspan_tbox(const Span *s, const TBox *box);
-extern bool contained_tbox_numspan(const TBox *box, const Span *s);
-extern bool contained_tbox_tstzspan(const TBox *box, const Span *s);
-extern bool contained_tstzspan_tbox(const Span *s, const TBox *box);
-extern bool contains_numspan_tbox(const Span *s, const TBox *box);
-extern bool contains_tbox_numspan(const TBox *box, const Span *s);
-extern bool contains_tbox_tstzspan(const TBox *box, const Span *s);
-extern bool contains_tstzspan_tbox(const Span *s, const TBox *box);
-extern bool overlaps_numspan_tbox(const Span *s, const TBox *box);
-extern bool overlaps_tbox_numspan(const TBox *box, const Span *s);
-extern bool overlaps_tbox_tstzspan(const TBox *box, const Span *s);
-extern bool overlaps_tstzspan_tbox(const Span *s, const TBox *box);
-extern bool same_numspan_tbox(const Span *s, const TBox *box);
-extern bool same_tbox_numspan(const TBox *box, const Span *s);
-extern bool same_tbox_tstzspan(const TBox *box, const Span *s);
-extern bool same_tstzspan_tbox(const Span *s, const TBox *box);
+extern bool adjacent_numspan_tbox(const Span *s, const TBox *bbox);
+extern bool adjacent_tbox_numspan(const TBox *bbox, const Span *s);
+extern bool adjacent_tbox_tstzspan(const TBox *bbox, const Span *s);
+extern bool adjacent_tstzspan_tbox(const Span *s, const TBox *bbox);
+extern bool contained_numspan_tbox(const Span *s, const TBox *bbox);
+extern bool contained_tbox_numspan(const TBox *bbox, const Span *s);
+extern bool contained_tbox_tstzspan(const TBox *bbox, const Span *s);
+extern bool contained_tstzspan_tbox(const Span *s, const TBox *bbox);
+extern bool contains_numspan_tbox(const Span *s, const TBox *bbox);
+extern bool contains_tbox_numspan(const TBox *bbox, const Span *s);
+extern bool contains_tbox_tstzspan(const TBox *bbox, const Span *s);
+extern bool contains_tstzspan_tbox(const Span *s, const TBox *bbox);
+extern bool overlaps_numspan_tbox(const Span *s, const TBox *bbox);
+extern bool overlaps_tbox_numspan(const TBox *bbox, const Span *s);
+extern bool overlaps_tbox_tstzspan(const TBox *bbox, const Span *s);
+extern bool overlaps_tstzspan_tbox(const Span *s, const TBox *bbox);
+extern bool same_numspan_tbox(const Span *s, const TBox *bbox);
+extern bool same_tbox_numspan(const TBox *bbox, const Span *s);
+extern bool same_tbox_tstzspan(const TBox *bbox, const Span *s);
+extern bool same_tstzspan_tbox(const Span *s, const TBox *bbox);
 
 /*****************************************************************************/
 
 /* Position functions for a span and a temporal box */
 
-extern bool after_tbox_tstzspan(const TBox *box, const Span *s);
-extern bool after_tstzspan_tbox(const Span *s, const TBox *box);
-extern bool before_tbox_tstzspan(const TBox *box, const Span *s);
-extern bool before_tstzspan_tbox(const Span *s, const TBox *box);
-extern bool left_numspan_tbox(const Span *s, const TBox *box);
-extern bool left_tbox_numspan(const TBox *box, const Span *s);
-extern bool overafter_tbox_tstzspan(const TBox *box, const Span *s);
-extern bool overafter_tstzspan_tbox(const Span *s, const TBox *box);
-extern bool overbefore_tbox_tstzspan(const TBox *box, const Span *s);
-extern bool overbefore_tstzspan_tbox(const Span *s, const TBox *box);
-extern bool overleft_numspan_tbox(const Span *s, const TBox *box);
-extern bool overleft_tbox_numspan(const TBox *box, const Span *s);
-extern bool overright_numspan_tbox(const Span *s, const TBox *box);
-extern bool overright_tbox_numspan(const TBox *box, const Span *s);
-extern bool right_numspan_tbox(const Span *s, const TBox *box);
-extern bool right_tbox_numspan(const TBox *box, const Span *s);
+extern bool after_tbox_tstzspan(const TBox *bbox, const Span *s);
+extern bool after_tstzspan_tbox(const Span *s, const TBox *bbox);
+extern bool before_tbox_tstzspan(const TBox *bbox, const Span *s);
+extern bool before_tstzspan_tbox(const Span *s, const TBox *bbox);
+extern bool left_numspan_tbox(const Span *s, const TBox *bbox);
+extern bool left_tbox_numspan(const TBox *bbox, const Span *s);
+extern bool overafter_tbox_tstzspan(const TBox *bbox, const Span *s);
+extern bool overafter_tstzspan_tbox(const Span *s, const TBox *bbox);
+extern bool overbefore_tbox_tstzspan(const TBox *bbox, const Span *s);
+extern bool overbefore_tstzspan_tbox(const Span *s, const TBox *bbox);
+extern bool overleft_numspan_tbox(const Span *s, const TBox *bbox);
+extern bool overleft_tbox_numspan(const TBox *bbox, const Span *s);
+extern bool overright_numspan_tbox(const Span *s, const TBox *bbox);
+extern bool overright_tbox_numspan(const TBox *bbox, const Span *s);
+extern bool right_numspan_tbox(const Span *s, const TBox *bbox);
+extern bool right_tbox_numspan(const TBox *bbox, const Span *s);
+
+/*****************************************************************************/
+
+/* Topological functions for a span set and a temporal box */
+
+extern bool adjacent_tbox_tstzspanset(const TBox *bbox, const SpanSet *ss);
+extern bool adjacent_tstzspanset_tbox(const SpanSet *ss, const TBox *bbox);
+extern bool contained_tbox_tstzspanset(const TBox *bbox, const SpanSet *ss);
+extern bool contained_tstzspanset_tbox(const SpanSet *ss, const TBox *bbox);
+extern bool contains_tbox_tstzspanset(const TBox *bbox, const SpanSet *ss);
+extern bool contains_tstzspanset_tbox(const SpanSet *ss, const TBox *bbox);
+extern bool overlaps_tbox_tstzspanset(const TBox *bbox, const SpanSet *ss);
+extern bool overlaps_tstzspanset_tbox(const SpanSet *ss, const TBox *bbox);
+extern bool same_tbox_tstzspanset(const TBox *bbox, const SpanSet *ss);
+extern bool same_tstzspanset_tbox(const SpanSet *ss, const TBox *bbox);
+
+/*****************************************************************************/
+
+/* Position functions for a span set and a temporal box */
+
+extern bool after_tbox_tstzspanset(const TBox *bbox, const SpanSet *ss);
+extern bool after_tstzspanset_tbox(const SpanSet *ss, const TBox *bbox);
+extern bool before_tbox_tstzspanset(const TBox *bbox, const SpanSet *ss);
+extern bool before_tstzspanset_tbox(const SpanSet *ss, const TBox *bbox);
+extern bool overafter_tbox_tstzspanset(const TBox *bbox, const SpanSet *ss);
+extern bool overafter_tstzspanset_tbox(const SpanSet *ss, const TBox *bbox);
+extern bool overbefore_tbox_tstzspanset(const TBox *bbox, const SpanSet *ss);
+extern bool overbefore_tstzspanset_tbox(const SpanSet *ss, const TBox *bbox);
 
 /*****************************************************************************
  * Comparison functions for box types
@@ -1450,7 +1555,7 @@ extern bool tbox_gt(const TBox *box1, const TBox *box2);
 extern bool tbox_le(const TBox *box1, const TBox *box2);
 extern bool tbox_lt(const TBox *box1, const TBox *box2);
 extern bool tbox_ne(const TBox *box1, const TBox *box2);
-extern uint8_t *tbox_sortkey(const TBox *box, size_t *size);
+extern uint8_t *tbox_sortkey(const TBox *bbox, size_t *size);
 
 /*===========================================================================*
  * Functions for temporal types
@@ -1463,7 +1568,7 @@ extern uint8_t *tbox_sortkey(const TBox *box, size_t *size);
 extern Temporal *tbool_from_mfjson(const char *str);
 extern Temporal *tbool_in(const char *str);
 extern char *temporal_as_hexwkb(const Temporal *temp, uint8_t variant, size_t *size_out);
-extern char *temporal_as_mfjson(const Temporal *temp, int option, int flags, int precision, const char *srs, size_t *size_out);
+extern char *temporal_as_mfjson(const Temporal *temp, int option, int flags, int maxdd, const char *srs, size_t *size_out);
 extern uint8_t *temporal_as_wkb(const Temporal *temp, uint8_t variant, size_t *size_out);
 extern uint8_t wkb_variant_from_endian(const char *endian);
 extern const char *interptype_name(interpType interp);
@@ -1471,6 +1576,7 @@ extern interpType interptype_from_string(const char *str);
 extern Temporal *temporal_from_hexwkb(const char *hexwkb);
 extern Temporal *temporal_from_wkb(const uint8_t *wkb, size_t size);
 extern char *temporal_out(const Temporal *temp, int maxdd, size_t *size_out);
+extern char **temparr_out(const Temporal **temparr, int count, int maxdd);
 extern Temporal *tfloat_from_mfjson(const char *str);
 extern Temporal *tfloat_in(const char *str);
 extern Temporal *tint_from_mfjson(const char *str);
@@ -1556,7 +1662,8 @@ extern TInstant *temporal_min_instant(const Temporal *temp);
 extern int temporal_num_instants(const Temporal *temp);
 extern int temporal_num_sequences(const Temporal *temp);
 extern int temporal_num_timestamps(const Temporal *temp);
-extern TSequenceSet *temporal_segm_duration(const Temporal *temp, const Interval *duration, bool atleast, bool strict);
+extern TSequenceSet *temporal_segment_max_duration(const Temporal *temp, const Interval *duration, bool strict);
+extern TSequenceSet *temporal_segment_min_duration(const Temporal *temp, const Interval *duration, bool strict);
 extern TSequence **temporal_segments(const Temporal *temp, int *count);
 extern TSequence *temporal_sequence_n(const Temporal *temp, int i);
 extern TSequence **temporal_sequences(const Temporal *temp, int *count);
@@ -1620,6 +1727,10 @@ extern SpanSet **ttext_unnest(const Temporal *temp, text ***values, int *count);
 extern double float_degrees(double value, bool normalize);
 extern double float_round(double d, int maxdd);
 extern Temporal **temparr_round(const Temporal **temparr, int count, int maxdd);
+extern Temporal *temporal_occurrence(const Temporal *temp, TimestampTz reference, TimestampTz origin);
+extern Set *temporal_occurrence_origins(const Temporal *temp, TimestampTz reference, const Set *origins, const Span *s);
+extern Temporal **temporal_occurrences(const Temporal *temp, TimestampTz reference, const Set *origins, const Span *s, TimestampTz **occ_origins, int *count);
+extern double temporal_occurrences_rows(double origins, double origins_length, double duration, const Span *s);
 extern Temporal *temporal_round(const Temporal *temp, int maxdd);
 extern Temporal *temporal_scale_time(const Temporal *temp, const Interval *duration);
 extern Temporal *temporal_set_interp(const Temporal *temp, interpType interp);
@@ -1687,10 +1798,10 @@ extern Temporal *tint_at_value(const Temporal *temp, int i);
 extern Temporal *tint_minus_value(const Temporal *temp, int i);
 extern Temporal *tnumber_at_span(const Temporal *temp, const Span *span);
 extern Temporal *tnumber_at_spanset(const Temporal *temp, const SpanSet *ss);
-extern Temporal *tnumber_at_tbox(const Temporal *temp, const TBox *box);
+extern Temporal *tnumber_at_tbox(const Temporal *temp, const TBox *bbox);
 extern Temporal *tnumber_minus_span(const Temporal *temp, const Span *span);
 extern Temporal *tnumber_minus_spanset(const Temporal *temp, const SpanSet *ss);
-extern Temporal *tnumber_minus_tbox(const Temporal *temp, const TBox *box);
+extern Temporal *tnumber_minus_tbox(const Temporal *temp, const TBox *bbox);
 extern Temporal *ttext_at_value(const Temporal *temp, text *txt);
 extern Temporal *ttext_minus_value(const Temporal *temp, text *txt);
 
@@ -1771,6 +1882,13 @@ extern int always_ne_tint_int(const Temporal *temp, int i);
 extern int always_ne_bigint_tbigint(int64 i, const Temporal *temp);
 extern int always_ne_tbigint_bigint(const Temporal *temp, int64 i);
 extern int always_ne_ttext_text(const Temporal *temp, const text *txt);
+extern int always_overlaps_tbox_tnumber(const TBox *bbox, const Temporal *temp);
+extern int always_overlaps_temporal_temporal(const Temporal *temp1, const Temporal *temp2);
+extern int always_overlaps_temporal_tstzspan(const Temporal *temp, const Span *s);
+extern int always_overlaps_temporal_tstzspanset(const Temporal *temp, const SpanSet *ss);
+extern int always_overlaps_tnumber_tbox(const Temporal *temp, const TBox *bbox);
+extern int always_overlaps_tstzspan_temporal(const Span *s, const Temporal *temp);
+extern int always_overlaps_tstzspanset_temporal(const SpanSet *ss, const Temporal *temp);
 extern int ever_eq_bool_tbool(bool b, const Temporal *temp);
 extern int ever_eq_float_tfloat(double d, const Temporal *temp);
 extern int ever_eq_int_tint(int i, const Temporal *temp);
@@ -1829,6 +1947,13 @@ extern int ever_ne_tint_int(const Temporal *temp, int i);
 extern int ever_ne_bigint_tbigint(int64 i, const Temporal *temp);
 extern int ever_ne_tbigint_bigint(const Temporal *temp, int64 i);
 extern int ever_ne_ttext_text(const Temporal *temp, const text *txt);
+extern int ever_overlaps_tbox_tnumber(const TBox *bbox, const Temporal *temp);
+extern int ever_overlaps_temporal_temporal(const Temporal *temp1, const Temporal *temp2);
+extern int ever_overlaps_temporal_tstzspan(const Temporal *temp, const Span *s);
+extern int ever_overlaps_temporal_tstzspanset(const Temporal *temp, const SpanSet *ss);
+extern int ever_overlaps_tnumber_tbox(const Temporal *temp, const TBox *bbox);
+extern int ever_overlaps_tstzspan_temporal(const Span *s, const Temporal *temp);
+extern int ever_overlaps_tstzspanset_temporal(const SpanSet *ss, const Temporal *temp);
 
 /*****************************************************************************/
 
@@ -1900,8 +2025,14 @@ extern Temporal *tne_ttext_text(const Temporal *temp, const text *txt);
 /* Split functions */
 
 extern Span *temporal_spans(const Temporal *temp, int *count);
+extern Span *temporal_merge_each_n_spans(const Temporal *temp, int elem_count, int *count);
+extern Span *temporal_merge_n_spans(const Temporal *temp, int span_count, int *count);
+extern Span *temporal_merge_query_spans(const Temporal *temp, const Span *query, int *count);
 extern Span *temporal_split_each_n_spans(const Temporal *temp, int elem_count, int *count);
 extern Span *temporal_split_n_spans(const Temporal *temp, int span_count, int *count);
+extern TBox *tnumber_merge_each_n_tboxes(const Temporal *temp, int elem_count, int *count);
+extern TBox *tnumber_merge_n_tboxes(const Temporal *temp, int box_count, int *count);
+extern TBox *tnumber_merge_query_tboxes(const Temporal *temp, const TBox *query, int *count);
 extern TBox *tnumber_split_each_n_tboxes(const Temporal *temp, int elem_count, int *count);
 extern TBox *tnumber_split_n_tboxes(const Temporal *temp, int box_count, int *count);
 extern TBox *tnumber_tboxes(const Temporal *temp, int *count);
@@ -1909,94 +2040,112 @@ extern TBox *tnumber_tboxes(const Temporal *temp, int *count);
 /* Topological functions for temporal types */
 
 extern bool adjacent_numspan_tnumber(const Span *s, const Temporal *temp);
-extern bool adjacent_tbox_tnumber(const TBox *box, const Temporal *temp);
+extern bool adjacent_tbox_tnumber(const TBox *bbox, const Temporal *temp);
 extern bool adjacent_temporal_temporal(const Temporal *temp1, const Temporal *temp2);
 extern bool adjacent_temporal_tstzspan(const Temporal *temp, const Span *s);
+extern bool adjacent_temporal_tstzspanset(const Temporal *temp, const SpanSet *ss);
 extern bool adjacent_tnumber_numspan(const Temporal *temp, const Span *s);
-extern bool adjacent_tnumber_tbox(const Temporal *temp, const TBox *box);
+extern bool adjacent_tnumber_tbox(const Temporal *temp, const TBox *bbox);
 extern bool adjacent_tnumber_tnumber(const Temporal *temp1, const Temporal *temp2);
 extern bool adjacent_tstzspan_temporal(const Span *s, const Temporal *temp);
+extern bool adjacent_tstzspanset_temporal(const SpanSet *ss, const Temporal *temp);
 extern bool contained_numspan_tnumber(const Span *s, const Temporal *temp);
-extern bool contained_tbox_tnumber(const TBox *box, const Temporal *temp);
+extern bool contained_tbox_tnumber(const TBox *bbox, const Temporal *temp);
 extern bool contained_temporal_temporal(const Temporal *temp1, const Temporal *temp2);
 extern bool contained_temporal_tstzspan(const Temporal *temp, const Span *s);
+extern bool contained_temporal_tstzspanset(const Temporal *temp, const SpanSet *ss);
 extern bool contained_tnumber_numspan(const Temporal *temp, const Span *s);
-extern bool contained_tnumber_tbox(const Temporal *temp, const TBox *box);
+extern bool contained_tnumber_tbox(const Temporal *temp, const TBox *bbox);
 extern bool contained_tnumber_tnumber(const Temporal *temp1, const Temporal *temp2);
 extern bool contained_tstzspan_temporal(const Span *s, const Temporal *temp);
+extern bool contained_tstzspanset_temporal(const SpanSet *ss, const Temporal *temp);
 extern bool contains_numspan_tnumber(const Span *s, const Temporal *temp);
-extern bool contains_tbox_tnumber(const TBox *box, const Temporal *temp);
+extern bool contains_tbox_tnumber(const TBox *bbox, const Temporal *temp);
 extern bool contains_temporal_tstzspan(const Temporal *temp, const Span *s);
+extern bool contains_temporal_tstzspanset(const Temporal *temp, const SpanSet *ss);
 extern bool contains_temporal_temporal(const Temporal *temp1, const Temporal *temp2);
 extern bool contains_tnumber_numspan(const Temporal *temp, const Span *s);
-extern bool contains_tnumber_tbox(const Temporal *temp, const TBox *box);
+extern bool contains_tnumber_tbox(const Temporal *temp, const TBox *bbox);
 extern bool contains_tnumber_tnumber(const Temporal *temp1, const Temporal *temp2);
 extern bool contains_tstzspan_temporal(const Span *s, const Temporal *temp);
+extern bool contains_tstzspanset_temporal(const SpanSet *ss, const Temporal *temp);
 extern bool overlaps_numspan_tnumber(const Span *s, const Temporal *temp);
-extern bool overlaps_tbox_tnumber(const TBox *box, const Temporal *temp);
+extern bool overlaps_tbox_tnumber(const TBox *bbox, const Temporal *temp);
 extern bool overlaps_temporal_temporal(const Temporal *temp1, const Temporal *temp2);
 extern bool temporal_time_overlaps(const Temporal *temp1, const Temporal *temp2);
 extern bool overlaps_temporal_tstzspan(const Temporal *temp, const Span *s);
+extern bool overlaps_temporal_tstzspanset(const Temporal *temp, const SpanSet *ss);
 extern bool overlaps_tnumber_numspan(const Temporal *temp, const Span *s);
-extern bool overlaps_tnumber_tbox(const Temporal *temp, const TBox *box);
+extern bool overlaps_tnumber_tbox(const Temporal *temp, const TBox *bbox);
 extern bool overlaps_tnumber_tnumber(const Temporal *temp1, const Temporal *temp2);
 extern bool overlaps_tstzspan_temporal(const Span *s, const Temporal *temp);
+extern bool overlaps_tstzspanset_temporal(const SpanSet *ss, const Temporal *temp);
 extern bool same_numspan_tnumber(const Span *s, const Temporal *temp);
-extern bool same_tbox_tnumber(const TBox *box, const Temporal *temp);
+extern bool same_tbox_tnumber(const TBox *bbox, const Temporal *temp);
 extern bool same_temporal_temporal(const Temporal *temp1, const Temporal *temp2);
 extern bool same_temporal_tstzspan(const Temporal *temp, const Span *s);
+extern bool same_temporal_tstzspanset(const Temporal *temp, const SpanSet *ss);
 extern bool same_tnumber_numspan(const Temporal *temp, const Span *s);
-extern bool same_tnumber_tbox(const Temporal *temp, const TBox *box);
+extern bool same_tnumber_tbox(const Temporal *temp, const TBox *bbox);
 extern bool same_tnumber_tnumber(const Temporal *temp1, const Temporal *temp2);
 extern bool same_tstzspan_temporal(const Span *s, const Temporal *temp);
+extern bool same_tstzspanset_temporal(const SpanSet *ss, const Temporal *temp);
 
 /*****************************************************************************/
 
 /* Position functions for temporal types */
 
-extern bool after_tbox_tnumber(const TBox *box, const Temporal *temp);
+extern bool after_tbox_tnumber(const TBox *bbox, const Temporal *temp);
 extern bool after_temporal_tstzspan(const Temporal *temp, const Span *s);
+extern bool after_temporal_tstzspanset(const Temporal *temp, const SpanSet *ss);
 extern bool after_temporal_temporal(const Temporal *temp1, const Temporal *temp2);
-extern bool after_tnumber_tbox(const Temporal *temp, const TBox *box);
+extern bool after_tnumber_tbox(const Temporal *temp, const TBox *bbox);
 extern bool after_tnumber_tnumber(const Temporal *temp1, const Temporal *temp2);
 extern bool after_tstzspan_temporal(const Span *s, const Temporal *temp);
-extern bool before_tbox_tnumber(const TBox *box, const Temporal *temp);
+extern bool after_tstzspanset_temporal(const SpanSet *ss, const Temporal *temp);
+extern bool before_tbox_tnumber(const TBox *bbox, const Temporal *temp);
 extern bool before_temporal_tstzspan(const Temporal *temp, const Span *s);
+extern bool before_temporal_tstzspanset(const Temporal *temp, const SpanSet *ss);
 extern bool before_temporal_temporal(const Temporal *temp1, const Temporal *temp2);
-extern bool before_tnumber_tbox(const Temporal *temp, const TBox *box);
+extern bool before_tnumber_tbox(const Temporal *temp, const TBox *bbox);
 extern bool before_tnumber_tnumber(const Temporal *temp1, const Temporal *temp2);
 extern bool before_tstzspan_temporal(const Span *s, const Temporal *temp);
-extern bool left_tbox_tnumber(const TBox *box, const Temporal *temp);
+extern bool before_tstzspanset_temporal(const SpanSet *ss, const Temporal *temp);
+extern bool left_tbox_tnumber(const TBox *bbox, const Temporal *temp);
 extern bool left_numspan_tnumber(const Span *s, const Temporal *temp);
 extern bool left_tnumber_numspan(const Temporal *temp, const Span *s);
-extern bool left_tnumber_tbox(const Temporal *temp, const TBox *box);
+extern bool left_tnumber_tbox(const Temporal *temp, const TBox *bbox);
 extern bool left_tnumber_tnumber(const Temporal *temp1, const Temporal *temp2);
-extern bool overafter_tbox_tnumber(const TBox *box, const Temporal *temp);
+extern bool overafter_tbox_tnumber(const TBox *bbox, const Temporal *temp);
 extern bool overafter_temporal_tstzspan(const Temporal *temp, const Span *s);
+extern bool overafter_temporal_tstzspanset(const Temporal *temp, const SpanSet *ss);
 extern bool overafter_temporal_temporal(const Temporal *temp1, const Temporal *temp2);
-extern bool overafter_tnumber_tbox(const Temporal *temp, const TBox *box);
+extern bool overafter_tnumber_tbox(const Temporal *temp, const TBox *bbox);
 extern bool overafter_tnumber_tnumber(const Temporal *temp1, const Temporal *temp2);
 extern bool overafter_tstzspan_temporal(const Span *s, const Temporal *temp);
-extern bool overbefore_tbox_tnumber(const TBox *box, const Temporal *temp);
+extern bool overafter_tstzspanset_temporal(const SpanSet *ss, const Temporal *temp);
+extern bool overbefore_tbox_tnumber(const TBox *bbox, const Temporal *temp);
 extern bool overbefore_temporal_tstzspan(const Temporal *temp, const Span *s);
+extern bool overbefore_temporal_tstzspanset(const Temporal *temp, const SpanSet *ss);
 extern bool overbefore_temporal_temporal(const Temporal *temp1, const Temporal *temp2);
-extern bool overbefore_tnumber_tbox(const Temporal *temp, const TBox *box);
+extern bool overbefore_tnumber_tbox(const Temporal *temp, const TBox *bbox);
 extern bool overbefore_tnumber_tnumber(const Temporal *temp1, const Temporal *temp2);
 extern bool overbefore_tstzspan_temporal(const Span *s, const Temporal *temp);
+extern bool overbefore_tstzspanset_temporal(const SpanSet *ss, const Temporal *temp);
 extern bool overleft_numspan_tnumber(const Span *s, const Temporal *temp);
-extern bool overleft_tbox_tnumber(const TBox *box, const Temporal *temp);
+extern bool overleft_tbox_tnumber(const TBox *bbox, const Temporal *temp);
 extern bool overleft_tnumber_numspan(const Temporal *temp, const Span *s);
-extern bool overleft_tnumber_tbox(const Temporal *temp, const TBox *box);
+extern bool overleft_tnumber_tbox(const Temporal *temp, const TBox *bbox);
 extern bool overleft_tnumber_tnumber(const Temporal *temp1, const Temporal *temp2);
 extern bool overright_numspan_tnumber(const Span *s, const Temporal *temp);
-extern bool overright_tbox_tnumber(const TBox *box, const Temporal *temp);
+extern bool overright_tbox_tnumber(const TBox *bbox, const Temporal *temp);
 extern bool overright_tnumber_numspan(const Temporal *temp, const Span *s);
-extern bool overright_tnumber_tbox(const Temporal *temp, const TBox *box);
+extern bool overright_tnumber_tbox(const Temporal *temp, const TBox *bbox);
 extern bool overright_tnumber_tnumber(const Temporal *temp1, const Temporal *temp2);
 extern bool right_numspan_tnumber(const Span *s, const Temporal *temp);
-extern bool right_tbox_tnumber(const TBox *box, const Temporal *temp);
+extern bool right_tbox_tnumber(const TBox *bbox, const Temporal *temp);
 extern bool right_tnumber_numspan(const Temporal *temp, const Span *s);
-extern bool right_tnumber_tbox(const Temporal *temp, const TBox *box);
+extern bool right_tnumber_tbox(const Temporal *temp, const TBox *bbox);
 extern bool right_tnumber_tnumber(const Temporal *temp1, const Temporal *temp2);
 
 /*****************************************************************************
@@ -2075,29 +2224,32 @@ extern Temporal *ttext_lower(const Temporal *temp);
 extern Temporal *tdistance_tfloat_float(const Temporal *temp, double d);
 extern Temporal *tdistance_tint_int(const Temporal *temp, int i);
 extern Temporal *tdistance_tnumber_tnumber(const Temporal *temp1, const Temporal *temp2);
-extern int64 nad_bigintspan_tbox(const Span *s, const TBox *box);
-extern double nad_tboxfloat_tboxfloat(const TBox *box1, const TBox *box2);
-extern double nad_floatspan_tbox(const Span *s, const TBox *box);
-extern int nad_tboxint_tboxint(const TBox *box1, const TBox *box2);
-extern int nad_intspan_tbox(const Span *s, const TBox *box);
+extern Interval *distance_tstzspan_temporal(const Span *s, const Temporal *temp);
+extern Interval *distance_tstzspanset_temporal(const SpanSet *ss, const Temporal *temp);
+extern Interval *distance_tstzspan_tbox(const Span *s, const TBox *bbox);
+extern Interval *distance_tstzspanset_tbox(const SpanSet *ss, const TBox *bbox);
+extern int64 nad_bigintspan_tbox(const Span *s, const TBox *bbox);
+extern double nad_tbox_tbox(const TBox *box1, const TBox *box2);
+extern double nad_floatspan_tbox(const Span *s, const TBox *bbox);
+extern int nad_intspan_tbox(const Span *s, const TBox *bbox);
 extern double nad_tfloat_float(const Temporal *temp, double d);
 extern double nad_tfloat_floatspan(const Temporal *temp, const Span *s);
 extern double nad_tfloat_tfloat(const Temporal *temp1, const Temporal *temp2);
-extern double nad_tfloat_tbox(const Temporal *temp, const TBox *box);
+extern double nad_tfloat_tbox(const Temporal *temp, const TBox *bbox);
 extern int64 nad_tbigint_bigint(const Temporal *temp, int64 i);
 extern int64 nad_tbigint_bigintspan(const Temporal *temp, const Span *s);
-extern int64 nad_tbigint_tbox(const Temporal *temp, const TBox *box);
+extern int64 nad_tbigint_tbox(const Temporal *temp, const TBox *bbox);
 extern int64 nad_tbigint_tbigint(const Temporal *temp1, const Temporal *temp2);
-extern int64 nad_tboxbigint_tboxbigint(const TBox *box1, const TBox *box2);
 extern int nad_tint_int(const Temporal *temp, int i);
 extern int nad_tint_intspan(const Temporal *temp, const Span *s);
-extern int nad_tint_tbox(const Temporal *temp, const TBox *box);
+extern int nad_tint_tbox(const Temporal *temp, const TBox *bbox);
 extern int nad_tint_tint(const Temporal *temp1, const Temporal *temp2);
 
 /*****************************************************************************
  * Aggregate functions for temporal types
  *****************************************************************************/
 
+extern void skiplist_free(SkipList *list);
 extern SkipList *taggstate_deserialize(const uint8_t *bytes, size_t size);
 extern uint8_t *taggstate_serialize(SkipList *state, size_t *size_out);
 extern SkipList *tbigint_tmax_transfn(SkipList *state, const Temporal *temp);
@@ -2134,7 +2286,7 @@ extern SkipList *tint_tsum_transfn(SkipList *state, const Temporal *temp);
 extern SkipList *tint_wmax_transfn(SkipList *state, const Temporal *temp, const Interval *interv);
 extern SkipList *tint_wmin_transfn(SkipList *state, const Temporal *temp, const Interval *interv);
 extern SkipList *tint_wsum_transfn(SkipList *state, const Temporal *temp, const Interval *interv);
-extern TBox *tbox_extent_transfn(TBox *state, const TBox *box);
+extern TBox *tbox_extent_transfn(TBox *state, const TBox *bbox);
 extern TBox *tnumber_extent_transfn(TBox *state, const Temporal *temp);
 extern Temporal *tnumber_tavg_finalfn(SkipList *state);
 extern SkipList *tnumber_tavg_transfn(SkipList *state, const Temporal *temp);
@@ -2155,10 +2307,10 @@ extern SkipList *ttext_tmin_transfn(SkipList *state, const Temporal *temp);
 
 /* Simplification functions for temporal types */
 
-extern Temporal *temporal_simplify_dp(const Temporal *temp, double dist, bool synchronized);
-extern Temporal *temporal_simplify_max_dist(const Temporal *temp, double dist, bool synchronized);
-extern Temporal *temporal_simplify_min_dist(const Temporal *temp, double dist);
-extern Temporal *temporal_simplify_min_tdelta(const Temporal *temp, const Interval *mint);
+extern Temporal *temporal_douglas_peucker_simplify(const Temporal *temp, double dist, bool syncdist);
+extern Temporal *temporal_max_dist_simplify(const Temporal *temp, double dist, bool syncdist);
+extern Temporal *temporal_min_dist_simplify(const Temporal *temp, double dist);
+extern Temporal *temporal_min_time_delta_simplify(const Temporal *temp, const Interval *mint);
 
 /*****************************************************************************/
 
@@ -2171,10 +2323,10 @@ extern Temporal *temporal_tsample(const Temporal *temp, const Interval *duration
 
 /* Similarity functions for temporal types */
 
-extern double temporal_dyntimewarp_distance(const Temporal *temp1, const Temporal *temp2, bool spheroid);
-extern Match *temporal_dyntimewarp_path(const Temporal *temp1, const Temporal *temp2, bool spheroid, int *count);
+extern double temporal_dyn_time_warp_distance(const Temporal *temp1, const Temporal *temp2, bool spheroid);
+extern Match *temporal_dyn_time_warp_path(const Temporal *temp1, const Temporal *temp2, bool spheroid, int *count);
 extern double temporal_frechet_distance(const Temporal *temp1, const Temporal *temp2, bool spheroid);
-extern Match *temporal_frechet_path(const Temporal *temp1, const Temporal *temp2, bool spheroid, int *count);
+extern Match *temporal_frechet_distance_path(const Temporal *temp1, const Temporal *temp2, bool spheroid, int *count);
 extern double temporal_hausdorff_distance(const Temporal *temp1, const Temporal *temp2, bool spheroid);
 extern double temporal_average_hausdorff_distance(const Temporal *temp1, const Temporal *temp2, bool spheroid);
 extern double temporal_lcss_distance(const Temporal *temp1, const Temporal *temp2, double epsilon, bool spheroid);
@@ -2183,8 +2335,8 @@ extern double temporal_lcss_distance(const Temporal *temp1, const Temporal *temp
 
 /* Extended Kalman Filter (EKF) outlier filtering */
 
-extern Temporal *temporal_ext_kalman_filter(const Temporal *temp, double gate,
-  double q, double variance, bool to_drop);
+extern Temporal *temporal_extended_kalman_filter(const Temporal *temp,
+  double gate, double q, double variance, bool to_drop);
 
 /* Reachability filter */
 
@@ -2212,32 +2364,36 @@ extern TBox *tbigint_value_boxes(const Temporal *temp, int64 vsize, int64 vorigi
 extern Temporal **tbigint_value_split(const Temporal *temp, int64 vsize, int64 vorigin, bool border_inc, int64 **bins, int *count);
 extern TBox *tbigint_value_time_boxes(const Temporal *temp, int64 vsize, const Interval *duration, int64 vorigin, TimestampTz torigin, bool border_inc, int *count);
 extern Temporal **tbigint_value_time_split(const Temporal *temp, int64 vsize, const Interval *duration, int64 vorigin, TimestampTz torigin, bool border_inc, int64 **value_bins, TimestampTz **time_bins, int *count);
-extern TBox *tbigintbox_time_tiles(const TBox *box, const Interval *duration, TimestampTz torigin, bool border_inc, int *count);
-extern TBox *tbigintbox_value_tiles(const TBox *box, int64 vsize, int64 vorigin, bool border_inc, int *count);
-extern TBox *tbigintbox_value_time_tiles(const TBox *box, int64 vsize, const Interval *duration, int64 vorigin, TimestampTz torigin, bool border_inc, int *count);
+extern TBox *tbigintbox_time_tiles(const TBox *bbox, const Interval *duration, TimestampTz torigin, bool border_inc, int *count);
+extern TBox *tbigintbox_value_tiles(const TBox *bbox, int64 vsize, int64 vorigin, bool border_inc, int *count);
+extern TBox *tbigintbox_value_time_tiles(const TBox *bbox, int64 vsize, const Interval *duration, int64 vorigin, TimestampTz torigin, bool border_inc, int *count);
 extern TBox *tbox_get_time_tile(TimestampTz t, const Interval *duration, TimestampTz torigin);
 extern TBox *tbox_get_value_tile(double value, double vsize, double vorigin);
 extern TBox *tbox_get_value_time_tile(double value, TimestampTz t, double vsize, const Interval *duration, double vorigin, TimestampTz torigin);
-extern TBox *tbox_time_tiles(const TBox *box, const Interval *duration, TimestampTz torigin, bool border_inc, int *count);
+extern TBox *tbox_time_tiles(const TBox *bbox, const Interval *duration, TimestampTz torigin, bool border_inc, int *count);
 extern TBox *tfloat_time_boxes(const Temporal *temp, const Interval *duration, TimestampTz torigin, bool border_inc, int *count);
 extern Span *tfloat_value_bins(const Temporal *temp, double vsize, double vorigin, bool border_inc, int *count);
 extern TBox *tfloat_value_boxes(const Temporal *temp, double vsize, double vorigin, bool border_inc, int *count);
 extern Temporal **tfloat_value_split(const Temporal *temp, double vsize, double vorigin, bool border_inc, double **bins, int *count);
 extern TBox *tfloat_value_time_boxes(const Temporal *temp, double vsize, const Interval *duration, double vorigin, TimestampTz torigin, bool border_inc, int *count);
 extern Temporal **tfloat_value_time_split(const Temporal *temp, double vsize, const Interval *duration, double vorigin, TimestampTz torigin, bool border_inc, double **value_bins, TimestampTz **time_bins, int *count);
-extern TBox *tfloatbox_time_tiles(const TBox *box, const Interval *duration, TimestampTz torigin, bool border_inc, int *count);
-extern TBox *tfloatbox_value_tiles(const TBox *box, double vsize, double vorigin, bool border_inc, int *count);
-extern TBox *tfloatbox_value_time_tiles(const TBox *box, double vsize, const Interval *duration, double vorigin, TimestampTz torigin, bool border_inc, int *count);
+extern TBox *tfloatbox_time_tiles(const TBox *bbox, const Interval *duration, TimestampTz torigin, bool border_inc, int *count);
+extern TBox *tfloatbox_value_tiles(const TBox *bbox, double vsize, double vorigin, bool border_inc, int *count);
+extern TBox *tfloatbox_value_time_tiles(const TBox *bbox, double vsize, const Interval *duration, double vorigin, TimestampTz torigin, bool border_inc, int *count);
 extern TBox *tint_time_boxes(const Temporal *temp, const Interval *duration, TimestampTz torigin, bool border_inc, int *count);
 extern Span *tint_value_bins(const Temporal *temp, int vsize, int vorigin, bool border_inc, int *count);
 extern TBox *tint_value_boxes(const Temporal *temp, int vsize, int vorigin, bool border_inc, int *count);
 extern Temporal **tint_value_split(const Temporal *temp, int vsize, int vorigin, bool border_inc, int **bins, int *count);
 extern TBox *tint_value_time_boxes(const Temporal *temp, int vsize, const Interval *duration, int vorigin, TimestampTz torigin, bool border_inc, int *count);
 extern Temporal **tint_value_time_split(const Temporal *temp, int vsize, const Interval *duration, int vorigin, TimestampTz torigin, bool border_inc, int **value_bins, TimestampTz **time_bins, int *count);
-extern TBox *tintbox_time_tiles(const TBox *box, const Interval *duration, TimestampTz torigin, bool border_inc, int *count);
-extern TBox *tintbox_value_tiles(const TBox *box, int vsize, int vorigin, bool border_inc, int *count);
-extern TBox *tintbox_value_time_tiles(const TBox *box, int vsize, const Interval *duration, int vorigin, TimestampTz torigin, bool border_inc, int *count);
+extern TBox *tintbox_time_tiles(const TBox *bbox, const Interval *duration, TimestampTz torigin, bool border_inc, int *count);
+extern TBox *tintbox_value_tiles(const TBox *bbox, int vsize, int vorigin, bool border_inc, int *count);
+extern TBox *tintbox_value_time_tiles(const TBox *bbox, int vsize, const Interval *duration, int vorigin, TimestampTz torigin, bool border_inc, int *count);
 
 /*****************************************************************************/
+
+#if defined(__GNUC__) && ! defined(_WIN32) && ! defined(__CYGWIN__)
+#pragma GCC visibility pop
+#endif
 
 #endif

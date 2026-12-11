@@ -42,14 +42,13 @@
 #include <pgtypes.h>
 #include <funcapi.h>
 #include <access/heaptoast.h>
+#include <access/htup_details.h>
 #include <access/detoast.h>
 #include <libpq/pqformat.h>
+#include <utils/lsyscache.h>
 #include <utils/timestamp.h>
 /* MEOS */
 #include <meos.h>
-#if RGEO
-  #include <meos_rgeo.h>
-#endif
 #include <meos_internal.h>
 #include "temporal/set.h"
 #include "temporal/span.h"
@@ -290,6 +289,32 @@ temporal_slices_share_no_time(Datum tempdatum1, Datum tempdatum2)
   return result;
 }
 
+/**
+ * @brief Return the type of the query of a GiST consistent method
+ * @details A scan built by the planner passes the type of the right argument
+ * of the operator as the subtype of the scan key. The check of an exclusion
+ * constraint passes an invalid subtype instead, which by the convention of
+ * PostgreSQL means that the query has the type of the indexed column, as
+ * `range_gist_consistent` reads it. Every operator class declares its
+ * consistent method with the indexed type as second argument, so that type
+ * is read from the signature of the function called.
+ * @note It sits beside #temporal_slice, the other helper of the index methods
+ * @param[in] fcinfo Catalog information about the consistent method
+ */
+Oid
+gist_query_type(FunctionCallInfo fcinfo)
+{
+  Oid result = PG_GETARG_OID(3);
+  if (OidIsValid(result))
+    return result;
+  Oid *argtypes;
+  int nargs;
+  get_func_signature(fcinfo->flinfo->fn_oid, &argtypes, &nargs);
+  result = argtypes[1];
+  pfree(argtypes);
+  return result;
+}
+
 /*****************************************************************************
  * Version functions
  *****************************************************************************/
@@ -304,10 +329,7 @@ PG_FUNCTION_INFO_V1(Mobilitydb_version);
 Datum
 Mobilitydb_version(PG_FUNCTION_ARGS UNUSED)
 {
-  size_t size_out;
-  char *version = mobilitydb_version(&size_out);
-  text *result = cstring_to_text(version);
-  pfree(version);
+  text *result = cstring_to_text(MOBILITYDB_VERSION_STRING);
   PG_RETURN_TEXT_P(result);
 }
 
@@ -315,14 +337,54 @@ PGDLLEXPORT Datum Mobilitydb_full_version(PG_FUNCTION_ARGS UNUSED);
 PG_FUNCTION_INFO_V1(Mobilitydb_full_version);
 /**
  * @ingroup mobilitydb_misc
- * @brief Return the versions of the MobilityDB extension and its dependencies
+ * @brief Return the versions of the MobilityDB extension and its dependencies,
+ * the MEOS library first
+ * @details The dependencies are those #meos_full_version names
  * @sqlfn mobilitydbFullVersion()
  */
 Datum
 Mobilitydb_full_version(PG_FUNCTION_ARGS UNUSED)
 {
   size_t size_out;
-  char *version = mobilitydb_full_version(&size_out);
+  char *meos = meos_full_version(&size_out);
+  char *version = psprintf("%s, %s", MOBILITYDB_VERSION_STRING, meos);
+  text *result = cstring_to_text(version);
+  pfree(meos);
+  pfree(version);
+  PG_RETURN_TEXT_P(result);
+}
+
+PGDLLEXPORT Datum Meos_version(PG_FUNCTION_ARGS UNUSED);
+PG_FUNCTION_INFO_V1(Meos_version);
+/**
+ * @ingroup mobilitydb_misc
+ * @brief Return the version of the MEOS library
+ * @details As #Mobilitydb_version returns the version of the extension
+ * @sqlfn meosVersion()
+ */
+Datum
+Meos_version(PG_FUNCTION_ARGS UNUSED)
+{
+  size_t size_out;
+  char *version = meos_version(&size_out);
+  text *result = cstring_to_text(version);
+  pfree(version);
+  PG_RETURN_TEXT_P(result);
+}
+
+PGDLLEXPORT Datum Meos_full_version(PG_FUNCTION_ARGS UNUSED);
+PG_FUNCTION_INFO_V1(Meos_full_version);
+/**
+ * @ingroup mobilitydb_misc
+ * @brief Return the versions of the MEOS library and its dependencies
+ * @details As #Mobilitydb_full_version returns those of the extension
+ * @sqlfn meosFullVersion()
+ */
+Datum
+Meos_full_version(PG_FUNCTION_ARGS UNUSED)
+{
+  size_t size_out;
+  char *version = meos_full_version(&size_out);
   text *result = cstring_to_text(version);
   pfree(version);
   PG_RETURN_TEXT_P(result);
@@ -1145,12 +1207,7 @@ Datum
 Temporal_start_sequence(PG_FUNCTION_ARGS)
 {
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
-#if RGEO
-  TSequence *result = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_start_sequence(temp) : temporal_start_sequence(temp);
-#else
   TSequence *result = temporal_start_sequence(temp);
-#endif /* RGEO */
   PG_FREE_IF_COPY(temp, 0);
   PG_RETURN_TSEQUENCE_P(result);
 }
@@ -1166,12 +1223,7 @@ Datum
 Temporal_end_sequence(PG_FUNCTION_ARGS)
 {
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
-#if RGEO
-  TSequence *result = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_end_sequence(temp) : temporal_end_sequence(temp);
-#else
   TSequence *result = temporal_end_sequence(temp);
-#endif /* RGEO */
   PG_FREE_IF_COPY(temp, 0);
   PG_RETURN_TSEQUENCE_P(result);
 }
@@ -1188,12 +1240,7 @@ Temporal_sequence_n(PG_FUNCTION_ARGS)
 {
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   int n = PG_GETARG_INT32(1); /* Assume 1-based */
-#if RGEO
-  TSequence *result = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_sequence_n(temp, n) : temporal_sequence_n(temp, n);
-#else
   TSequence *result = temporal_sequence_n(temp, n);
-#endif /* RGEO */
   PG_FREE_IF_COPY(temp, 0);
   if (! result)
     PG_RETURN_NULL();
@@ -1212,12 +1259,7 @@ Temporal_sequences(PG_FUNCTION_ARGS)
 {
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   int count;
-#if RGEO
-  TSequence **sequences = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_sequences(temp, &count) : temporal_sequences(temp, &count);
-#else
   TSequence **sequences = temporal_sequences(temp, &count);
-#endif /* RGEO */
   ArrayType *result = temparr_to_array((Temporal **) sequences, count,
     FREE_ALL);
   PG_FREE_IF_COPY(temp, 0);
@@ -1236,12 +1278,7 @@ Temporal_segments(PG_FUNCTION_ARGS)
 {
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   int count;
-#if RGEO
-  TSequence **segments = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_segments(temp, &count) : temporal_segments(temp, &count);
-#else
   TSequence **segments = temporal_segments(temp, &count);
-#endif /* RGEO */
   ArrayType *result = temparr_to_array((Temporal **) segments, count,
     FREE_ALL);
   PG_FREE_IF_COPY(temp, 0);
@@ -1309,12 +1346,7 @@ Datum
 Temporal_start_instant(PG_FUNCTION_ARGS)
 {
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
-#if RGEO
-  TInstant *result = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_start_instant(temp) : temporal_start_instant(temp);
-#else
   TInstant *result = temporal_start_instant(temp);
-#endif /* RGEO */
   PG_FREE_IF_COPY(temp, 0);
   PG_RETURN_TINSTANT_P(result);
 }
@@ -1330,12 +1362,7 @@ Datum
 Temporal_end_instant(PG_FUNCTION_ARGS)
 {
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
-#if RGEO
-  TInstant *result = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_end_instant(temp) : temporal_end_instant(temp);
-#else
   TInstant *result = temporal_end_instant(temp);
-#endif /* RGEO */
   PG_FREE_IF_COPY(temp, 0);
   PG_RETURN_TINSTANT_P(result);
 }
@@ -1352,12 +1379,7 @@ Temporal_instant_n(PG_FUNCTION_ARGS)
 {
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   int n = PG_GETARG_INT32(1); /* Assume 1-based */
-#if RGEO
-  TInstant *result = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_instant_n(temp, n) : temporal_instant_n(temp, n);
-#else
   TInstant *result = temporal_instant_n(temp, n);
-#endif /* RGEO */
   PG_FREE_IF_COPY(temp, 0);
   if (! result)
     PG_RETURN_NULL();
@@ -1376,12 +1398,7 @@ Temporal_instants(PG_FUNCTION_ARGS)
 {
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   int count;
-#if RGEO
-  TInstant **instants = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_instants(temp, &count) : temporal_instants(temp, &count);
-#else
   TInstant **instants = temporal_instants(temp, &count);
-#endif /* RGEO */
   ArrayType *result = temparr_to_array((Temporal **) instants, count,
     FREE_ALL);
   PG_FREE_IF_COPY(temp, 0);
@@ -1543,12 +1560,7 @@ Temporal_round(PG_FUNCTION_ARGS)
 {
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   int size = PG_GETARG_INT32(1);
-#if RGEO
-  Temporal *result = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_round(temp, size) : temporal_round(temp, size);
-#else
   Temporal *result = temporal_round(temp, size);
-#endif /* RGEO */
   PG_FREE_IF_COPY(temp, 0);
   PG_RETURN_TEMPORAL_P(result);
 }
@@ -1576,15 +1588,8 @@ Temporalarr_round(PG_FUNCTION_ARGS)
   int maxdd = PG_GETARG_INT32(1);
 
   Temporal **temparr = temparr_extract(array, &count);
-#if RGEO
-  Temporal **resarr = palloc(sizeof(Temporal *) * count);
-  for (int i = 0; i < count; i++)
-    resarr[i] = (temparr[i]->temptype == T_TRGEOMETRY) ?
-      trgeometry_round(temparr[i], maxdd) : temporal_round(temparr[i], maxdd);
-#else
   Temporal **resarr = temparr_round((const Temporal **) temparr, count,
     maxdd);
-#endif /* RGEO */
   ArrayType *result = temparr_to_array(resarr, count, FREE_ALL);
   pfree(temparr);
   PG_FREE_IF_COPY(array, 0);
@@ -1612,18 +1617,15 @@ PG_FUNCTION_INFO_V1(Temporal_as_tsequence);
 /**
  * @ingroup mobilitydb_temporal_transf
  * @brief Return a temporal value transformed to a temporal sequence
- * @note The SQL function is not strict
  * @sqlfn tintSeq(), tfloatSeq(), ...
  */
 Datum
 Temporal_as_tsequence(PG_FUNCTION_ARGS)
 {
-  if (PG_ARGISNULL(0))
-    PG_RETURN_NULL();
-
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   interpType interp = INTERP_NONE;
-  if (PG_NARGS() > 1 && ! PG_ARGISNULL(1))
+  /* The one-argument form keeps the interpolation of the value */
+  if (PG_NARGS() > 1)
     interp = input_interp_string(fcinfo, 1);
   TSequence *result = temporal_as_tsequence(temp, interp);
   PG_FREE_IF_COPY(temp, 0);
@@ -1635,18 +1637,15 @@ PG_FUNCTION_INFO_V1(Temporal_as_tsequenceset);
 /**
  * @ingroup mobilitydb_temporal_transf
  * @brief Return a temporal value transformed to a temporal sequence set
- * @note The SQL function is not strict
  * @sqlfn tintSeqSet(), tfloatSeqSet(), ...
  */
 Datum
 Temporal_as_tsequenceset(PG_FUNCTION_ARGS)
 {
-  if (PG_ARGISNULL(0))
-    PG_RETURN_NULL();
-
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   interpType interp = INTERP_NONE;
-  if (PG_NARGS() > 1 && ! PG_ARGISNULL(1))
+  /* The one-argument form keeps the interpolation of the value */
+  if (PG_NARGS() > 1)
     interp = input_interp_string(fcinfo, 1);
   TSequenceSet *result = temporal_as_tsequenceset(temp, interp);
   PG_FREE_IF_COPY(temp, 0);
@@ -1665,12 +1664,7 @@ Temporal_set_interp(PG_FUNCTION_ARGS)
 {
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   interpType interp = input_interp_string(fcinfo, 1);
-#if RGEO
-  Temporal *result = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_set_interp(temp, interp) : temporal_set_interp(temp, interp);
-#else
   Temporal *result = temporal_set_interp(temp, interp);
-#endif /* RGEO */
   PG_FREE_IF_COPY(temp, 0);
   PG_RETURN_TEMPORAL_P(result);
 }
@@ -1746,6 +1740,101 @@ Temporal_shift_time(PG_FUNCTION_ARGS)
   Temporal *result = temporal_shift_time(temp, shift);
   PG_FREE_IF_COPY(temp, 0);
   PG_RETURN_TEMPORAL_P(result);
+}
+
+PGDLLEXPORT Datum Temporal_occurrence(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Temporal_occurrence);
+/**
+ * @ingroup mobilitydb_temporal_transf
+ * @brief Return the occurrence of a temporal value at an origin
+ * @sqlfn occurrence()
+ */
+Datum
+Temporal_occurrence(PG_FUNCTION_ARGS)
+{
+  Temporal *temp = PG_GETARG_TEMPORAL_P(0);
+  TimestampTz ref = PG_GETARG_TIMESTAMPTZ(1);
+  TimestampTz origin = PG_GETARG_TIMESTAMPTZ(2);
+  Temporal *result = temporal_occurrence(temp, ref, origin);
+  PG_FREE_IF_COPY(temp, 0);
+  PG_RETURN_TEMPORAL_P(result);
+}
+
+PGDLLEXPORT Datum Temporal_occurrence_origins(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Temporal_occurrence_origins);
+/**
+ * @ingroup mobilitydb_temporal_transf
+ * @brief Return the origins at which the occurrence of a temporal value meets
+ * a period
+ * @sqlfn occurrenceOrigins()
+ */
+Datum
+Temporal_occurrence_origins(PG_FUNCTION_ARGS)
+{
+  Temporal *temp = PG_GETARG_TEMPORAL_P(0);
+  TimestampTz ref = PG_GETARG_TIMESTAMPTZ(1);
+  Set *origins = PG_GETARG_SET_P(2);
+  Span *s = PG_GETARG_SPAN_P(3);
+  Set *result = temporal_occurrence_origins(temp, ref, origins, s);
+  PG_FREE_IF_COPY(temp, 0);
+  PG_FREE_IF_COPY(origins, 2);
+  if (! result)
+    PG_RETURN_NULL();
+  PG_RETURN_SET_P(result);
+}
+
+PGDLLEXPORT Datum Temporal_occurrences(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Temporal_occurrences);
+/**
+ * @ingroup mobilitydb_temporal_transf
+ * @brief Return the occurrences of a temporal value that meet a period, with
+ * their origins
+ * @sqlfn occurrences()
+ * @note Built as #Temporal_time_split returns its fragments with their bins
+ */
+Datum
+Temporal_occurrences(PG_FUNCTION_ARGS)
+{
+  FuncCallContext *funcctx;
+
+  if (SRF_IS_FIRSTCALL())
+  {
+    funcctx = SRF_FIRSTCALL_INIT();
+    /* The occurrences are kept across the calls, so they are computed in the
+     * context that outlives them */
+    MemoryContext oldcontext =
+      MemoryContextSwitchTo(funcctx->multi_call_memory_ctx);
+    Temporal *temp = PG_GETARG_TEMPORAL_P(0);
+    TimestampTz ref = PG_GETARG_TIMESTAMPTZ(1);
+    Set *origins = PG_GETARG_SET_P(2);
+    Span *s = PG_GETARG_SPAN_P(3);
+    TimestampTz *occ_origins = NULL;
+    int count;
+    Temporal **occs = temporal_occurrences(temp, ref, origins, s,
+      &occ_origins, &count);
+    Datum *state = palloc(sizeof(Datum) * 2);
+    state[0] = PointerGetDatum(occ_origins);
+    state[1] = PointerGetDatum(occs);
+    funcctx->user_fctx = state;
+    funcctx->max_calls = count;
+    get_call_result_type(fcinfo, 0, &funcctx->tuple_desc);
+    BlessTupleDesc(funcctx->tuple_desc);
+    MemoryContextSwitchTo(oldcontext);
+  }
+
+  funcctx = SRF_PERCALL_SETUP();
+  if (funcctx->call_cntr >= funcctx->max_calls)
+    SRF_RETURN_DONE(funcctx);
+  Datum *state = (Datum *) funcctx->user_fctx;
+  const TimestampTz *occ_origins =
+    (const TimestampTz *) DatumGetPointer(state[0]);
+  Temporal **occs = (Temporal **) DatumGetPointer(state[1]);
+  Datum values[2];
+  bool isnull[2] = {false, false};
+  values[0] = TimestampTzGetDatum(occ_origins[funcctx->call_cntr]);
+  values[1] = PointerGetDatum(occs[funcctx->call_cntr]);
+  HeapTuple tuple = heap_form_tuple(funcctx->tuple_desc, values, isnull);
+  SRF_RETURN_NEXT(funcctx, HeapTupleGetDatum(tuple));
 }
 
 PGDLLEXPORT Datum Temporal_scale_time(PG_FUNCTION_ARGS);
@@ -1890,14 +1979,8 @@ Temporal_append_tinstant(PG_FUNCTION_ARGS)
   else
     interp = input_interp_string(fcinfo, 2);
 
-#if RGEO
-  Temporal *result = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_append_tinstant(temp, inst, interp, 0.0, NULL, false) :
-    temporal_append_tinstant(temp, inst, interp, 0.0, NULL, false);
-#else
   Temporal *result = temporal_append_tinstant(temp, inst, interp, 0.0, NULL,
     false);
-#endif /* RGEO */
   PG_FREE_IF_COPY(temp, 0);
   PG_FREE_IF_COPY(inst, 1);
   PG_RETURN_TEMPORAL_P(result);
@@ -1915,13 +1998,7 @@ Temporal_append_tsequence(PG_FUNCTION_ARGS)
 {
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   TSequence *seq = PG_GETARG_TSEQUENCE_P(1);
-#if RGEO
-  Temporal *result = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_append_tsequence(temp, seq, false) :
-    temporal_append_tsequence(temp, seq, false);
-#else
   Temporal *result = temporal_append_tsequence(temp, seq, false);
-#endif /* RGEO */
   PG_FREE_IF_COPY(temp, 0);
   PG_FREE_IF_COPY(seq, 1);
   PG_RETURN_TEMPORAL_P(result);
@@ -2280,13 +2357,7 @@ Temporal_restrict_timestamptz(FunctionCallInfo fcinfo, bool atfunc)
 {
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   TimestampTz t = PG_GETARG_TIMESTAMPTZ(1);
-#if RGEO
-  Temporal *result = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_restrict_timestamptz(temp, t, atfunc) :
-    temporal_restrict_timestamptz(temp, t, atfunc);
-#else
   Temporal *result = temporal_restrict_timestamptz(temp, t, atfunc);
-#endif /* RGEO */
   PG_FREE_IF_COPY(temp, 0);
   if (! result)
     PG_RETURN_NULL();
@@ -2330,13 +2401,7 @@ Temporal_restrict_tstzset(FunctionCallInfo fcinfo, bool atfunc)
 {
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   Set *s = PG_GETARG_SET_P(1);
-#if RGEO
-  Temporal *result = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_restrict_tstzset(temp, s, atfunc) :
-    temporal_restrict_tstzset(temp, s, atfunc);
-#else
   Temporal *result = temporal_restrict_tstzset(temp, s, atfunc);
-#endif /* RGEO */
   PG_FREE_IF_COPY(temp, 0);
   PG_FREE_IF_COPY(s, 1);
   if (! result)
@@ -2382,13 +2447,7 @@ Temporal_restrict_tstzspan(FunctionCallInfo fcinfo, bool atfunc)
 {
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   Span *s = PG_GETARG_SPAN_P(1);
-#if RGEO
-  Temporal *result = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_restrict_tstzspan(temp, s, atfunc) :
-    temporal_restrict_tstzspan(temp, s, atfunc);
-#else
   Temporal *result = temporal_restrict_tstzspan(temp, s, atfunc);
-#endif /* RGEO */
   PG_FREE_IF_COPY(temp, 0);
   if (! result)
     PG_RETURN_NULL();
@@ -2433,13 +2492,7 @@ Temporal_restrict_tstzspanset(FunctionCallInfo fcinfo, bool atfunc)
 {
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   SpanSet *ss = PG_GETARG_SPANSET_P(1);
-#if RGEO
-  Temporal *result = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_restrict_tstzspanset(temp, ss, atfunc) :
-    temporal_restrict_tstzspanset(temp, ss, atfunc);
-#else
   Temporal *result = temporal_restrict_tstzspanset(temp, ss, atfunc);
-#endif /* RGEO */
   PG_FREE_IF_COPY(temp, 0);
   PG_FREE_IF_COPY(ss, 1);
   if (! result)
@@ -2488,13 +2541,7 @@ Temporal_before_timestamptz(PG_FUNCTION_ARGS)
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   TimestampTz t = PG_GETARG_TIMESTAMPTZ(1);
   bool strict = PG_GETARG_BOOL(2);
-#if RGEO
-  Temporal *result = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_before_timestamptz(temp, t, strict) :
-    temporal_before_timestamptz(temp, t, strict);
-#else
   Temporal *result = temporal_before_timestamptz(temp, t, strict);
-#endif /* RGEO */
   PG_FREE_IF_COPY(temp, 0);
   if (! result)
     PG_RETURN_NULL();
@@ -2514,13 +2561,7 @@ Temporal_after_timestamptz(PG_FUNCTION_ARGS)
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   TimestampTz t = PG_GETARG_TIMESTAMPTZ(1);
   bool strict = PG_GETARG_BOOL(2);
-#if RGEO
-  Temporal *result = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_after_timestamptz(temp, t, strict) :
-    temporal_after_timestamptz(temp, t, strict);
-#else
   Temporal *result = temporal_after_timestamptz(temp, t, strict);
-#endif /* RGEO */
   PG_FREE_IF_COPY(temp, 0);
   if (! result)
     PG_RETURN_NULL();
@@ -2531,50 +2572,44 @@ Temporal_after_timestamptz(PG_FUNCTION_ARGS)
  * Segment duration functions
  *****************************************************************************/
 
+PGDLLEXPORT Datum Temporal_segment_min_duration(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Temporal_segment_min_duration);
 /**
- * @brief Return the segments that have at least/at most a given duration
- * @csqlfn #Temporal_segm_duration()
- * @sqlfn segmentMinDuration(), segmentMaxDuration()
+ * @ingroup mobilitydb_temporal_math
+ * @brief Return the segments that have at least a given duration
+ * @sqlfn segmentMinDuration()
  */
 Datum
-Temporal_segm_duration(FunctionCallInfo fcinfo, bool atleast)
+Temporal_segment_min_duration(PG_FUNCTION_ARGS)
 {
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   Interval *duration = PG_GETARG_INTERVAL_P(1);
   bool strict = PG_GETARG_BOOL(2);
-  TSequenceSet *result = temporal_segm_duration(temp, duration, atleast,
-    strict);
+  TSequenceSet *result = temporal_segment_min_duration(temp, duration, strict);
   PG_FREE_IF_COPY(temp, 0);
   if (! result)
     PG_RETURN_NULL();
   PG_RETURN_TEMPORAL_P(result);
 }
 
-PGDLLEXPORT Datum Temporal_segm_min_duration(PG_FUNCTION_ARGS);
-PG_FUNCTION_INFO_V1(Temporal_segm_min_duration);
-/**
- * @ingroup mobilitydb_temporal_math
- * @brief Return the segments that have at least a given duration
- * @csqlfn #Temporal_segm_min_duration()
- * @sqlfn segmentMinDuration()
- */
-Datum
-Temporal_segm_min_duration(PG_FUNCTION_ARGS)
-{
-  return Temporal_segm_duration(fcinfo, true);
-}
-
-PGDLLEXPORT Datum Temporal_segm_max_duration(PG_FUNCTION_ARGS);
-PG_FUNCTION_INFO_V1(Temporal_segm_max_duration);
+PGDLLEXPORT Datum Temporal_segment_max_duration(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Temporal_segment_max_duration);
 /**
  * @ingroup mobilitydb_temporal_math
  * @brief Return the segments that have at most a given duration
  * @sqlfn segmentMaxDuration()
  */
 Datum
-Temporal_segm_max_duration(PG_FUNCTION_ARGS)
+Temporal_segment_max_duration(PG_FUNCTION_ARGS)
 {
-  return Temporal_segm_duration(fcinfo, false);
+  Temporal *temp = PG_GETARG_TEMPORAL_P(0);
+  Interval *duration = PG_GETARG_INTERVAL_P(1);
+  bool strict = PG_GETARG_BOOL(2);
+  TSequenceSet *result = temporal_segment_max_duration(temp, duration, strict);
+  PG_FREE_IF_COPY(temp, 0);
+  if (! result)
+    PG_RETURN_NULL();
+  PG_RETURN_TEMPORAL_P(result);
 }
 
 /*****************************************************************************
@@ -2634,13 +2669,7 @@ Temporal_delete_timestamptz(PG_FUNCTION_ARGS)
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   TimestampTz t = PG_GETARG_TIMESTAMPTZ(1);
   bool connect = PG_GETARG_BOOL(2);
-#if RGEO
-  Temporal *result = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_delete_timestamptz(temp, t, connect) :
-    temporal_delete_timestamptz(temp, t, connect);
-#else
   Temporal *result = temporal_delete_timestamptz(temp, t, connect);
-#endif /* RGEO */
   PG_FREE_IF_COPY(temp, 0);
   if (! result)
     PG_RETURN_NULL();
@@ -2660,13 +2689,7 @@ Temporal_delete_tstzset(PG_FUNCTION_ARGS)
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   Set *s = PG_GETARG_SET_P(1);
   bool connect = PG_GETARG_BOOL(2);
-#if RGEO
-  Temporal *result = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_delete_tstzset(temp, s, connect) :
-    temporal_delete_tstzset(temp, s, connect);
-#else
   Temporal *result = temporal_delete_tstzset(temp, s, connect);
-#endif /* RGEO */
   PG_FREE_IF_COPY(temp, 0);
   PG_FREE_IF_COPY(s, 1);
   if (! result)
@@ -2687,13 +2710,7 @@ Temporal_delete_tstzspan(PG_FUNCTION_ARGS)
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   Span *s = PG_GETARG_SPAN_P(1);
   bool connect = PG_GETARG_BOOL(2);
-#if RGEO
-  Temporal *result = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_delete_tstzspan(temp, s, connect) :
-    temporal_delete_tstzspan(temp, s, connect);
-#else
   Temporal *result = temporal_delete_tstzspan(temp, s, connect);
-#endif /* RGEO */
   PG_FREE_IF_COPY(temp, 0);
   if (! result)
     PG_RETURN_NULL();
@@ -2713,13 +2730,7 @@ Temporal_delete_tstzspanset(PG_FUNCTION_ARGS)
   Temporal *temp = PG_GETARG_TEMPORAL_P(0);
   SpanSet *ss = PG_GETARG_SPANSET_P(1);
   bool connect = PG_GETARG_BOOL(2);
-#if RGEO
-  Temporal *result = (temp->temptype == T_TRGEOMETRY) ?
-    trgeometry_delete_tstzspanset(temp, ss, connect) :
-    temporal_delete_tstzspanset(temp, ss, connect);
-#else
   Temporal *result = temporal_delete_tstzspanset(temp, ss, connect);
-#endif /* RGEO */
   PG_FREE_IF_COPY(temp, 0);
   PG_FREE_IF_COPY(ss, 1);
   if (! result)

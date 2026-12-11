@@ -113,8 +113,8 @@ CREATE FUNCTION tposechainFromGeoPose(text)
 
 -- A Composite Chain document carries one valid time, so it is written
 -- from a single instant, and its frame chain holds at least two frames.
--- maxdecimaldigits: significant digits to keep; -1 = lossless
-CREATE FUNCTION asGeoPose(tposechain, maxdecimaldigits integer DEFAULT -1)
+-- maxdecimaldigits: maximum number of decimal digits
+CREATE FUNCTION asGeoPose(tposechain, maxdecimaldigits integer DEFAULT 15)
   RETURNS text
   AS 'MODULE_PATHNAME', 'Tposechain_as_geopose'
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
@@ -122,7 +122,7 @@ CREATE FUNCTION asGeoPose(tposechain, maxdecimaldigits integer DEFAULT -1)
 -- A Composite Graph document is a set of pose chains sharing their outermost
 -- frame, so it is written from chains read at one and the same instant, and
 -- its frame list holds at least two frames.
-CREATE FUNCTION asGeoPose(tposechain[], maxdecimaldigits integer DEFAULT -1)
+CREATE FUNCTION asGeoPose(tposechain[], maxdecimaldigits integer DEFAULT 15)
   RETURNS text
   AS 'MODULE_PATHNAME', 'Tposechainarr_as_geopose'
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
@@ -455,16 +455,22 @@ CREATE FUNCTION tposechainInst(tposechain)
   RETURNS tposechain
   AS 'MODULE_PATHNAME', 'Temporal_as_tinstant'
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
--- The function is not strict
-CREATE FUNCTION tposechainSeq(tposechain, text DEFAULT NULL)
+CREATE FUNCTION tposechainSeq(tposechain)
   RETURNS tposechain
   AS 'MODULE_PATHNAME', 'Temporal_as_tsequence'
-  LANGUAGE C IMMUTABLE PARALLEL SAFE;
--- The function is not strict
-CREATE FUNCTION tposechainSeqSet(tposechain, text DEFAULT NULL)
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION tposechainSeq(tposechain, text)
+  RETURNS tposechain
+  AS 'MODULE_PATHNAME', 'Temporal_as_tsequence'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION tposechainSeqSet(tposechain)
   RETURNS tposechain
   AS 'MODULE_PATHNAME', 'Temporal_as_tsequenceset'
-  LANGUAGE C IMMUTABLE PARALLEL SAFE;
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION tposechainSeqSet(tposechain, text)
+  RETURNS tposechain
+  AS 'MODULE_PATHNAME', 'Temporal_as_tsequenceset'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE FUNCTION setInterp(tposechain, text)
   RETURNS tposechain
@@ -505,6 +511,24 @@ CREATE FUNCTION scaleTime(tposechain, interval)
 CREATE FUNCTION shiftScaleTime(tposechain, interval, interval)
   RETURNS tposechain
   AS 'MODULE_PATHNAME', 'Temporal_shift_scale_time'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION occurrence(tposechain, ref timestamptz, origin timestamptz)
+  RETURNS tposechain
+  AS 'MODULE_PATHNAME', 'Temporal_occurrence'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION occurrenceOrigins(tposechain, ref timestamptz, origins tstzset,
+  period tstzspan)
+  RETURNS tstzset
+  AS 'MODULE_PATHNAME', 'Temporal_occurrence_origins'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION occurrences(tposechain, ref timestamptz, origins tstzset,
+  period tstzspan)
+  RETURNS TABLE(origin timestamptz, occurrence tposechain)
+  AS 'MODULE_PATHNAME', 'Temporal_occurrences'
+  SUPPORT temporal_occurrences_supportfn
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 /*****************************************************************************

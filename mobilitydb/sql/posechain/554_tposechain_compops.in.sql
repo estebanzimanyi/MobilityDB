@@ -49,6 +49,7 @@ CREATE FUNCTION eEqual(posechain, tposechain)
 CREATE OPERATOR ?= (
   LEFTARG = posechain, RIGHTARG = tposechain,
   PROCEDURE = eEqual,
+  COMMUTATOR = ?=,
   NEGATOR = %<>,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -62,6 +63,7 @@ CREATE FUNCTION aEqual(posechain, tposechain)
 CREATE OPERATOR %= (
   LEFTARG = posechain, RIGHTARG = tposechain,
   PROCEDURE = aEqual,
+  COMMUTATOR = %=,
   NEGATOR = ?<>,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -74,6 +76,7 @@ CREATE FUNCTION eNotEqual(posechain, tposechain)
 CREATE OPERATOR ?<> (
   LEFTARG = posechain, RIGHTARG = tposechain,
   PROCEDURE = eNotEqual,
+  COMMUTATOR = ?<>,
   NEGATOR = %=,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -86,7 +89,32 @@ CREATE FUNCTION aNotEqual(posechain, tposechain)
 CREATE OPERATOR %<> (
   LEFTARG = posechain, RIGHTARG = tposechain,
   PROCEDURE = aNotEqual,
+  COMMUTATOR = %<>,
   NEGATOR = ?=,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+
+CREATE FUNCTION eOverlaps(stbox, tposechain)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Ever_overlaps_stbox_tposechain'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR ?&& (
+  LEFTARG = stbox, RIGHTARG = tposechain,
+  PROCEDURE = eOverlaps,
+  COMMUTATOR = ?&&,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+
+CREATE FUNCTION aOverlaps(stbox, tposechain)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Always_overlaps_stbox_tposechain'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR %&& (
+  LEFTARG = stbox, RIGHTARG = tposechain,
+  PROCEDURE = aOverlaps,
+  COMMUTATOR = %&&,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
 
@@ -101,6 +129,7 @@ CREATE FUNCTION eEqual(tposechain, posechain)
 CREATE OPERATOR ?= (
   LEFTARG = tposechain, RIGHTARG = posechain,
   PROCEDURE = eEqual,
+  COMMUTATOR = ?=,
   NEGATOR = %<>,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -114,6 +143,7 @@ CREATE FUNCTION aEqual(tposechain, posechain)
 CREATE OPERATOR %= (
   LEFTARG = tposechain, RIGHTARG = posechain,
   PROCEDURE = aEqual,
+  COMMUTATOR = %=,
   NEGATOR = ?<>,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -126,6 +156,7 @@ CREATE FUNCTION eNotEqual(tposechain, posechain)
 CREATE OPERATOR ?<> (
   LEFTARG = tposechain, RIGHTARG = posechain,
   PROCEDURE = eNotEqual,
+  COMMUTATOR = ?<>,
   NEGATOR = %=,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -138,7 +169,32 @@ CREATE FUNCTION aNotEqual(tposechain, posechain)
 CREATE OPERATOR %<> (
   LEFTARG = tposechain, RIGHTARG = posechain,
   PROCEDURE = aNotEqual,
+  COMMUTATOR = %<>,
   NEGATOR = ?=,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+
+CREATE FUNCTION eOverlaps(tposechain, stbox)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Ever_overlaps_tposechain_stbox'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR ?&& (
+  LEFTARG = tposechain, RIGHTARG = stbox,
+  PROCEDURE = eOverlaps,
+  COMMUTATOR = ?&&,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+
+CREATE FUNCTION aOverlaps(tposechain, stbox)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Always_overlaps_tposechain_stbox'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR %&& (
+  LEFTARG = tposechain, RIGHTARG = stbox,
+  PROCEDURE = aOverlaps,
+  COMMUTATOR = %&&,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
 
@@ -153,6 +209,7 @@ CREATE FUNCTION eEqual(tposechain, tposechain)
 CREATE OPERATOR ?= (
   LEFTARG = tposechain, RIGHTARG = tposechain,
   PROCEDURE = eEqual,
+  COMMUTATOR = ?=,
   NEGATOR = %<>,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -166,6 +223,7 @@ CREATE FUNCTION aEqual(tposechain, tposechain)
 CREATE OPERATOR %= (
   LEFTARG = tposechain, RIGHTARG = tposechain,
   PROCEDURE = aEqual,
+  COMMUTATOR = %=,
   NEGATOR = ?<>,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -178,6 +236,7 @@ CREATE FUNCTION eNotEqual(tposechain, tposechain)
 CREATE OPERATOR ?<> (
   LEFTARG = tposechain, RIGHTARG = tposechain,
   PROCEDURE = eNotEqual,
+  COMMUTATOR = ?<>,
   NEGATOR = %=,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -190,6 +249,7 @@ CREATE FUNCTION aNotEqual(tposechain, tposechain)
 CREATE OPERATOR %<> (
   LEFTARG = tposechain, RIGHTARG = tposechain,
   PROCEDURE = aNotEqual,
+  COMMUTATOR = %<>,
   NEGATOR = ?=,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );

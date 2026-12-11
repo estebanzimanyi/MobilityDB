@@ -322,8 +322,79 @@ ttextinst_in(const char *str)
  *****************************************************************************/
 
 /**
+ * @brief Ensure that a value is one a temporal instant of a temporal type
+ * can hold, as #ensure_valid_tinstarr ensures it of the instants of a
+ * sequence
+ * @param[in] value Value
+ * @param[in] temptype Temporal type
+ */
+bool
+ensure_valid_tinstant_value(Datum value, MeosType temptype)
+{
+  // TODO Should we bypass the tests on tnpoint ?
+  if (tspatial_type(temptype) && temptype != T_TNPOINT)
+  {
+    MeosType basetype = temptype_basetype(temptype);
+    /* Ensure that the SRID is geodetic for geography. The SRID is read inside
+     * the test that consumes it: a value holding its reference system by
+     * reference resolves it through a facility the caller may not have, and
+     * reading one the test never looks at makes that resolution a
+     * precondition of construction */
+    if (tgeodetic_type(temptype))
+    {
+      int32_t srid = spatial_srid(value, basetype);
+      if (srid != SRID_UNKNOWN && ! ensure_srid_is_latlong(srid))
+        return false;
+    }
+    /* Ensure that a geometry/geography is not empty and has finite
+     * coordinates */
+    if (tgeo_type_all(temptype) &&
+        (! ensure_not_empty(DatumGetGserializedP(value)) ||
+         ! ensure_finite_geo(DatumGetGserializedP(value))))
+      return false;
+  }
+  /* Ensure that a float value is finite */
+  if (temptype == T_TFLOAT && ! ensure_finite(DatumGetFloat8(value)))
+    return false;
+#if POINTCLOUD
+  /* Ensure that a point cloud value has finite coordinates */
+  if (temptype == T_TPCPOINT &&
+      ! ensure_finite_pcpoint((const Pcpoint *) DatumGetPointer(value)))
+    return false;
+  if (temptype == T_TPCPATCH &&
+      ! ensure_finite_pcpatch((const Pcpatch *) DatumGetPointer(value)))
+    return false;
+#endif /* POINTCLOUD */
+  /* Ensure that an integer value is not the maximum of its type, since the
+   * value span of the bounding box, whose upper bound is the next value, has
+   * no representation */
+  if ((temptype == T_TINT || temptype == T_TBIGINT) &&
+      ! ensure_span_bound_has_next(value, temptype_basetype(temptype)))
+    return false;
+  return true;
+}
+
+/**
  * @ingroup meos_internal_temporal_constructor
  * @brief Return a temporal instant from the arguments
+ * @param[in] value Value
+ * @param[in] temptype Temporal type
+ * @param[in] t Timestamp
+ */
+TInstant *
+tinstant_make(Datum value, MeosType temptype, TimestampTz t)
+{
+  /* Ensure the validity of the arguments */
+  if (! ensure_valid_tinstant_value(value, temptype) ||
+      ! ensure_finite_timestamptz(t))
+    return NULL;
+  return tinstant_make_intl(value, temptype, t);
+}
+
+/**
+ * @ingroup meos_internal_temporal_constructor
+ * @brief Return a temporal instant from the arguments, the value being one
+ * the instant can hold
  * @details The memory structure of a temporal instant is as follows
  * @code
  * ----------------
@@ -338,43 +409,14 @@ ttextinst_in(const char *str)
  * @param[in] value Value
  * @param[in] temptype Temporal type
  * @param[in] t Timestamp
+ * @note The function is called where the value is the value of an instant of
+ * a temporal value or the value of one of its segments at a timestamp, which
+ * #tinstant_make has already tested
  */
 TInstant *
-tinstant_make(Datum value, MeosType temptype, TimestampTz t)
+tinstant_make_intl(Datum value, MeosType temptype, TimestampTz t)
 {
-  /* Ensure the validity of the arguments */
-  // TODO Should we bypass the tests on tnpoint ?
-  if (tspatial_type(temptype) && temptype != T_TNPOINT)
-  {
-    MeosType basetype = temptype_basetype(temptype);
-    /* Ensure that the SRID is geodetic for geography. The SRID is read inside
-     * the test that consumes it: a value holding its reference system by
-     * reference resolves it through a facility the caller may not have, and
-     * reading one the test never looks at makes that resolution a
-     * precondition of construction */
-    if (tgeodetic_type(temptype))
-    {
-      int32_t srid = spatial_srid(value, basetype);
-      if (srid != SRID_UNKNOWN && ! ensure_srid_is_latlong(srid))
-        return NULL;
-    }
-    /* Ensure that a geometry/geography is not empty and has finite
-     * coordinates */
-    if (tgeo_type_all(temptype) &&
-        (! ensure_not_empty(DatumGetGserializedP(value)) ||
-         ! ensure_finite_geo(DatumGetGserializedP(value))))
-      return NULL;
-  }
-  /* Ensure that a float value is finite */
-  if (temptype == T_TFLOAT && ! ensure_finite(DatumGetFloat8(value)))
-    return NULL;
-  /* Ensure that an integer value is not the maximum of its type, since the
-   * value span of the bounding box, whose upper bound is the next value, has
-   * no representation */
-  if ((temptype == T_TINT || temptype == T_TBIGINT) &&
-      ! ensure_span_bound_has_next(value, temptype_basetype(temptype)))
-    return NULL;
-
+  assert(ensure_valid_tinstant_value(value, temptype));
   size_t value_offset = offsetof(TInstant, value);
   size_t size = value_offset;
   /* Create the temporal instant */

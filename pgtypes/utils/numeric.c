@@ -516,7 +516,7 @@ static void compute_bucket(Numeric operand, Numeric bound1, Numeric bound2,
 /*****************************************************************************/
 
 /**
- * @ingroup meos_base_numeric
+ * @ingroup meos_internal_numeric
  * @brief Return a numeric value from its string representation
  * @param[in] str String
  * @param[in] typmod Typmod
@@ -674,12 +674,17 @@ pg_numeric_in(const char *str, int32 typmod)
       cp++;
     }
 
+    /* The digits the parse allocated are freed at each exit, as below */
     if (! apply_typmod(&value, typmod))
+    {
+      free_var(&value);
       return NULL;
+    }
 
     res = make_result_opt_error(&value, &have_error);
     if (have_error)
     {
+      free_var(&value);
       meos_error(ERROR, MEOS_ERR_VALUE_OUT_OF_RANGE,
         "value overflows numeric format");
       return NULL;
@@ -696,7 +701,7 @@ invalid_syntax:
 }
 
 /**
- * @ingroup meos_base_numeric
+ * @ingroup meos_internal_numeric
  * @brief Return the string representation of a numeric value
  * @param[out] size_out Size of the result, the terminating null character
  * included

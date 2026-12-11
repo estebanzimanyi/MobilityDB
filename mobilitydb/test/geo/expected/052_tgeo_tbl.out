@@ -1,0 +1,1714 @@
+--------------------------------------------------------------------------------
+-- Send/receive functions
+--------------------------------------------------------------------------------
+\copy tbl_tgeometry TO 'tbl_tgeometry' (FORMAT BINARY);
+\copy tbl_tgeography TO 'tbl_tgeography' (FORMAT BINARY);
+DROP TABLE IF EXISTS tbl_tgeometry_tmp;
+NOTICE:  table "tbl_tgeometry_tmp" does not exist, skipping
+DROP TABLE IF EXISTS tbl_tgeography_tmp;
+NOTICE:  table "tbl_tgeography_tmp" does not exist, skipping
+CREATE TEMP TABLE tbl_tgeometry_tmp AS TABLE tbl_tgeometry WITH NO DATA;
+CREATE TEMP TABLE tbl_tgeography_tmp AS TABLE tbl_tgeography WITH NO DATA;
+\copy tbl_tgeometry_tmp FROM 'tbl_tgeometry' (FORMAT BINARY);
+\copy tbl_tgeography_tmp FROM 'tbl_tgeography' (FORMAT BINARY);
+SELECT COUNT(*) FROM tbl_tgeometry t1, tbl_tgeometry_tmp t2 WHERE t1.k = t2.k AND t1.temp <> t2.temp;
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography t1, tbl_tgeography_tmp t2 WHERE t1.k = t2.k AND t1.temp <> t2.temp;
+ count 
+-------
+     0
+(1 row)
+
+DROP TABLE tbl_tgeometry_tmp;
+DROP TABLE tbl_tgeography_tmp;
+------------------------------------------------------------------------------
+-- Transformation functions
+------------------------------------------------------------------------------
+SELECT DISTINCT tempSubtype(tgeometryInst(temp)) FROM tbl_tgeometry_inst;
+ tempsubtype 
+-------------
+ Instant
+(1 row)
+
+SELECT DISTINCT tempSubtype(setInterp(temp, 'discrete')) FROM tbl_tgeometry_inst;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeometrySeq(temp)) FROM tbl_tgeometry_inst;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeometrySeqSet(temp)) FROM tbl_tgeometry_inst;
+ tempsubtype 
+-------------
+ SequenceSet
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeometryInst(temp)) FROM tbl_tgeometry3d_inst;
+ tempsubtype 
+-------------
+ Instant
+(1 row)
+
+SELECT DISTINCT tempSubtype(setInterp(temp, 'discrete')) FROM tbl_tgeometry3d_inst;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeometrySeq(temp)) FROM tbl_tgeometry3d_inst;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeometrySeqSet(temp)) FROM tbl_tgeometry3d_inst;
+ tempsubtype 
+-------------
+ SequenceSet
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographyInst(temp)) FROM tbl_tgeography_inst;
+ tempsubtype 
+-------------
+ Instant
+(1 row)
+
+SELECT DISTINCT tempSubtype(setInterp(temp, 'discrete')) FROM tbl_tgeography_inst;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographySeq(temp)) FROM tbl_tgeography_inst;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographySeqSet(temp)) FROM tbl_tgeography_inst;
+ tempsubtype 
+-------------
+ SequenceSet
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographyInst(temp)) FROM tbl_tgeography3d_inst;
+ tempsubtype 
+-------------
+ Instant
+(1 row)
+
+SELECT DISTINCT tempSubtype(setInterp(temp, 'discrete')) FROM tbl_tgeography3d_inst;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographySeq(temp)) FROM tbl_tgeography3d_inst;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographySeqSet(temp)) FROM tbl_tgeography3d_inst;
+ tempsubtype 
+-------------
+ SequenceSet
+(1 row)
+
+------------------------------------------------------------------------------/
+SELECT DISTINCT tempSubtype(tgeometryInst(temp)) FROM tbl_tgeometry_discseq WHERE numInstants(temp) = 1;
+ tempsubtype 
+-------------
+ Instant
+(1 row)
+
+SELECT DISTINCT tempSubtype(setInterp(temp, 'discrete')) FROM tbl_tgeometry_discseq;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeometrySeq(temp)) FROM tbl_tgeometry_discseq WHERE numInstants(temp) = 1;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeometrySeqSet(temp)) FROM tbl_tgeometry_discseq;
+ tempsubtype 
+-------------
+ SequenceSet
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeometryInst(temp)) FROM tbl_tgeometry3d_discseq WHERE numInstants(temp) = 1;
+ tempsubtype 
+-------------
+ Instant
+(1 row)
+
+SELECT DISTINCT tempSubtype(setInterp(temp, 'discrete')) FROM tbl_tgeometry3d_discseq;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeometrySeq(temp)) FROM tbl_tgeometry3d_discseq WHERE numInstants(temp) = 1;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeometrySeqSet(temp)) FROM tbl_tgeometry3d_discseq;
+ tempsubtype 
+-------------
+ SequenceSet
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographyInst(temp)) FROM tbl_tgeography_discseq WHERE numInstants(temp) = 1;
+ tempsubtype 
+-------------
+ Instant
+(1 row)
+
+SELECT DISTINCT tempSubtype(setInterp(temp, 'discrete')) FROM tbl_tgeography_discseq;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographySeq(temp)) FROM tbl_tgeography_discseq WHERE numInstants(temp) = 1;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographySeqSet(temp)) FROM tbl_tgeography_discseq;
+ tempsubtype 
+-------------
+ SequenceSet
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographyInst(temp)) FROM tbl_tgeography3d_discseq WHERE numInstants(temp) = 1;
+ tempsubtype 
+-------------
+ Instant
+(1 row)
+
+SELECT DISTINCT tempSubtype(setInterp(temp, 'discrete')) FROM tbl_tgeography3d_discseq;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographySeq(temp)) FROM tbl_tgeography3d_discseq WHERE numInstants(temp) = 1;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographySeqSet(temp)) FROM tbl_tgeography3d_discseq;
+ tempsubtype 
+-------------
+ SequenceSet
+(1 row)
+
+------------------------------------------------------------------------------/
+SELECT DISTINCT tempSubtype(tgeometryInst(temp)) FROM tbl_tgeometry_contseq WHERE numInstants(temp) = 1;
+ tempsubtype 
+-------------
+ Instant
+(1 row)
+
+SELECT DISTINCT tempSubtype(setInterp(temp, 'discrete')) FROM tbl_tgeometry_contseq WHERE numInstants(temp) = 1;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeometrySeq(temp)) FROM tbl_tgeometry_contseq;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeometrySeqSet(temp)) FROM tbl_tgeometry_contseq;
+ tempsubtype 
+-------------
+ SequenceSet
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeometryInst(temp)) FROM tbl_tgeometry3d_contseq WHERE numInstants(temp) = 1;
+ tempsubtype 
+-------------
+ Instant
+(1 row)
+
+SELECT DISTINCT tempSubtype(setInterp(temp, 'discrete')) FROM tbl_tgeometry3d_contseq WHERE numInstants(temp) = 1;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeometrySeq(temp)) FROM tbl_tgeometry3d_contseq;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeometrySeqSet(temp)) FROM tbl_tgeometry3d_contseq;
+ tempsubtype 
+-------------
+ SequenceSet
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographyInst(temp)) FROM tbl_tgeography_contseq WHERE numInstants(temp) = 1;
+ tempsubtype 
+-------------
+ Instant
+(1 row)
+
+SELECT DISTINCT tempSubtype(setInterp(temp, 'discrete')) FROM tbl_tgeography_contseq WHERE numInstants(temp) = 1;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographySeq(temp)) FROM tbl_tgeography_contseq;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographySeqSet(temp)) FROM tbl_tgeography_contseq;
+ tempsubtype 
+-------------
+ SequenceSet
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographyInst(temp)) FROM tbl_tgeography3d_contseq WHERE numInstants(temp) = 1;
+ tempsubtype 
+-------------
+ Instant
+(1 row)
+
+SELECT DISTINCT tempSubtype(setInterp(temp, 'discrete')) FROM tbl_tgeography3d_contseq WHERE numInstants(temp) = 1;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographySeq(temp)) FROM tbl_tgeography3d_contseq;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographySeqSet(temp)) FROM tbl_tgeography3d_contseq;
+ tempsubtype 
+-------------
+ SequenceSet
+(1 row)
+
+------------------------------------------------------------------------------/
+SELECT DISTINCT tempSubtype(tgeometryInst(temp)) FROM tbl_tgeometry_seqset WHERE numInstants(temp) = 1;
+ tempsubtype 
+-------------
+ Instant
+(1 row)
+
+SELECT DISTINCT tempSubtype(setInterp(temp, 'discrete')) FROM tbl_tgeometry_seqset WHERE duration(temp) = '00:00:00';
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeometrySeq(temp)) FROM tbl_tgeometry_seqset WHERE numSequences(temp) = 1;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeometrySeqSet(temp)) FROM tbl_tgeometry_seqset;
+ tempsubtype 
+-------------
+ SequenceSet
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeometryInst(temp)) FROM tbl_tgeometry3d_seqset WHERE numInstants(temp) = 1;
+ tempsubtype 
+-------------
+ Instant
+(1 row)
+
+SELECT DISTINCT tempSubtype(setInterp(temp, 'discrete')) FROM tbl_tgeometry3d_seqset WHERE duration(temp) = '00:00:00';
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeometrySeq(temp)) FROM tbl_tgeometry3d_seqset WHERE numSequences(temp) = 1;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeometrySeqSet(temp)) FROM tbl_tgeometry3d_seqset;
+ tempsubtype 
+-------------
+ SequenceSet
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographyInst(temp)) FROM tbl_tgeography_seqset WHERE numInstants(temp) = 1;
+ tempsubtype 
+-------------
+ Instant
+(1 row)
+
+SELECT DISTINCT tempSubtype(setInterp(temp, 'discrete')) FROM tbl_tgeography_seqset WHERE duration(temp) = '00:00:00';
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographySeq(temp)) FROM tbl_tgeography_seqset WHERE numSequences(temp) = 1;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographySeqSet(temp)) FROM tbl_tgeography_seqset;
+ tempsubtype 
+-------------
+ SequenceSet
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographyInst(temp)) FROM tbl_tgeography3d_seqset WHERE numInstants(temp) = 1;
+ tempsubtype 
+-------------
+ Instant
+(1 row)
+
+SELECT DISTINCT tempSubtype(setInterp(temp, 'discrete')) FROM tbl_tgeography3d_seqset WHERE duration(temp) = '00:00:00';
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographySeq(temp)) FROM tbl_tgeography3d_seqset WHERE numSequences(temp) = 1;
+ tempsubtype 
+-------------
+ Sequence
+(1 row)
+
+SELECT DISTINCT tempSubtype(tgeographySeqSet(temp)) FROM tbl_tgeography3d_seqset;
+ tempsubtype 
+-------------
+ SequenceSet
+(1 row)
+
+------------------------------------------------------------------------------
+SELECT MAX(numInstants(appendInstant(temp, shiftTime(endInstant(temp), '5 min')))) FROM tbl_tgeometry;
+ max 
+-----
+  57
+(1 row)
+
+SELECT MAX(numInstants(appendInstant(temp, shiftTime(endInstant(temp), '5 min')))) FROM tbl_tgeography;
+ max 
+-----
+  65
+(1 row)
+
+------------------------------------------------------------------------------
+-- Accessor functions
+------------------------------------------------------------------------------
+SELECT DISTINCT tempSubtype(temp) FROM tbl_tgeometry ORDER BY 1;
+ tempsubtype 
+-------------
+ Instant
+ Sequence
+ SequenceSet
+(3 rows)
+
+SELECT DISTINCT tempSubtype(temp) FROM tbl_tgeography ORDER BY 1;
+ tempsubtype 
+-------------
+ Instant
+ Sequence
+ SequenceSet
+(3 rows)
+
+SELECT DISTINCT tempSubtype(temp) FROM tbl_tgeometry3d ORDER BY 1;
+ tempsubtype 
+-------------
+ Instant
+ Sequence
+ SequenceSet
+(3 rows)
+
+SELECT DISTINCT tempSubtype(temp) FROM tbl_tgeography3d ORDER BY 1;
+ tempsubtype 
+-------------
+ Instant
+ Sequence
+ SequenceSet
+(3 rows)
+
+-- The size of geometries increased a few bytes in PostGIS 3
+SELECT COUNT(*) FROM tbl_tgeometry WHERE memSize(temp) > 0;
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography WHERE memSize(temp) > 0;
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry3d WHERE memSize(temp) > 0;
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography3d WHERE memSize(temp) > 0;
+ count 
+-------
+   100
+(1 row)
+
+SELECT MAX(Xmin(round(stbox(temp), 6))) FROM tbl_tgeometry;
+    max    
+-----------
+ 99.194758
+(1 row)
+
+SELECT MAX(Xmin(round(stbox(temp), 6))) FROM tbl_tgeography;
+    max     
+------------
+ 171.675444
+(1 row)
+
+SELECT MAX(Xmin(round(stbox(temp), 6))) FROM tbl_tgeometry3d;
+    max    
+-----------
+ 80.260081
+(1 row)
+
+SELECT MAX(Xmin(round(stbox(temp), 6))) FROM tbl_tgeography3d;
+    max     
+------------
+ 175.493141
+(1 row)
+
+/* There is no ST_MemSize neither MAX for geography. */
+SELECT MAX(ST_MemSize(getValue(temp))) FROM tbl_tgeometry_inst;
+ max 
+-----
+  80
+(1 row)
+
+SELECT MAX(ST_MemSize(getValue(temp)::geometry)) FROM tbl_tgeography_inst;
+ max 
+-----
+  80
+(1 row)
+
+SELECT MAX(ST_MemSize(getValue(temp))) FROM tbl_tgeometry3d_inst;
+ max 
+-----
+ 104
+(1 row)
+
+SELECT MAX(ST_MemSize(getValue(temp)::geometry)) FROM tbl_tgeography3d_inst;
+ max 
+-----
+ 104
+(1 row)
+
+SELECT MAX(memSize(getValues(temp))) FROM tbl_tgeometry;
+ max  
+------
+ 3480
+(1 row)
+
+SELECT MAX(memSize(getValues(temp))) FROM tbl_tgeography;
+ max  
+------
+ 3912
+(1 row)
+
+SELECT MAX(memSize(getValues(temp))) FROM tbl_tgeometry3d;
+ max  
+------
+ 4480
+(1 row)
+
+SELECT MAX(memSize(getValues(temp))) FROM tbl_tgeography3d;
+ max  
+------
+ 4792
+(1 row)
+
+SELECT MAX(ST_MemSize(startValue(temp))) FROM tbl_tgeometry;
+ max 
+-----
+  80
+(1 row)
+
+SELECT MAX(ST_MemSize(startValue(temp)::geometry)) FROM tbl_tgeography;
+ max 
+-----
+  80
+(1 row)
+
+SELECT MAX(ST_MemSize(startValue(temp))) FROM tbl_tgeometry3d;
+ max 
+-----
+ 104
+(1 row)
+
+SELECT MAX(ST_MemSize(startValue(temp)::geometry)) FROM tbl_tgeography3d;
+ max 
+-----
+ 104
+(1 row)
+
+SELECT MAX(ST_MemSize(endValue(temp))) FROM tbl_tgeometry;
+ max 
+-----
+  80
+(1 row)
+
+SELECT MAX(ST_MemSize(endValue(temp)::geometry)) FROM tbl_tgeography;
+ max 
+-----
+  80
+(1 row)
+
+SELECT MAX(ST_MemSize(endValue(temp))) FROM tbl_tgeometry3d;
+ max 
+-----
+ 104
+(1 row)
+
+SELECT MAX(ST_MemSize(endValue(temp)::geometry)) FROM tbl_tgeography3d;
+ max 
+-----
+ 104
+(1 row)
+
+SELECT MAX(ST_MemSize(valueN(temp, 1))) FROM tbl_tgeometry;
+ max 
+-----
+  80
+(1 row)
+
+SELECT MAX(ST_MemSize(valueN(temp, 1)::geometry)) FROM tbl_tgeography;
+ max 
+-----
+  80
+(1 row)
+
+SELECT MAX(ST_MemSize(valueN(temp, 1))) FROM tbl_tgeometry3d;
+ max 
+-----
+ 104
+(1 row)
+
+SELECT MAX(ST_MemSize(valueN(temp, 1)::geometry)) FROM tbl_tgeography3d;
+ max 
+-----
+ 104
+(1 row)
+
+SELECT MAX(getTimestamp(temp)) FROM tbl_tgeometry_inst;
+             max              
+------------------------------
+ Fri Dec 28 20:54:00 2001 PST
+(1 row)
+
+SELECT MAX(getTimestamp(temp)) FROM tbl_tgeography_inst;
+             max              
+------------------------------
+ Sat Dec 15 02:36:00 2001 PST
+(1 row)
+
+SELECT MAX(getTimestamp(temp)) FROM tbl_tgeometry3d_inst;
+             max              
+------------------------------
+ Mon Dec 24 16:25:00 2001 PST
+(1 row)
+
+SELECT MAX(getTimestamp(temp)) FROM tbl_tgeography3d_inst;
+             max              
+------------------------------
+ Fri Dec 28 11:09:00 2001 PST
+(1 row)
+
+SELECT MAX(duration(getTime(temp))) FROM tbl_tgeometry;
+        max        
+-------------------
+ @ 4 hours 32 mins
+(1 row)
+
+SELECT MAX(duration(getTime(temp))) FROM tbl_tgeography;
+        max        
+-------------------
+ @ 4 hours 58 mins
+(1 row)
+
+SELECT MAX(duration(getTime(temp))) FROM tbl_tgeometry3d;
+        max        
+-------------------
+ @ 4 hours 26 mins
+(1 row)
+
+SELECT MAX(duration(getTime(temp))) FROM tbl_tgeography3d;
+        max        
+-------------------
+ @ 5 hours 53 mins
+(1 row)
+
+SELECT MAX(duration(timeSpan(temp))) FROM tbl_tgeometry;
+        max        
+-------------------
+ @ 5 hours 13 mins
+(1 row)
+
+SELECT MAX(duration(timeSpan(temp))) FROM tbl_tgeography;
+        max        
+-------------------
+ @ 5 hours 34 mins
+(1 row)
+
+SELECT MAX(duration(timeSpan(temp))) FROM tbl_tgeometry3d;
+        max        
+-------------------
+ @ 5 hours 20 mins
+(1 row)
+
+SELECT MAX(duration(timeSpan(temp))) FROM tbl_tgeography3d;
+        max        
+-------------------
+ @ 6 hours 46 mins
+(1 row)
+
+SELECT MAX(duration(temp)) FROM tbl_tgeometry;
+        max        
+-------------------
+ @ 4 hours 32 mins
+(1 row)
+
+SELECT MAX(duration(temp)) FROM tbl_tgeography;
+        max        
+-------------------
+ @ 4 hours 58 mins
+(1 row)
+
+SELECT MAX(duration(temp)) FROM tbl_tgeometry3d;
+        max        
+-------------------
+ @ 4 hours 26 mins
+(1 row)
+
+SELECT MAX(duration(temp)) FROM tbl_tgeography3d;
+        max        
+-------------------
+ @ 5 hours 53 mins
+(1 row)
+
+SELECT MAX(numSequences(temp)) FROM tbl_tgeometry_contseq;
+ max 
+-----
+   1
+(1 row)
+
+SELECT MAX(numSequences(temp)) FROM tbl_tgeography_contseq;
+ max 
+-----
+   1
+(1 row)
+
+SELECT MAX(numSequences(temp)) FROM tbl_tgeometry3d_contseq;
+ max 
+-----
+   1
+(1 row)
+
+SELECT MAX(numSequences(temp)) FROM tbl_tgeography3d_contseq;
+ max 
+-----
+   1
+(1 row)
+
+SELECT MAX(duration(startSequence(temp))) FROM tbl_tgeometry_contseq;
+    max    
+-----------
+ @ 58 mins
+(1 row)
+
+SELECT MAX(duration(startSequence(temp))) FROM tbl_tgeography_contseq;
+    max    
+-----------
+ @ 56 mins
+(1 row)
+
+SELECT MAX(duration(startSequence(temp))) FROM tbl_tgeometry3d_contseq;
+    max    
+-----------
+ @ 54 mins
+(1 row)
+
+SELECT MAX(duration(startSequence(temp))) FROM tbl_tgeography3d_contseq;
+       max       
+-----------------
+ @ 1 hour 7 mins
+(1 row)
+
+SELECT MAX(duration(endSequence(temp))) FROM tbl_tgeometry_contseq;
+    max    
+-----------
+ @ 58 mins
+(1 row)
+
+SELECT MAX(duration(endSequence(temp))) FROM tbl_tgeography_contseq;
+    max    
+-----------
+ @ 56 mins
+(1 row)
+
+SELECT MAX(duration(endSequence(temp))) FROM tbl_tgeometry3d_contseq;
+    max    
+-----------
+ @ 54 mins
+(1 row)
+
+SELECT MAX(duration(endSequence(temp))) FROM tbl_tgeography3d_contseq;
+       max       
+-----------------
+ @ 1 hour 7 mins
+(1 row)
+
+SELECT MAX(duration(sequenceN(temp, numSequences(temp)))) FROM tbl_tgeometry_contseq;
+    max    
+-----------
+ @ 58 mins
+(1 row)
+
+SELECT MAX(duration(sequenceN(temp, numSequences(temp)))) FROM tbl_tgeography_contseq;
+    max    
+-----------
+ @ 56 mins
+(1 row)
+
+SELECT MAX(duration(sequenceN(temp, numSequences(temp)))) FROM tbl_tgeometry3d_contseq;
+    max    
+-----------
+ @ 54 mins
+(1 row)
+
+SELECT MAX(duration(sequenceN(temp, numSequences(temp)))) FROM tbl_tgeography3d_contseq;
+       max       
+-----------------
+ @ 1 hour 7 mins
+(1 row)
+
+SELECT MAX(array_length(sequences(temp),1)) FROM tbl_tgeometry_contseq;
+ max 
+-----
+   1
+(1 row)
+
+SELECT MAX(array_length(sequences(temp),1)) FROM tbl_tgeography_contseq;
+ max 
+-----
+   1
+(1 row)
+
+SELECT MAX(array_length(sequences(temp),1)) FROM tbl_tgeometry3d_contseq;
+ max 
+-----
+   1
+(1 row)
+
+SELECT MAX(array_length(sequences(temp),1)) FROM tbl_tgeography3d_contseq;
+ max 
+-----
+   1
+(1 row)
+
+SELECT MAX(numSequences(temp)) FROM tbl_tgeometry_seqset;
+ max 
+-----
+  10
+(1 row)
+
+SELECT MAX(numSequences(temp)) FROM tbl_tgeography_seqset;
+ max 
+-----
+  10
+(1 row)
+
+SELECT MAX(numSequences(temp)) FROM tbl_tgeometry3d_seqset;
+ max 
+-----
+  10
+(1 row)
+
+SELECT MAX(numSequences(temp)) FROM tbl_tgeography3d_seqset;
+ max 
+-----
+  10
+(1 row)
+
+SELECT MAX(duration(startSequence(temp))) FROM tbl_tgeometry_seqset;
+       max        
+------------------
+ @ 1 hour 11 mins
+(1 row)
+
+SELECT MAX(duration(startSequence(temp))) FROM tbl_tgeography_seqset;
+       max       
+-----------------
+ @ 1 hour 4 mins
+(1 row)
+
+SELECT MAX(duration(startSequence(temp))) FROM tbl_tgeometry3d_seqset;
+       max       
+-----------------
+ @ 1 hour 5 mins
+(1 row)
+
+SELECT MAX(duration(startSequence(temp))) FROM tbl_tgeography3d_seqset;
+      max       
+----------------
+ @ 1 hour 1 min
+(1 row)
+
+SELECT MAX(duration(endSequence(temp))) FROM tbl_tgeometry_seqset;
+    max    
+-----------
+ @ 58 mins
+(1 row)
+
+SELECT MAX(duration(endSequence(temp))) FROM tbl_tgeography_seqset;
+   max    
+----------
+ @ 1 hour
+(1 row)
+
+SELECT MAX(duration(endSequence(temp))) FROM tbl_tgeometry3d_seqset;
+       max       
+-----------------
+ @ 1 hour 9 mins
+(1 row)
+
+SELECT MAX(duration(endSequence(temp))) FROM tbl_tgeography3d_seqset;
+       max        
+------------------
+ @ 1 hour 10 mins
+(1 row)
+
+SELECT MAX(duration(sequenceN(temp, numSequences(temp)))) FROM tbl_tgeometry_seqset;
+    max    
+-----------
+ @ 58 mins
+(1 row)
+
+SELECT MAX(duration(sequenceN(temp, numSequences(temp)))) FROM tbl_tgeography_seqset;
+   max    
+----------
+ @ 1 hour
+(1 row)
+
+SELECT MAX(duration(sequenceN(temp, numSequences(temp)))) FROM tbl_tgeometry3d_seqset;
+       max       
+-----------------
+ @ 1 hour 9 mins
+(1 row)
+
+SELECT MAX(duration(sequenceN(temp, numSequences(temp)))) FROM tbl_tgeography3d_seqset;
+       max        
+------------------
+ @ 1 hour 10 mins
+(1 row)
+
+SELECT MAX(array_length(sequences(temp),1)) FROM tbl_tgeometry_seqset;
+ max 
+-----
+  10
+(1 row)
+
+SELECT MAX(array_length(sequences(temp),1)) FROM tbl_tgeography_seqset;
+ max 
+-----
+  10
+(1 row)
+
+SELECT MAX(array_length(sequences(temp),1)) FROM tbl_tgeometry3d_seqset;
+ max 
+-----
+  10
+(1 row)
+
+SELECT MAX(array_length(sequences(temp),1)) FROM tbl_tgeography3d_seqset;
+ max 
+-----
+  10
+(1 row)
+
+SELECT MAX(numInstants(temp)) FROM tbl_tgeometry;
+ max 
+-----
+  56
+(1 row)
+
+SELECT MAX(numInstants(temp)) FROM tbl_tgeography;
+ max 
+-----
+  65
+(1 row)
+
+SELECT MAX(numInstants(temp)) FROM tbl_tgeometry3d;
+ max 
+-----
+  58
+(1 row)
+
+SELECT MAX(numInstants(temp)) FROM tbl_tgeography3d;
+ max 
+-----
+  72
+(1 row)
+
+SELECT COUNT(startInstant(temp)) FROM tbl_tgeometry;
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(startInstant(temp)) FROM tbl_tgeography;
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(startInstant(temp)) FROM tbl_tgeometry3d;
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(startInstant(temp)) FROM tbl_tgeography3d;
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(endInstant(temp)) FROM tbl_tgeometry;
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(endInstant(temp)) FROM tbl_tgeography;
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(endInstant(temp)) FROM tbl_tgeometry3d;
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(endInstant(temp)) FROM tbl_tgeography3d;
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(instantN(temp, numInstants(temp))) FROM tbl_tgeometry;
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(instantN(temp, numInstants(temp))) FROM tbl_tgeography;
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(instantN(temp, numInstants(temp))) FROM tbl_tgeometry3d;
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(instantN(temp, numInstants(temp))) FROM tbl_tgeography3d;
+ count 
+-------
+   100
+(1 row)
+
+SELECT MAX(array_length(instants(temp),1)) FROM tbl_tgeometry;
+ max 
+-----
+  56
+(1 row)
+
+SELECT MAX(array_length(instants(temp),1)) FROM tbl_tgeography;
+ max 
+-----
+  65
+(1 row)
+
+SELECT MAX(array_length(instants(temp),1)) FROM tbl_tgeometry3d;
+ max 
+-----
+  58
+(1 row)
+
+SELECT MAX(array_length(instants(temp),1)) FROM tbl_tgeography3d;
+ max 
+-----
+  72
+(1 row)
+
+SELECT MAX(numTimestamps(temp)) FROM tbl_tgeometry;
+ max 
+-----
+  56
+(1 row)
+
+SELECT MAX(numTimestamps(temp)) FROM tbl_tgeography;
+ max 
+-----
+  65
+(1 row)
+
+SELECT MAX(numTimestamps(temp)) FROM tbl_tgeometry3d;
+ max 
+-----
+  58
+(1 row)
+
+SELECT MAX(numTimestamps(temp)) FROM tbl_tgeography3d;
+ max 
+-----
+  72
+(1 row)
+
+SELECT MAX(startTimestamp(temp)) FROM tbl_tgeometry;
+             max              
+------------------------------
+ Thu Dec 27 03:51:00 2001 PST
+(1 row)
+
+SELECT MAX(startTimestamp(temp)) FROM tbl_tgeography;
+             max              
+------------------------------
+ Sat Dec 22 04:27:00 2001 PST
+(1 row)
+
+SELECT MAX(startTimestamp(temp)) FROM tbl_tgeometry3d;
+             max              
+------------------------------
+ Thu Dec 27 04:16:00 2001 PST
+(1 row)
+
+SELECT MAX(startTimestamp(temp)) FROM tbl_tgeography3d;
+             max              
+------------------------------
+ Thu Dec 27 22:13:00 2001 PST
+(1 row)
+
+SELECT MAX(endTimestamp(temp)) FROM tbl_tgeometry;
+             max              
+------------------------------
+ Thu Dec 27 06:28:00 2001 PST
+(1 row)
+
+SELECT MAX(endTimestamp(temp)) FROM tbl_tgeography;
+             max              
+------------------------------
+ Sat Dec 22 05:09:00 2001 PST
+(1 row)
+
+SELECT MAX(endTimestamp(temp)) FROM tbl_tgeometry3d;
+             max              
+------------------------------
+ Thu Dec 27 05:39:00 2001 PST
+(1 row)
+
+SELECT MAX(endTimestamp(temp)) FROM tbl_tgeography3d;
+             max              
+------------------------------
+ Fri Dec 28 01:51:00 2001 PST
+(1 row)
+
+SELECT MAX(timestampN(temp, numTimestamps(temp))) FROM tbl_tgeometry;
+             max              
+------------------------------
+ Thu Dec 27 06:28:00 2001 PST
+(1 row)
+
+SELECT MAX(timestampN(temp, numTimestamps(temp))) FROM tbl_tgeography;
+             max              
+------------------------------
+ Sat Dec 22 05:09:00 2001 PST
+(1 row)
+
+SELECT MAX(timestampN(temp, numTimestamps(temp))) FROM tbl_tgeometry3d;
+             max              
+------------------------------
+ Thu Dec 27 05:39:00 2001 PST
+(1 row)
+
+SELECT MAX(timestampN(temp, numTimestamps(temp))) FROM tbl_tgeography3d;
+             max              
+------------------------------
+ Fri Dec 28 01:51:00 2001 PST
+(1 row)
+
+SELECT MAX(array_length(timestamps(temp),1)) FROM tbl_tgeometry;
+ max 
+-----
+  56
+(1 row)
+
+SELECT MAX(array_length(timestamps(temp),1)) FROM tbl_tgeography;
+ max 
+-----
+  65
+(1 row)
+
+SELECT MAX(array_length(timestamps(temp),1)) FROM tbl_tgeometry3d;
+ max 
+-----
+  58
+(1 row)
+
+SELECT MAX(array_length(timestamps(temp),1)) FROM tbl_tgeography3d;
+ max 
+-----
+  72
+(1 row)
+
+-------------------------------------------------------------------------------
+-- Shift and scaleTime functions
+-------------------------------------------------------------------------------
+SELECT COUNT(shiftTime(temp, i)) FROM tbl_tgeometry, tbl_interval;
+ count 
+-------
+  9900
+(1 row)
+
+SELECT COUNT(shiftTime(temp, i)) FROM tbl_tgeography, tbl_interval;
+ count 
+-------
+  9900
+(1 row)
+
+SELECT COUNT(shiftTime(temp, i)) FROM tbl_tgeometry3d, tbl_interval;
+ count 
+-------
+  9900
+(1 row)
+
+SELECT COUNT(shiftTime(temp, i)) FROM tbl_tgeography3d, tbl_interval;
+ count 
+-------
+  9900
+(1 row)
+
+SELECT COUNT(scaleTime(temp, i)) FROM tbl_tgeometry, tbl_interval;
+ count 
+-------
+  9900
+(1 row)
+
+SELECT COUNT(scaleTime(temp, i)) FROM tbl_tgeography, tbl_interval;
+ count 
+-------
+  9900
+(1 row)
+
+SELECT COUNT(scaleTime(temp, i)) FROM tbl_tgeometry3d, tbl_interval;
+ count 
+-------
+  9900
+(1 row)
+
+SELECT COUNT(scaleTime(temp, i)) FROM tbl_tgeography3d, tbl_interval;
+ count 
+-------
+  9900
+(1 row)
+
+SELECT COUNT(shiftScaleTime(temp, i, i)) FROM tbl_tgeometry, tbl_interval;
+ count 
+-------
+  9900
+(1 row)
+
+SELECT COUNT(shiftScaleTime(temp, i, i)) FROM tbl_tgeography, tbl_interval;
+ count 
+-------
+  9900
+(1 row)
+
+SELECT COUNT(shiftScaleTime(temp, i, i)) FROM tbl_tgeometry3d, tbl_interval;
+ count 
+-------
+  9900
+(1 row)
+
+SELECT COUNT(shiftScaleTime(temp, i, i)) FROM tbl_tgeography3d, tbl_interval;
+ count 
+-------
+  9900
+(1 row)
+
+-------------------------------------------------------------------------------
+-- Granularity modification with tprecision and tsample
+-------------------------------------------------------------------------------
+-- Stop function
+-- SELECT MAX(numInstants(stops(temp, 50.0))) FROM tbl_tgeometry_contseq;
+-- SELECT MAX(numInstants(stops(temp, 50.0))) FROM tbl_tgeography_contseq;
+-- SELECT MAX(numInstants(stops(temp, 50.0, '1 min'))) FROM tbl_tgeometry_contseq;
+-- SELECT MAX(numInstants(stops(temp, 50.0, '1 min'))) FROM tbl_tgeography_contseq;
+-- SELECT MAX(numInstants(stops(temp, 10.0, '1 min'))) FROM tbl_tgeometry_seqset;
+-- SELECT MAX(numInstants(stops(temp, 10.0, '1 min'))) FROM tbl_tgeography_seqset;
+-------------------------------------------------------------------------------
+-- Ever/always comparison functions
+-------------------------------------------------------------------------------
+SELECT COUNT(*) FROM tbl_tgeometry WHERE temp ?= startValue(temp);
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography WHERE temp ?= startValue(temp);
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry3d WHERE temp ?= startValue(temp);
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography3d WHERE temp ?= startValue(temp);
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry WHERE temp %= startValue(temp);
+ count 
+-------
+    33
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography WHERE temp %= startValue(temp);
+ count 
+-------
+    32
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry3d WHERE temp %= startValue(temp);
+ count 
+-------
+    31
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography3d WHERE temp %= startValue(temp);
+ count 
+-------
+    30
+(1 row)
+
+------------------------------------------------------------------------------
+-- Restriction functions
+------------------------------------------------------------------------------
+SELECT COUNT(*) FROM tbl_tgeometry, tbl_geometry WHERE temp != merge(atValue(temp, g), minusValue(temp, g));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography, tbl_geography WHERE temp != merge(atValue(temp, g), minusValue(temp, g));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry3d, tbl_geometry3d WHERE temp != merge(atValue(temp, g), minusValue(temp, g));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography3d, tbl_geography3d WHERE temp != merge(atValue(temp, g), minusValue(temp, g));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry, (
+  SELECT set(array_agg(g)) AS s FROM tbl_geometry WHERE g IS NOT NULL AND NOT ST_IsEmpty(g)) tmp
+WHERE temp != merge(atValues(temp, s), minusValues(temp, s));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography, (
+  SELECT set(array_agg(g)) AS s FROM tbl_geography WHERE g IS NOT NULL AND NOT ST_IsEmpty(g::geometry)) tmp
+WHERE temp != merge(atValues(temp, s), minusValues(temp, s));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry3d, (
+  SELECT set(array_agg(g)) AS s FROM tbl_geometry3d WHERE g IS NOT NULL AND NOT ST_IsEmpty(g)) tmp
+WHERE temp != merge(atValues(temp, s), minusValues(temp, s));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography3d, (
+  SELECT set(array_agg(g)) AS s FROM tbl_geography3d WHERE g IS NOT NULL AND NOT ST_IsEmpty(g::geometry)) tmp
+WHERE temp != merge(atValues(temp, s), minusValues(temp, s));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry, tbl_timestamptz WHERE valueAtTimestamp(temp, t) IS NOT NULL;
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography, tbl_timestamptz WHERE valueAtTimestamp(temp, t) IS NOT NULL;
+ count 
+-------
+     1
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry3d, tbl_timestamptz WHERE valueAtTimestamp(temp, t) IS NOT NULL;
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography3d, tbl_timestamptz WHERE valueAtTimestamp(temp, t) IS NOT NULL;
+ count 
+-------
+     1
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry, tbl_timestamptz WHERE temp != merge(atTime(temp, t), minusTime(temp, t));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography, tbl_timestamptz WHERE temp != merge(atTime(temp, t), minusTime(temp, t));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry3d, tbl_timestamptz WHERE temp != merge(atTime(temp, t), minusTime(temp, t));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography3d, tbl_timestamptz WHERE temp != merge(atTime(temp, t), minusTime(temp, t));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry, tbl_tstzset WHERE temp != merge(atTime(temp, t), minusTime(temp, t));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography, tbl_tstzset WHERE temp != merge(atTime(temp, t), minusTime(temp, t));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry3d, tbl_tstzset WHERE temp != merge(atTime(temp, t), minusTime(temp, t));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography3d, tbl_tstzset WHERE temp != merge(atTime(temp, t), minusTime(temp, t));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry, tbl_tstzspan WHERE temp != merge(atTime(temp, t), minusTime(temp, t));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography, tbl_tstzspan WHERE temp != merge(atTime(temp, t), minusTime(temp, t));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry3d, tbl_tstzspan WHERE temp != merge(atTime(temp, t), minusTime(temp, t));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography3d, tbl_tstzspan WHERE temp != merge(atTime(temp, t), minusTime(temp, t));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry, tbl_tstzspanset WHERE temp != merge(atTime(temp, t), minusTime(temp, t));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography, tbl_tstzspanset WHERE temp != merge(atTime(temp, t), minusTime(temp, t));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry3d, tbl_tstzspanset WHERE temp != merge(atTime(temp, t), minusTime(temp, t));
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography3d, tbl_tstzspanset WHERE temp != merge(atTime(temp, t), minusTime(temp, t));
+ count 
+-------
+     0
+(1 row)
+
+-------------------------------------------------------------------------------
+-- Modification functions
+-------------------------------------------------------------------------------
+-- Update calls the insert function after calling the minusTime function
+SELECT SUM(numInstants(update(t1.temp, t2.temp))) FROM tbl_tgeometry t1, tbl_tgeometry t2 WHERE t1.k < t2.k;
+  sum  
+-------
+ 93355
+(1 row)
+
+SELECT SUM(numInstants(update(t1.temp, t2.temp))) FROM tbl_tgeography t1, tbl_tgeography t2 WHERE t1.k < t2.k;
+  sum   
+--------
+ 105911
+(1 row)
+
+------------------------------------------------------------------------------
+-- Comparison functions and B-tree indexing
+------------------------------------------------------------------------------
+SELECT COUNT(*) FROM tbl_tgeometry t1, tbl_tgeometry t2
+WHERE t1.temp = t2.temp;
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry t1, tbl_tgeometry t2
+WHERE t1.temp <> t2.temp;
+ count 
+-------
+  9900
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry t1, tbl_tgeometry t2
+WHERE t1.temp < t2.temp;
+ count 
+-------
+  4950
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry t1, tbl_tgeometry t2
+WHERE t1.temp <= t2.temp;
+ count 
+-------
+  5050
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry t1, tbl_tgeometry t2
+WHERE t1.temp > t2.temp;
+ count 
+-------
+  4950
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry t1, tbl_tgeometry t2
+WHERE t1.temp >= t2.temp;
+ count 
+-------
+  5050
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography t1, tbl_tgeography t2
+WHERE t1.temp = t2.temp;
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography t1, tbl_tgeography t2
+WHERE t1.temp <> t2.temp;
+ count 
+-------
+  9900
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography t1, tbl_tgeography t2
+WHERE t1.temp < t2.temp;
+ count 
+-------
+  4950
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography t1, tbl_tgeography t2
+WHERE t1.temp <= t2.temp;
+ count 
+-------
+  5050
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography t1, tbl_tgeography t2
+WHERE t1.temp > t2.temp;
+ count 
+-------
+  4950
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography t1, tbl_tgeography t2
+WHERE t1.temp >= t2.temp;
+ count 
+-------
+  5050
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry3d t1, tbl_tgeometry3d t2
+WHERE t1.temp = t2.temp;
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry3d t1, tbl_tgeometry3d t2
+WHERE t1.temp <> t2.temp;
+ count 
+-------
+  9900
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry3d t1, tbl_tgeometry3d t2
+WHERE t1.temp < t2.temp;
+ count 
+-------
+  4950
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry3d t1, tbl_tgeometry3d t2
+WHERE t1.temp <= t2.temp;
+ count 
+-------
+  5050
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry3d t1, tbl_tgeometry3d t2
+WHERE t1.temp > t2.temp;
+ count 
+-------
+  4950
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeometry3d t1, tbl_tgeometry3d t2
+WHERE t1.temp >= t2.temp;
+ count 
+-------
+  5050
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography3d t1, tbl_tgeography3d t2
+WHERE t1.temp = t2.temp;
+ count 
+-------
+   100
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography3d t1, tbl_tgeography3d t2
+WHERE t1.temp <> t2.temp;
+ count 
+-------
+  9900
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography3d t1, tbl_tgeography3d t2
+WHERE t1.temp < t2.temp;
+ count 
+-------
+  4950
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography3d t1, tbl_tgeography3d t2
+WHERE t1.temp <= t2.temp;
+ count 
+-------
+  5050
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography3d t1, tbl_tgeography3d t2
+WHERE t1.temp > t2.temp;
+ count 
+-------
+  4950
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tgeography3d t1, tbl_tgeography3d t2
+WHERE t1.temp >= t2.temp;
+ count 
+-------
+  5050
+(1 row)
+
+-------------------------------------------------------------------------------

@@ -82,6 +82,7 @@ extern RangeType *range_make(Datum from, Datum to, bool lower_inc,
 /* Array functions */
 
 extern Datum *datumarr_extract(ArrayType *array, int *count);
+extern text **textarr_extract(ArrayType *array, int *count);
 extern TimestampTz *timestamparr_extract(ArrayType *array, int *count);
 #if CBUFFER
 extern Cbuffer **cbufferarr_extract(ArrayType *array, int *count);
@@ -94,6 +95,7 @@ extern ArrayType *posearr_to_array(Pose **posearr, int count, bool free_all);
 #endif
 #if RASTER
 extern Raquet **raquetarr_extract(ArrayType *array, int *count);
+extern Raster **rasterarr_extract(ArrayType *array, int *count);
 #endif
 extern Span *spanarr_extract(ArrayType *array, int *count);
 extern STBox *stboxarr_extract(ArrayType *array, int *count);
@@ -109,6 +111,9 @@ extern ArrayType *strarr_to_textarray(char **strarr, int count);
 extern ArrayType *temparr_to_array(Temporal **temporal, int count, bool free_all);
 extern ArrayType *tboxarr_to_array(TBox *boxarr, int count);
 extern ArrayType *stboxarr_to_array(STBox *boxarr, int count);
+#if POINTCLOUD
+extern ArrayType *tpcboxarr_to_array(TPCBox *boxarr, int count);
+#endif
 
 /*****************************************************************************/
 

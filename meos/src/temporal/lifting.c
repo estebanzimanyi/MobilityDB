@@ -197,17 +197,24 @@
 /* PostgreSQL */
 #include <postgres.h>
 #include <utils/timestamp.h>
+/* PostGIS */
+#include <liblwgeom.h>
 /* MEOS */
 #include <meos.h>
 #include <meos_internal.h>
+#include <meos_internal_geo.h>
 #if JSON
   #include <meos_json.h>
 #endif
+#include "temporal/span.h"
 #include "temporal/temporal_restrict.h"
 #include "temporal/tsequence.h"
 #include "temporal/tsequenceset.h"
 #include "temporal/type_util.h"
 #include "geo/tgeo_spatialfuncs.h"
+#if CBUFFER
+  #include "cbuffer/tcbuffer.h"
+#endif
 
 #if JSON
   /* Forward declarations for the JSON null-result lifting functions */
@@ -407,6 +414,28 @@ lfunc_base(Datum value, LiftedFunctionInfo *lfinfo)
   }
 }
 
+/**
+ * @brief Return true if the result of a lifted function has no value
+ * @details The one test #tfunc_tinstant, #lfunc_set_dispatch and
+ * #lfunc_set_bool apply, as #lifting_result is the one test of an error. A
+ * function that @p reportsabsent states it in @p resabsent, since every value
+ * of its result type is an answer. For any other function, a result with no
+ * value is the NULL pointer of a result passed by reference, or the value
+ * @p reserror of a result passed by value.
+ * @param[in] value Result of the function
+ * @param[in] lfinfo Information about the lifted function
+ * @param[in] typbyval True if the result type is passed by value
+ * @param[in] basetype Result type
+ */
+static bool
+lfunc_result_absent(Datum value, const LiftedFunctionInfo *lfinfo,
+  bool typbyval, MeosType basetype)
+{
+  if (lfinfo->reportsabsent)
+    return lfinfo->resabsent;
+  return typbyval ? datum_eq(value, lfinfo->reserror, basetype) : ! value;
+}
+
 /*****************************************************************************
  * Functions where the argument is a set type.
  * The function is applied to the composing elements.
@@ -445,9 +474,8 @@ lfunc_set_dispatch(const Set *set, LiftedFunctionInfo *lfinfo)
     }
     else
     {
-      /* Check if resulting value is a value error or a NULL pointer */
-      if ((! typbyval && ! resvalue) ||
-          (typbyval && datum_eq(resvalue, lfinfo->reserror, basetype)))
+      /* Check if the result has no value */
+      if (lfunc_result_absent(resvalue, lfinfo, typbyval, basetype))
 #if JSON
       {
         if (lfinfo->resnull == NULL_JSON_NULL)
@@ -533,12 +561,35 @@ lfunc_set_bool(const Set *set, LiftedFunctionInfo *lfinfo, int *count)
   assert(set); assert(lfinfo); assert(count);
   int last_errno = meos_errno_reset();
   bool *result = palloc(sizeof(bool) * set->count);
+  int nvalues = 0;
   for (int i = 0; i < set->count; i++)
-    result[i] = DatumGetBool(lfunc_base(SET_VAL_N(set, i), lfinfo));
+  {
+    Datum value = lfunc_base(SET_VAL_N(set, i), lfinfo);
+    /* A value without an answer is left out with NULL_DELETE and leaves the
+     * result without one otherwise, as in #lfunc_set_dispatch */
+    if (lfinfo->resnull && lfunc_result_absent(value, lfinfo, true, T_BOOL))
+    {
+#if JSON
+      if (lfinfo->resnull == NULL_DELETE)
+        continue;
+#endif /* JSON */
+      pfree(result);
+      meos_errno_restore(last_errno);
+      return NULL;
+    }
+    result[nvalues++] = DatumGetBool(value);
+  }
+  /* Every value left out leaves no result, as in #lfunc_set_dispatch */
+  if (nvalues == 0)
+  {
+    pfree(result);
+    meos_errno_restore(last_errno);
+    return NULL;
+  }
   result = (bool *) lifting_result(result, last_errno);
   if (! result)
     return NULL;
-  *count = set->count;
+  *count = nvalues;
   return result;
 }
 
@@ -562,8 +613,8 @@ tfunc_tinstant(const TInstant *inst, LiftedFunctionInfo *lfinfo)
   bool typbyval = basetype_byvalue(basetype);
   /* If we must check NULLs, check if the resulting value is an error or a
      NULL pointer */
-  if (lfinfo->resnull && ((! typbyval && ! resvalue) ||
-      (typbyval && datum_eq(resvalue, lfinfo->reserror, basetype))))
+  if (lfinfo->resnull &&
+      lfunc_result_absent(resvalue, lfinfo, typbyval, basetype))
   {
     if (lfinfo->resnull != NULL_JSON_NULL)
       return NULL;
@@ -580,57 +631,140 @@ tfunc_tinstant(const TInstant *inst, LiftedFunctionInfo *lfinfo)
  *
  * A unary function lifted over a LINEAR temporal float is itself emitted as a
  * piecewise-linear temporal float, so the result must carry a vertex at each of
- * the input segment's critical points. Three strategies are used, most-exact
+ * the input segment's critical points. Two strategies are used, the exact one
  * first:
  *
- *   1. #tfunc_tlinearseq_turnpt (#tpfn_unary): a closed form inserting at most
- *      two turning points per segment. Suffices for monotone or single-extremum
- *      lifts (exp, ln, log10, ...).
- *   2. #tfunc_tlinearseq_set (#tpfn_set): inserts the EXACT, analytically
- *      located turning points when their number per segment is unbounded but
- *      still closed-form. Used by sin and cos, whose extrema lie at
- *      theta = (k + 1/2)*pi and theta = k*pi; the result is exact.
- *   3. #tfunc_tlinearseq_adaptive (#tpfn_adaptive): adaptive recursive
- *      bisection, the fallback when the critical points are NOT analytic. Used
+ *   1. #tfunc_tlinearseq_turnpt (#tpfn_unary): inserts the turning points of
+ *      each segment, located in closed form, however many there are. One
+ *      suffices for the monotone lifts exp, ln and log10; sin and cos have one
+ *      at each of their extrema, theta = (k + 1/2)*pi and theta = k*pi, so
+ *      their result is exact.
+ *   2. #tfunc_tlinearseq_adaptive (#tpfn_adaptive): adaptive recursive
+ *      bisection, for functions whose critical points are NOT analytic. Used
  *      by tan, which is monotone within each branch but whose curvature grows
- *      without bound near its poles. This reuses the method of the trgeometry
- *      distance/traversed-area kernels (trgeo_pair_dist_adaptive /
- *      trgeo_trav_adaptive, which mirror `tdistance_trgeoseq_trgeoseq_linear`):
- *      a segment is bisected while a change metric across it exceeds a tolerance
- *      and the recursion depth is below a cap.
+ *      without bound near its poles: a segment is bisected while a change
+ *      metric across it exceeds a tolerance and the recursion depth is below a
+ *      cap.
  *
- * The adaptive metric is the SAME as the trgeometry kernels': the magnitude of
- * the argument change across the segment. There the argument is the pose
- * orientation, so the metric is the rotation magnitude (radians); here the
- * argument is the temporal float itself (an angle in radians for tan), so the
- * metric is the span of the float. Bounding each sub-segment to a small argument
- * span guarantees it spans only a small arc of the curve, within which the
- * lifted function is well approximated by its chord. An output-space
- * (chord-error) metric is deliberately NOT used: for a periodic function the
- * segment midpoint can land exactly on the endpoint chord (e.g. a function equal
- * to 0 at both endpoints and at the midpoint), which would falsely report
- * linearity and skip a whole period. The argument-span metric never cancels.
- * #NORMALIZE in #tsequence_make_free then collapses any collinear runs the
- * uniform-by-argument sampling produced.
+ * The adaptive metric is the magnitude of the argument change across the
+ * segment. The argument is the temporal float itself (an angle in radians for
+ * tan), so the metric is the span of the float. Bounding each sub-segment to a
+ * small argument span guarantees it spans only a small arc of the curve,
+ * within which the lifted function is well approximated by its chord. An
+ * output-space (chord-error) metric is deliberately NOT used: for a periodic
+ * function the segment midpoint can land exactly on the endpoint chord (e.g. a
+ * function equal to 0 at both endpoints and at the midpoint), which would
+ * falsely report linearity and skip a whole period. The argument-span metric
+ * never cancels. #NORMALIZE in #tsequence_make_free then collapses any
+ * collinear runs the uniform-by-argument sampling produced.
  *****************************************************************************/
 
 /**
  * @brief Adaptive sub-sampling tolerances for densifying a non-analytic unary
  * lifted function (tan) over a linear segment
- * @details Mirrors TRGEO_TDISTANCE_ADAPTIVE_TOL /
- * TRGEO_TDISTANCE_ADAPTIVE_MAX_DEPTH in the trgeometry distance kernel. @p
- * MEOS_ADAPTIVE_TOL is the argument-span tolerance in the input space: a
- * segment is subdivided while its float argument spans more than this many
- * units. For tan the argument is radians, so the same 0.05 rad (~2.86 deg)
- * tolerance the trgeometry kernels use bounds the per-segment chord error away
- * from a pole to about tol^2/8 ~ 3e-4. @p MEOS_ADAPTIVE_MAX_DEPTH bounds the
- * recursion so a pathological segment (one straddling very many periods, or
- * approaching a tan pole) cannot subdivide without end: a single segment yields
- * at most 2^depth sub-samples, but the adaptive test stops far earlier wherever
- * the argument span is already below the tolerance.
+ * @details @p MEOS_ADAPTIVE_TOL is the argument-span tolerance in the input
+ * space: a segment is subdivided while its float argument spans more than this
+ * many units. For tan the argument is radians, so 0.05 rad (~2.86 deg), the
+ * turn a sample interval of the traversed area of a temporal rigid geometry
+ * spans at most (`TRGEO_TRAVERSED_AREA_ANGLE_TOL`), bounds the per-segment
+ * chord error away from a pole to about tol^2/8 ~ 3e-4. @p
+ * MEOS_ADAPTIVE_MAX_DEPTH bounds the recursion so a pathological segment (one
+ * straddling very many periods, or approaching a tan pole) cannot subdivide
+ * without end: a single segment yields at most 2^depth sub-samples, but the
+ * adaptive test stops far earlier wherever the argument span is already below
+ * the tolerance.
  */
 #define MEOS_ADAPTIVE_TOL       0.05
 #define MEOS_ADAPTIVE_MAX_DEPTH 16
+
+/**
+ * @brief Return an array of instants with room for at least @p count of them,
+ * enlarging @p instants when it holds fewer
+ * @param[in] instants Array of instants
+ * @param[in,out] maxcount Number of instants the array holds
+ * @param[in] count Number of instants the array must hold
+ */
+static TInstant **
+lifting_instants_room(TInstant **instants, int *maxcount, int count)
+{
+  if (count <= *maxcount)
+    return instants;
+  *maxcount = Max(count, 2 * (*maxcount));
+  return repalloc(instants, sizeof(TInstant *) * (*maxcount));
+}
+
+/**
+ * @brief Return an array of @p count values for a turning point function
+ * that counts more instants than the array of #TPFN_STACK_CAP values it
+ * filled, freeing those values, or NULL if it writes no values
+ * @details As #lifting_instants_room() enlarges the array of instants, this
+ * function replaces the array of values of a reader, whose turning point
+ * function is called again with the larger one.
+ * @param[in] values Values the function wrote, or NULL
+ * @param[in] basetype Type of the values
+ * @param[in] count Number of values of the array returned
+ */
+static Datum *
+lifting_values_room(Datum *values, MeosType basetype, int count)
+{
+  if (! values)
+    return NULL;
+  if (! basetype_byvalue(basetype))
+  {
+    for (int k = 0; k < TPFN_STACK_CAP; k++)
+      pfree(DatumGetPointer(values[k]));
+  }
+  return palloc(sizeof(Datum) * count);
+}
+
+/**
+ * @brief Add to an array of instants those a turning point function writes
+ * for a segment, its ends included (#LiftedFunctionInfo.tpfn_ends), and
+ * return the number of instants of the array
+ * @details An instant at the timestamp of the last one of the array, the end
+ * of the segment before or an instant of this segment, is merged with it by
+ * tpfn_merge, which keeps the instant of the array when it returns a value
+ * equal to it.
+ * @param[in,out] instants Array of instants, with room for @p ntps more
+ * @param[in] ninsts Number of instants of the array
+ * @param[in] tps,values Instants of the segment and their values, which the
+ * function frees
+ * @param[in] ntps Number of instants of the segment
+ * @param[in] lfinfo Information about the lifted function
+ */
+static int
+lifting_append_ends(TInstant **instants, int ninsts, const TimestampTz *tps,
+  Datum *values, int ntps, const LiftedFunctionInfo *lfinfo)
+{
+  assert(lfinfo->tpfn_ends); assert(lfinfo->tpfn_merge);
+  MeosType resbasetype = temptype_basetype(lfinfo->restype);
+  /* A value passed by reference is freed once its instant holds a copy */
+  bool byval = basetype_byvalue(resbasetype);
+  /* Timestamp of the last instant of the array, if any */
+  TimestampTz lastt = (ninsts > 0) ? instants[ninsts - 1]->t : 0;
+  for (int k = 0; k < ntps; k++)
+  {
+    if (ninsts > 0 && lastt >= tps[k])
+    {
+      Datum last = tinstant_value_p(instants[ninsts - 1]);
+      Datum merged = lfinfo->tpfn_merge(last, values[k]);
+      if (merged != last && ! datum_eq(merged, last, resbasetype))
+      {
+        pfree(instants[ninsts - 1]);
+        instants[ninsts - 1] = tinstant_make(merged, lfinfo->restype, tps[k]);
+        lastt = tps[k];
+      }
+      if (! byval)
+        pfree(DatumGetPointer(values[k]));
+      continue;
+    }
+    instants[ninsts++] = tinstant_make(values[k], lfinfo->restype, tps[k]);
+    lastt = tps[k];
+    if (! byval)
+      pfree(DatumGetPointer(values[k]));
+  }
+  return ninsts;
+}
 
 /**
  * @brief Append a lifted result instant to a growing buffer, doubling the
@@ -651,8 +785,7 @@ tfunc_adaptive_emit(Datum resvalue, MeosType restype, TimestampTz t,
 /**
  * @brief Recursively bisect a linear segment of a unary lifted function,
  * appending result instants on the half-open interval @p (t1, t2]
- * @details Reuses the depth-bounded adaptive recursion of the trgeometry
- * distance/traversed-area kernels. The convergence test is the argument span
+ * @details The convergence test is the argument span
  * across the segment: if the input float moves by less than #MEOS_ADAPTIVE_TOL
  * (or the depth cap is reached, or the half-segment is sub-microsecond) the
  * arc is small enough that the lifted chord is accurate, and only the segment
@@ -676,8 +809,7 @@ tfunc_adaptive_bisect(Datum value1, Datum value2, TimestampTz t1,
   int *buf_cap)
 {
   assert(basetype == T_FLOAT8);
-  /* Argument span across the segment — the radian analog of the rotation
-   * magnitude used by the trgeometry kernels. */
+  /* Argument span across the segment */
   double dv = fabs(DatumGetFloat8(value2) - DatumGetFloat8(value1));
   if (dv < MEOS_ADAPTIVE_TOL || depth >= MEOS_ADAPTIVE_MAX_DEPTH ||
       t2 - t1 <= 1)
@@ -708,10 +840,9 @@ tfunc_adaptive_bisect(Datum value1, Datum value2, TimestampTz t1,
  * @details The fallback path for unary lifts whose critical points are not
  * known analytically (tan, whose curvature grows without bound near its poles):
  * each non-constant input segment is densified by adaptive recursive bisection
- * (#tfunc_adaptive_bisect), reusing the trgeometry distance kernel's method.
- * Constant segments are passed through unchanged. Mirrors the structure of
- * #tfunc_tlinearseq_turnpt, but with an unbounded (depth-capped) rather than a
- * fixed two-point insertion.
+ * (#tfunc_adaptive_bisect). Constant segments are passed through unchanged.
+ * Mirrors the structure of #tfunc_tlinearseq_turnpt, with the instants located
+ * by a depth-capped bisection rather than in closed form.
  * @param[in] seq Temporal sequence with LINEAR interpolation
  * @param[in] lfinfo Information about the lifted function (tpfn_adaptive set)
  */
@@ -747,23 +878,25 @@ tfunc_tlinearseq_adaptive(const TSequence *seq, LiftedFunctionInfo *lfinfo)
 }
 
 /**
- * @brief Apply a unary lifted function to a temporal sequence with
- * turning-point densification
- * @details For each consecutive non-constant pair of input instants, the
- * supplied @p tpfn_unary locates up to two intermediate timestamps where the
- * lifted function's chord-error is maximal; the lifted value at each of those
- * timestamps is inserted into the result sequence.  Mirrors the binary
- * #tfunc_tlinearseq_base_turnpt path that already exists for #tfunc_temporal_base.
- * @param[in] seq Temporal sequence with LINEAR interpolation
- * @param[in] lfinfo Information about the lifted function (tpfn_unary set)
+ * @brief Walk of #tfunc_tlinearseq_turnpt
+ * @details The turning point function counts more than two instants in a
+ * segment if @p many is true; each caller passes a literal flag, for which
+ * the walk is compiled apart
  */
-static TSequence *
-tfunc_tlinearseq_turnpt(const TSequence *seq, LiftedFunctionInfo *lfinfo)
+static pg_attribute_always_inline TSequence *
+tfunc_tlinearseq_turnpt_walk(const TSequence *seq, LiftedFunctionInfo *lfinfo,
+  bool many)
 {
   MeosType basetype = temptype_basetype(seq->temptype);
   MeosType resbasetype = temptype_basetype(lfinfo->restype);
-  TInstant **instants = palloc(sizeof(TInstant *) * seq->count * 3);
+  /* A segment adds its start instant and at most two turning points unless
+   * its turning point function counts more, which enlarges the array */
+  int maxinsts = seq->count * 3;
+  TInstant **instants = palloc(sizeof(TInstant *) * maxinsts);
   int ninsts = 0;
+  TimestampTz tpbuf[TPFN_STACK_CAP];
+  /* Capacity of the array a turning point function writes */
+  int cap = many ? TPFN_STACK_CAP : 2;
   const TInstant *inst1 = TSEQUENCE_INST_N(seq, 0);
   Datum value1 = tinstant_value_p(inst1);
   for (int i = 1; i < seq->count; i++)
@@ -774,24 +907,43 @@ tfunc_tlinearseq_turnpt(const TSequence *seq, LiftedFunctionInfo *lfinfo)
     /* Skip densification on constant segments */
     if (! datum_eq(value1, value2, basetype))
     {
-      TimestampTz tpt1, tpt2;
-      int found = lfinfo->tpfn_unary(value1, value2, inst1->t, inst2->t,
-        &tpt1, &tpt2);
-      if (found)
+      TimestampTz *tps = tpbuf;
+      int ntps = lfinfo->tpfn_unary(value1, value2, inst1->t, inst2->t, tps,
+        cap);
+      assert(many || ntps <= 2);
+      if (many && unlikely(ntps > 2))
       {
-        Datum tpvalue = tsegment_value_at_timestamptz(value1, value2,
-          inst1->temptype, inst1->t, inst2->t, tpt1);
-        Datum res = lfunc_base(tpvalue, lfinfo);
-        instants[ninsts++] = tinstant_make(res, lfinfo->restype, tpt1);
-        DATUM_FREE(tpvalue, basetype); DATUM_FREE(res, resbasetype);
-        if (found > 1)
+        if (ntps > TPFN_STACK_CAP)
         {
-          tpvalue = tsegment_value_at_timestamptz(value1, value2,
-            inst1->temptype, inst1->t, inst2->t, tpt2);
-          res = lfunc_base(tpvalue, lfinfo);
-          instants[ninsts++] = tinstant_make(res, lfinfo->restype, tpt2);
+          tps = palloc(sizeof(TimestampTz) * ntps);
+          lfinfo->tpfn_unary(value1, value2, inst1->t, inst2->t, tps, ntps);
+        }
+        /* The array holds three instants for each segment left, two turning
+         * points and the start instant, so it grows only when there are more */
+        instants = lifting_instants_room(instants, &maxinsts,
+          ninsts + ntps + 3 * (seq->count - i));
+      }
+      if (ntps == 1)
+      {
+        /* One turning point, the case of every lift but sin and cos */
+        Datum tpvalue = tsegment_value_at_timestamptz(value1, value2,
+          inst1->temptype, inst1->t, inst2->t, tpbuf[0]);
+        Datum res = lfunc_base(tpvalue, lfinfo);
+        instants[ninsts++] = tinstant_make(res, lfinfo->restype, tpbuf[0]);
+        DATUM_FREE(tpvalue, basetype); DATUM_FREE(res, resbasetype);
+      }
+      else
+      {
+        for (int k = 0; k < ntps; k++)
+        {
+          Datum tpvalue = tsegment_value_at_timestamptz(value1, value2,
+            inst1->temptype, inst1->t, inst2->t, tps[k]);
+          Datum res = lfunc_base(tpvalue, lfinfo);
+          instants[ninsts++] = tinstant_make(res, lfinfo->restype, tps[k]);
           DATUM_FREE(tpvalue, basetype); DATUM_FREE(res, resbasetype);
         }
+        if (many && unlikely(ntps > TPFN_STACK_CAP))
+          pfree(tps);
       }
     }
     inst1 = inst2;
@@ -803,60 +955,151 @@ tfunc_tlinearseq_turnpt(const TSequence *seq, LiftedFunctionInfo *lfinfo)
 }
 
 /**
- * @brief Apply a unary lifted function to a temporal sequence, densifying each
- * segment at its EXACT, analytically-located turning points
- * @details For each non-constant input segment, @p tpfn_set returns the ordered
- * array of exact critical timestamps strictly inside the segment (e.g. the
- * extrema of sin/cos); the lifted value at each is inserted. Unlike
- * #tfunc_tlinearseq_adaptive there is no approximation: the inserted vertices
- * are the analytic turning points. Mirrors #tfunc_tlinearseq_turnpt with an
- * arbitrary, rather than a fixed two-point, insertion (using the same growing
- * buffer as #tfunc_tlinearseq_adaptive).
+ * @brief Apply a unary lifted function to a temporal sequence with
+ * turning-point densification
+ * @details For each non-constant segment, @p tpfn_unary returns the turning
+ * points strictly inside it, in increasing order and however many there are,
+ * and the lifted value at each of them is inserted into the result sequence.
+ * Mirrors the binary #tfunc_tlinearseq_base_turnpt path of
+ * #tfunc_temporal_base.
  * @param[in] seq Temporal sequence with LINEAR interpolation
- * @param[in] lfinfo Information about the lifted function (tpfn_set set)
+ * @param[in] lfinfo Information about the lifted function (tpfn_unary set)
  */
 static TSequence *
-tfunc_tlinearseq_set(const TSequence *seq, LiftedFunctionInfo *lfinfo)
+tfunc_tlinearseq_turnpt(const TSequence *seq, LiftedFunctionInfo *lfinfo)
 {
-  MeosType basetype = temptype_basetype(seq->temptype);
-  /* The number of turning points per segment is not bounded a priori (a segment
-   * may span many periods), so grow the buffer on demand. */
-  int buf_cap = seq->count * 4;
-  TInstant **instants = palloc(sizeof(TInstant *) * buf_cap);
-  int ninsts = 0;
-  const TInstant *inst1 = TSEQUENCE_INST_N(seq, 0);
-  Datum value1 = tinstant_value_p(inst1);
-  /* Emit the first instant */
-  tfunc_adaptive_emit(lfunc_base(value1, lfinfo), lfinfo->restype, inst1->t,
-    &instants, &ninsts, &buf_cap);
-  for (int i = 1; i < seq->count; i++)
+  assert(! lfinfo->tpfn_value);
+  if (lfinfo->tpfn_many)
+    return tfunc_tlinearseq_turnpt_walk(seq, lfinfo, true);
+  return tfunc_tlinearseq_turnpt_walk(seq, lfinfo, false);
+}
+
+/**
+ * @brief Apply a lifted function whose result is a point to a temporal
+ * sequence, writing the points of the result from their coordinates, or
+ * return NULL with @p done false when a point is not one #tinstant_make
+ * accepts, which the caller then makes
+ * @details Each point the function returns is read in place and written by
+ * #tpointinst_coords_set in one block of instants, after the first one with
+ * its header, instead of being copied into an instant of its own. The points
+ * are tested as #tinstant_make tests a value, a non-empty point with finite
+ * coordinates, of one SRID, which is geodetic for a geography, and of one
+ * dimensionality; they are at the increasing timestamps of the sequence, so
+ * the instants are valid and the sequence is made without testing them
+ * again, and normalized as before.
+ * @param[in] seq Temporal value
+ * @param[in] lfinfo Information about the lifted function
+ * @param[in] interp Interpolation of the result
+ * @param[out] done False when a point is left to the caller
+ */
+static TSequence *
+tfunc_tpointseq(const TSequence *seq, LiftedFunctionInfo *lfinfo,
+  interpType interp, bool *done)
+{
+  bool geodetic = (lfinfo->restype == T_TGEOGPOINT);
+  int count = seq->count;
+  TInstant **instants = palloc(sizeof(TInstant *) * count);
+  char *block = NULL;
+  size_t size = 0;
+  bool hasz = false;
+  int32_t srid = SRID_UNKNOWN;
+  const TInstant *model = NULL;
+  POINT4D prev = {0};
+  /* The SRID and the dimensionality of the first point that differs from the
+   * points before it, which #tsequence_make refuses once every instant is
+   * made */
+  bool mismatch = false;
+  int32_t srid_mis = SRID_UNKNOWN;
+  bool hasz_mis = false;
+  *done = false;
+  for (int i = 0; i < count; i++)
   {
-    const TInstant *inst2 = TSEQUENCE_INST_N(seq, i);
-    Datum value2 = tinstant_value_p(inst2);
-    /* Densify non-constant segments at their exact turning points */
-    if (! datum_eq(value1, value2, basetype))
+    const TInstant *inst = TSEQUENCE_INST_N(seq, i);
+    GSERIALIZED *gs = DatumGetGserializedP(lfunc_base(tinstant_value_p(inst),
+      lfinfo));
+    POINT4D p;
+    bool hasz_i = (bool) gserialized_has_z(gs);
+    bool ok = gserialized_get_type(gs) == POINTTYPE &&
+      ! gserialized_has_m(gs) && ! gserialized_is_empty(gs) &&
+      gserialized_peek_first_point(gs, &p) == LW_SUCCESS &&
+      isfinite(p.x) && isfinite(p.y) && (! hasz_i || isfinite(p.z));
+    int32_t srid_i = ok ? gserialized_get_srid(gs) : SRID_UNKNOWN;
+    /* A geography SRID that is not lon/lat raises the error of
+     * #tinstant_make */
+    if (ok && geodetic && srid_i != SRID_UNKNOWN &&
+        (i == 0 || srid_i != srid) && ! ensure_srid_is_latlong(srid_i))
     {
-      TimestampTz *tps = NULL;
-      int ntp = lfinfo->tpfn_set(value1, value2, inst1->t, inst2->t, &tps);
-      for (int j = 0; j < ntp; j++)
-      {
-        Datum tpvalue = tsegment_value_at_timestamptz(value1, value2,
-          inst1->temptype, inst1->t, inst2->t, tps[j]);
-        tfunc_adaptive_emit(lfunc_base(tpvalue, lfinfo), lfinfo->restype,
-          tps[j], &instants, &ninsts, &buf_cap);
-        DATUM_FREE(tpvalue, basetype);
-      }
-      if (tps)
-        pfree(tps);
+      if (block)
+        pfree(block);
+      pfree(gs); pfree(instants);
+      *done = true;
+      return NULL;
     }
-    /* Emit the segment endpoint */
-    tfunc_adaptive_emit(lfunc_base(value2, lfinfo), lfinfo->restype, inst2->t,
-      &instants, &ninsts, &buf_cap);
-    inst1 = inst2;
-    value1 = value2;
+    if (! ok)
+    {
+      if (block)
+        pfree(block);
+      pfree(instants);
+      /* A value #tinstant_make refuses raises its error and the result is
+       * NULL, as for the instants the caller makes; any other value is left
+       * to the caller */
+      TInstant *res = tinstant_make_free(PointerGetDatum(gs), lfinfo->restype,
+        inst->t);
+      if (! res)
+      {
+        *done = true;
+        return NULL;
+      }
+      pfree(res);
+      return NULL;
+    }
+    pfree(gs);
+    if (i == 0)
+    {
+      hasz = hasz_i;
+      srid = srid_i;
+      size = tpointinst_coords_size(hasz);
+      block = palloc(size * count);
+    }
+    /* The last two values of sequences with step interpolation and exclusive
+     * upper bound must be equal */
+    bool last_prev = (i == count - 1 && i > 0 && ! seq->period.upper_inc &&
+      interp == STEP);
+    if (! mismatch && ! last_prev && (hasz_i != hasz || srid_i != srid))
+    {
+      mismatch = true;
+      srid_mis = srid_i;
+      hasz_mis = hasz_i;
+    }
+    if (mismatch)
+      continue;
+    if (last_prev)
+      p = prev;
+    instants[i] = (TInstant *) (block + size * i);
+    tpointinst_coords_set(instants[i], model, p.x, p.y, hasz ? p.z : 0.0, hasz,
+      geodetic, srid, inst->t);
+    model = instants[0];
+    prev = p;
   }
-  return lifting_tsequence_make_free(instants, ninsts, seq->period.lower_inc,
-    seq->period.upper_inc, LINEAR, NORMALIZE);
+  if (mismatch)
+  {
+    /* The error #tsequence_make raises for the first two instants whose SRID
+     * or dimensionality differ */
+    int16 flags = 0, flags_mis = 0;
+    MEOS_FLAGS_SET_X(flags, true); MEOS_FLAGS_SET_T(flags, true);
+    MEOS_FLAGS_SET_X(flags_mis, true); MEOS_FLAGS_SET_T(flags_mis, true);
+    MEOS_FLAGS_SET_Z(flags, hasz); MEOS_FLAGS_SET_Z(flags_mis, hasz_mis);
+    if (ensure_same_srid(srid, srid_mis))
+      ensure_same_dimensionality(flags, flags_mis);
+    pfree(block); pfree(instants);
+    *done = true;
+    return NULL;
+  }
+  TSequence *result = tsequence_make_exp1(instants, count, count,
+    seq->period.lower_inc, seq->period.upper_inc, interp, NORMALIZE, NULL);
+  pfree(block); pfree(instants);
+  *done = true;
+  return result;
 }
 
 /**
@@ -868,19 +1111,26 @@ TSequence *
 tfunc_tsequence(const TSequence *seq, LiftedFunctionInfo *lfinfo)
 {
   interpType interp = MEOS_FLAGS_GET_INTERP(seq->flags);
-  /* Densified LINEAR output via closed-form turning-point insertion
-   * (at most two turning points per segment) */
+  /* Densified LINEAR output at the turning points located in closed form,
+   * however many a segment has (the sin/cos extrema) */
   if (lfinfo->tpfn_unary && interp == LINEAR)
     return tfunc_tlinearseq_turnpt(seq, lfinfo);
-  /* Densified LINEAR output at the EXACT, analytically-located turning points,
-   * for unary functions that have an arbitrary number of them (sin/cos extrema) */
-  if (lfinfo->tpfn_set && interp == LINEAR)
-    return tfunc_tlinearseq_set(seq, lfinfo);
   /* Densified LINEAR output via adaptive recursive bisection, for unary
-   * functions that may have more than two turning points per segment whose
-   * locations are not analytic (tan curvature and poles, the trgeometry kernels) */
+   * functions whose turning points are not analytic (the curvature and the
+   * poles of tan) */
   if (lfinfo->tpfn_adaptive && interp == LINEAR)
     return tfunc_tlinearseq_adaptive(seq, lfinfo);
+
+  /* A point result is written from its coordinates */
+  if (lfinfo->restype == T_TGEOMPOINT || lfinfo->restype == T_TGEOGPOINT)
+  {
+    interpType resinterp = (interp == LINEAR && ! lfinfo->reslinear) ?
+      STEP : interp;
+    bool done;
+    TSequence *result = tfunc_tpointseq(seq, lfinfo, resinterp, &done);
+    if (done)
+      return result;
+  }
 
   /* Plain per-instant lift */
   TInstant **instants = palloc(sizeof(TInstant *) * seq->count);
@@ -1069,6 +1319,148 @@ tfunc_tsequence_base(const TSequence *seq, Datum value,
 }
 
 /**
+ * @brief Walk of #tfunc_tlinearseq_base_turnpt
+ * @details The turning point function counts more than two instants in a
+ * segment if @p many is true and writes their values if @p values is true;
+ * each caller passes literal flags, for which the walk is compiled apart
+ */
+static pg_attribute_always_inline int
+tfunc_tlinearseq_base_turnpt_walk(const TSequence *seq, Datum value,
+  LiftedFunctionInfo *lfinfo, TSequence **result,
+  bool many, bool values)
+{
+  MeosType basetype = temptype_basetype(seq->temptype);
+  MeosType resbasetype = temptype_basetype(lfinfo->restype);
+  int ninsts = 0;
+  /* A segment adds its start instant and at most two turning points unless
+   * its turning point function counts more, which enlarges the array */
+  int maxinsts = seq->count * 3;
+  TInstant **instants = palloc(sizeof(TInstant *) * maxinsts);
+  TimestampTz tpbuf[TPFN_STACK_CAP];
+  /* Capacity of the array a turning point function writes */
+  int cap = many ? TPFN_STACK_CAP : 2;
+  Datum valbuf[TPFN_STACK_CAP];
+  Datum *valstack = values ? valbuf : NULL;
+  const TInstant *inst1 = TSEQUENCE_INST_N(seq, 0);
+  Datum value1 = tinstant_value_p(inst1);
+  interpType interp = MEOS_FLAGS_GET_INTERP(seq->flags);
+  /* A turning point function that writes the ends of the segments gives
+   * every instant of a segment, a constant one included */
+  bool ends = values && lfinfo->tpfn_ends && lfinfo->tpfn_base &&
+    interp == LINEAR;
+  assert(! ends || lfinfo->tpfn_value);
+  for (int i = 1; i < seq->count; i++)
+  {
+    /* Each iteration of the loop adds the start instant of the segment and
+     * its turning points */
+    const TInstant *inst2 = TSEQUENCE_INST_N(seq, i);
+    Datum value2 = tinstant_value_p(inst2);
+    if (ends)
+    {
+      TimestampTz *tps = tpbuf;
+      Datum *vals = valstack;
+      int ntps = lfinfo->tpfn_base(value1, value2, value, inst1->t, inst2->t,
+        tps, vals, cap);
+      assert(many || ntps <= 2);
+      if (ntps > TPFN_STACK_CAP)
+      {
+        tps = palloc(sizeof(TimestampTz) * ntps);
+        vals = lifting_values_room(vals, resbasetype, ntps);
+        lfinfo->tpfn_base(value1, value2, value, inst1->t, inst2->t, tps,
+          vals, ntps);
+      }
+      instants = lifting_instants_room(instants, &maxinsts,
+        ninsts + ntps + 3 * (seq->count - i));
+      ninsts = lifting_append_ends(instants, ninsts, tps, vals, ntps, lfinfo);
+      if (ntps > TPFN_STACK_CAP)
+      {
+        pfree(tps); pfree(vals);
+      }
+      inst1 = inst2;
+      value1 = value2;
+      continue;
+    }
+    instants[ninsts++] = tfunc_tinstant_base(inst1, value, lfinfo);
+    /* If not constant segment and linear compute the function on the potential
+       intermediate turning points before adding the new instant */
+    if (lfinfo->tpfn_base && interp == LINEAR &&
+      ! datum_eq(value1, value2, temptype_basetype(seq->temptype)))
+    {
+      TimestampTz *tps = tpbuf;
+      Datum *vals = valstack;
+      int ntps = lfinfo->tpfn_base(value1, value2, value, inst1->t, inst2->t,
+        tps, vals, cap);
+      assert(many || ntps <= 2);
+      if (many && unlikely(ntps > 2))
+      {
+        if (ntps > TPFN_STACK_CAP)
+        {
+          tps = palloc(sizeof(TimestampTz) * ntps);
+          vals = lifting_values_room(vals, resbasetype, ntps);
+          lfinfo->tpfn_base(value1, value2, value, inst1->t, inst2->t, tps,
+            vals, ntps);
+        }
+        /* The array holds three instants for each segment left, two turning
+         * points and the start instant, so it grows only when there are more */
+        instants = lifting_instants_room(instants, &maxinsts,
+          ninsts + ntps + 3 * (seq->count - i));
+      }
+      if (ntps == 1)
+      {
+        /* One turning point, the case of every function of this arity */
+        Datum res;
+        if (vals)
+          res = valbuf[0];
+        else
+        {
+          Datum tpvalue = tsegment_value_at_timestamptz(value1, value2,
+            inst1->temptype, inst1->t, inst2->t, tpbuf[0]);
+          res = tfunc_base_base(tpvalue, value, lfinfo);
+          DATUM_FREE(tpvalue, basetype);
+        }
+        instants[ninsts++] = tinstant_make(res, lfinfo->restype, tpbuf[0]);
+        DATUM_FREE(res, resbasetype);
+      }
+      else
+      {
+        for (int k = 0; k < ntps; k++)
+        {
+          Datum res;
+          if (vals)
+            res = vals[k];
+          else
+          {
+            Datum tpvalue = tsegment_value_at_timestamptz(value1, value2,
+              inst1->temptype, inst1->t, inst2->t, tps[k]);
+            res = tfunc_base_base(tpvalue, value, lfinfo);
+            DATUM_FREE(tpvalue, basetype);
+          }
+          instants[ninsts++] = tinstant_make(res, lfinfo->restype, tps[k]);
+          DATUM_FREE(res, resbasetype);
+        }
+        if (many && unlikely(ntps > TPFN_STACK_CAP))
+        {
+          pfree(tps);
+          if (vals)
+            pfree(vals);
+        }
+      }
+    }
+    inst1 = inst2;
+    value1 = value2;
+  }
+  /* The last instant ends the last segment, unless the turning point
+   * function wrote it, or none if the function wrote none, which it does
+   * when it raises an error */
+  if (! ends || ninsts == 0 || instants[ninsts - 1]->t != inst1->t)
+    instants[ninsts++] = tfunc_tinstant_base(inst1, value, lfinfo);
+  result[0] = lifting_tsequence_make_free(instants, ninsts,
+    seq->period.lower_inc, seq->period.upper_inc, interp,
+    lfinfo->reskeep ? NORMALIZE_NO : NORMALIZE);
+  return 1;
+}
+
+/**
  * @brief Apply a lifted function to a temporal value and a base value when
  * turning points should be added
  * @param[in] seq Temporal value
@@ -1081,52 +1473,11 @@ static int
 tfunc_tlinearseq_base_turnpt(const TSequence *seq, Datum value,
   LiftedFunctionInfo *lfinfo, TSequence **result)
 {
-  MeosType basetype = temptype_basetype(seq->temptype);
-  MeosType resbasetype = temptype_basetype(lfinfo->restype);
-  int ninsts = 0;
-  TInstant **instants = palloc(sizeof(TInstant *) * seq->count * 3);
-  const TInstant *inst1 = TSEQUENCE_INST_N(seq, 0);
-  Datum value1 = tinstant_value_p(inst1);
-  interpType interp = MEOS_FLAGS_GET_INTERP(seq->flags);
-  for (int i = 1; i < seq->count; i++)
-  {
-    /* Each iteration of the loop adds between one and two instants */
-    const TInstant *inst2 = TSEQUENCE_INST_N(seq, i);
-    Datum value2 = tinstant_value_p(inst2);
-    instants[ninsts++] = tfunc_tinstant_base(inst1, value, lfinfo);
-    /* If not constant segment and linear compute the function on the potential
-       intermediate turning points before adding the new instant */
-    if (lfinfo->tpfn_base && interp == LINEAR &&
-      ! datum_eq(value1, value2, temptype_basetype(seq->temptype)))
-    {
-      TimestampTz tpt1, tpt2;
-      int found = lfinfo->tpfn_base(value1, value2, value, inst1->t, inst2->t,
-        &tpt1, &tpt2);
-      if (found)
-      {
-        Datum tpvalue = tsegment_value_at_timestamptz(value1, value2, 
-          inst1->temptype, inst1->t, inst2->t, tpt1);
-        Datum res = tfunc_base_base(tpvalue, value, lfinfo);
-        instants[ninsts++] = tinstant_make(res, lfinfo->restype, tpt1);
-        DATUM_FREE(tpvalue, basetype); DATUM_FREE(res, resbasetype);
-        /* Account for the second turning point if any */
-        if (found > 1)
-        {
-          tpvalue = tsegment_value_at_timestamptz(value1, value2, 
-            inst1->temptype, inst1->t, inst2->t, tpt2);
-          res = tfunc_base_base(tpvalue, value, lfinfo);
-          instants[ninsts++] = tinstant_make(res, lfinfo->restype, tpt2);
-          DATUM_FREE(tpvalue, basetype); DATUM_FREE(res, resbasetype);
-        }
-      }
-    }
-    inst1 = inst2;
-    value1 = value2;
-  }
-  instants[ninsts++] = tfunc_tinstant_base(inst1, value, lfinfo);
-  result[0] = lifting_tsequence_make_free(instants, ninsts,
-    seq->period.lower_inc, seq->period.upper_inc, interp, NORMALIZE);
-  return 1;
+  if (lfinfo->tpfn_many || lfinfo->tpfn_value)
+    return tfunc_tlinearseq_base_turnpt_walk(seq, value, lfinfo, result,
+      true, lfinfo->tpfn_value);
+  return tfunc_tlinearseq_base_turnpt_walk(seq, value, lfinfo, result, false,
+    false);
 }
 
 /**
@@ -1197,9 +1548,10 @@ tfunc_tlinearseq_base_discfn(const TSequence *seq, Datum value,
         cross = lfinfo->cross_type ? 0 :
           tsegment_intersection_value(startvalue, endvalue, value,
             start->temptype, start->t, end->t, &tpt1, &tpt2);
-        /* A crossing near a bound is not reported, see floatsegm_locate().
-         * If the results at the bounds differ, the result changes at a
-         * bound, and the value in the middle tells at which one. */
+        /* A crossing dated at a bound is not reported, see
+         * #tfloatsegm_crossing. If the results at the bounds differ, the
+         * result changes at a bound, and the value in the middle tells at
+         * which one. */
         if (! cross && ! datum_eq(startresult, endresult, resbasetype))
           midpoint = true;
       }
@@ -1289,19 +1641,17 @@ tfunc_tlinearseq_base_discfn(const TSequence *seq, Datum value,
         }
         else /* ! lower_eq && ! upper_eq */
         {
-          /* The crossing is at the middle: close the current sequence */
+          /* The crossing is at the middle: close the current sequence at the
+           * crossing, which takes the value at the crossing, the sequence a
+           * closing sequence exclusive at the crossing and a singleton
+           * sequence at the crossing join into (#tsequence_join_test) */
           instants[ninsts++] = tinstant_make(startresult, restype, start->t);
-          instants[ninsts++] = tinstant_make(startresult, restype, tpt1);
+          instants[ninsts++] = tinstant_make_free(tpresult, restype, tpt1);
           result[nseqs++] = lifting_tsequence_make(instants, ninsts, lower_inc,
-            false, STEP, NORMALIZE);
+            true, STEP, NORMALIZE);
           for (int j = 0; j < ninsts; j++)
             pfree(instants[j]);
           ninsts = 0;
-          /* Add a singleton sequence with the crossing */
-          instants[0] = tinstant_make_free(tpresult, restype, tpt1);
-          result[nseqs++] = lifting_tsequence_make(instants, 1, true, true,
-            STEP, NORMALIZE);
-          pfree(instants[0]);
           /* Start a new sequence from the crossing to the end of the segment */
           lower_inc = false;
           instants[ninsts++] = tinstant_make(endresult, restype, tpt1);
@@ -1714,21 +2064,15 @@ tfunc_tdiscseq_tsequenceset(const TSequence *seq, const TSequenceSet *ss,
 /*****************************************************************************/
 
 /**
- * @brief Synchronize two temporal values and apply to them a lifted function
- * @details This function is applied when the result is a single sequence and
- * thus it is used when
- * - the function to lift has NOT instantaneous discontinuities
- * - the temporal values have equal interpolation.
- * @param[in] seq1,seq2 Temporal values
- * @param[in] lfinfo Information about the lifted function
- * @param[in] inter Overlapping period of the two sequences
- * @param[out] result Array on which the pointers of the newly constructed
- * sequences are stored
- * @pre The sequences are both linear or both step
+ * @brief Walk of #tfunc_tcontseq_tcontseq_single
+ * @details The turning point function counts more than two instants in a
+ * segment if @p many is true and writes their values if @p values is true;
+ * each caller passes literal flags, for which the walk is compiled apart
  */
-static int
-tfunc_tcontseq_tcontseq_single(const TSequence *seq1, const TSequence *seq2,
-  LiftedFunctionInfo *lfinfo, Span *inter, TSequence **result)
+static pg_attribute_always_inline int
+tfunc_tcontseq_tcontseq_single_walk(const TSequence *seq1,
+  const TSequence *seq2, LiftedFunctionInfo *lfinfo, Span *inter,
+  TSequence **result, bool many, bool values)
 {
   /*
    * General case
@@ -1760,9 +2104,26 @@ tfunc_tcontseq_tcontseq_single(const TSequence *seq1, const TSequence *seq2,
     inst2 = (TInstant *) TSEQUENCE_INST_N(seq2, j);
   }
   int count = (seq1->count - i + seq2->count - j) * 3;
-  TInstant **instants = palloc(sizeof(TInstant *) * count);
+  /* A segment adds its end instant and at most two turning points unless its
+   * turning point function counts more, which enlarges the array */
+  int maxinsts = count;
+  TInstant **instants = palloc(sizeof(TInstant *) * maxinsts);
   TInstant **tofree = palloc(sizeof(TInstant *) * count);
+  TimestampTz tpbuf[TPFN_STACK_CAP];
+  /* Capacity of the array a turning point function writes */
+  int cap = many ? TPFN_STACK_CAP : 2;
+  Datum valbuf[TPFN_STACK_CAP];
+  Datum *valstack = values ? valbuf : NULL;
   Datum value;
+  /* A turning point function that writes the ends of the segments gives
+   * every instant of a segment, and the function is evaluated only at an
+   * instant that ends no segment */
+  bool ends = values && lfinfo->tpfn_ends && lfinfo->tpfn_temp &&
+    interp1 == LINEAR;
+  assert(! ends || lfinfo->tpfn_value);
+  /* Number of synchronized instants read when the turning point function
+   * writes the ends of the segments, else the instants added count them */
+  int nsync = 0;
   while (i < seq1->count && j < seq2->count &&
     (inst1->t <= upper || inst2->t <= upper))
   {
@@ -1791,53 +2152,133 @@ tfunc_tcontseq_tcontseq_single(const TSequence *seq1, const TSequence *seq2,
     }
     /* If not the first instant compute the function on the potential
        turning point before adding the new instants */
-    if (lfinfo->tpfn_temp && ninsts > 0)
+    if (lfinfo->tpfn_temp && (ends ? nsync : ninsts) > 0)
     {
       Datum start1 = tinstant_value_p(prev1);
       Datum end1 = tinstant_value_p(inst1);
       Datum start2 = tinstant_value_p(prev2);
       Datum end2 = tinstant_value_p(inst2);
-      Datum tpvalue1, tpvalue2, tpresult;
-      TimestampTz tpt1, tpt2;
-      int found = lfinfo->tpfn_temp(start1, end1, start2, end2, lfinfo->param[0],
-        prev1->t, inst1->t, &tpt1, &tpt2);
-      /* Avoid adding a turning point at the same timestamp added next */
-      if (found && tpt1 != prev1->t)
+      TimestampTz *tps = tpbuf;
+      Datum *vals = valstack;
+      int ntps = lfinfo->tpfn_temp(start1, end1, start2, end2,
+        lfinfo->param[0], prev1->t, inst1->t, tps, vals, cap);
+      assert(many || ntps <= 2);
+      if (ends)
       {
-        tpvalue1 = tsegment_value_at_timestamptz(start1, end1, prev1->temptype,
-          prev1->t, inst1->t, tpt1);
-        tpvalue2 = tsegment_value_at_timestamptz(start2, end2, prev1->temptype,
-          prev1->t, inst1->t, tpt1);
-        tpresult = tfunc_base_base(tpvalue1, tpvalue2, lfinfo);
-        instants[ninsts++] = tinstant_make_free(tpresult, lfinfo->restype,
-          tpt1);
-        DATUM_FREE(tpvalue1, basetype); DATUM_FREE(tpvalue2, basetype);
-        DATUM_FREE(tpresult, basetype_res);
+        if (ntps > TPFN_STACK_CAP)
+        {
+          tps = palloc(sizeof(TimestampTz) * ntps);
+          vals = lifting_values_room(vals, basetype_res, ntps);
+          lfinfo->tpfn_temp(start1, end1, start2, end2, lfinfo->param[0],
+            prev1->t, inst1->t, tps, vals, ntps);
+        }
+        instants = lifting_instants_room(instants, &maxinsts, ninsts + ntps +
+          3 * (seq1->count - i + seq2->count - j + 1));
+        ninsts = lifting_append_ends(instants, ninsts, tps, vals, ntps,
+          lfinfo);
+        if (ntps > TPFN_STACK_CAP)
+        {
+          pfree(tps); pfree(vals);
+        }
       }
-      /* Account for the second turning point if any */
-      if (found > 1)
+      else if (ntps == 1)
       {
-        tpvalue1 = tsegment_value_at_timestamptz(start1, end1, prev1->temptype,
-          prev1->t, inst1->t, tpt2);
-        tpvalue2 = tsegment_value_at_timestamptz(start2, end2, prev1->temptype,
-          prev1->t, inst1->t, tpt2);
-        tpresult = tfunc_base_base(tpvalue1, tpvalue2, lfinfo);
-        instants[ninsts++] = tinstant_make_free(tpresult, lfinfo->restype,
-          tpt2);
-        DATUM_FREE(tpvalue1, basetype); DATUM_FREE(tpvalue2, basetype);
-        DATUM_FREE(tpresult, basetype_res);
+        /* One turning point, the case of every function of this arity; one
+         * at the start of the segment is the instant added there */
+        if (tpbuf[0] != prev1->t)
+        {
+          Datum tpresult;
+          if (vals)
+            tpresult = valbuf[0];
+          else
+          {
+            Datum tpvalue1 = tsegment_value_at_timestamptz(start1, end1,
+              prev1->temptype, prev1->t, inst1->t, tpbuf[0]);
+            Datum tpvalue2 = tsegment_value_at_timestamptz(start2, end2,
+              prev1->temptype, prev1->t, inst1->t, tpbuf[0]);
+            tpresult = tfunc_base_base(tpvalue1, tpvalue2, lfinfo);
+            DATUM_FREE(tpvalue1, basetype); DATUM_FREE(tpvalue2, basetype);
+          }
+          instants[ninsts++] = tinstant_make_free(tpresult, lfinfo->restype,
+            tpbuf[0]);
+        }
+        else if (vals)
+          DATUM_FREE(valbuf[0], basetype_res);
+      }
+      else if (ntps > 1)
+      {
+        if (many && unlikely(ntps > 2))
+        {
+          if (ntps > TPFN_STACK_CAP)
+          {
+            tps = palloc(sizeof(TimestampTz) * ntps);
+            vals = lifting_values_room(vals, basetype_res, ntps);
+            lfinfo->tpfn_temp(start1, end1, start2, end2, lfinfo->param[0],
+              prev1->t, inst1->t, tps, vals, ntps);
+          }
+          /* The array holds three instants for each synchronized instant
+           * left, two turning points and the instant, so it grows only when
+           * there are more */
+          instants = lifting_instants_room(instants, &maxinsts, ninsts +
+            ntps + 3 * (seq1->count - i + seq2->count - j + 1));
+        }
+        for (int k = 0; k < ntps; k++)
+        {
+          /* Avoid adding a turning point at the same timestamp added next */
+          if (k == 0 && tps[0] == prev1->t)
+          {
+            if (vals)
+              DATUM_FREE(vals[0], basetype_res);
+            continue;
+          }
+          Datum tpresult;
+          if (vals)
+            tpresult = vals[k];
+          else
+          {
+            Datum tpvalue1 = tsegment_value_at_timestamptz(start1, end1,
+              prev1->temptype, prev1->t, inst1->t, tps[k]);
+            Datum tpvalue2 = tsegment_value_at_timestamptz(start2, end2,
+              prev1->temptype, prev1->t, inst1->t, tps[k]);
+            tpresult = tfunc_base_base(tpvalue1, tpvalue2, lfinfo);
+            DATUM_FREE(tpvalue1, basetype); DATUM_FREE(tpvalue2, basetype);
+          }
+          instants[ninsts++] = tinstant_make_free(tpresult, lfinfo->restype,
+            tps[k]);
+        }
+        if (many && unlikely(ntps > TPFN_STACK_CAP))
+        {
+          pfree(tps);
+          if (vals)
+            pfree(vals);
+        }
       }
     }
     /* Compute the function on the synchronized instants */
-    value = tfunc_base_base(tinstant_value_p(inst1), tinstant_value_p(inst2),
-      lfinfo);
-    instants[ninsts++] = tinstant_make_free(value, lfinfo->restype, inst1->t);
+    if (! ends)
+    {
+      value = tfunc_base_base(tinstant_value_p(inst1),
+        tinstant_value_p(inst2), lfinfo);
+      instants[ninsts++] = tinstant_make_free(value, lfinfo->restype,
+        inst1->t);
+    }
+    if (ends)
+      nsync++;
     if (i == seq1->count || j == seq2->count)
       break;
     prev1 = inst1;
     prev2 = inst2;
     inst1 = (TInstant *) TSEQUENCE_INST_N(seq1, i);
     inst2 = (TInstant *) TSEQUENCE_INST_N(seq2, j);
+  }
+  /* The last instant ends the last segment, unless the turning point
+   * function wrote it, or none if the function wrote none, which it does
+   * when it raises an error */
+  if (ends && (ninsts == 0 || instants[ninsts - 1]->t != inst1->t))
+  {
+    value = tfunc_base_base(tinstant_value_p(inst1), tinstant_value_p(inst2),
+      lfinfo);
+    instants[ninsts++] = tinstant_make_free(value, lfinfo->restype, inst1->t);
   }
   /* We are sure that ninsts != 0 due to the period intersection test above */
   /* The last two values of sequences with step interpolation and exclusive
@@ -1856,8 +2297,32 @@ tfunc_tcontseq_tcontseq_single(const TSequence *seq1, const TSequence *seq2,
   if (interp == LINEAR && ! lfinfo->reslinear)
     interp = STEP;
   result[0] = lifting_tsequence_make_free(instants, ninsts, inter->lower_inc,
-    inter->upper_inc, interp, NORMALIZE);
+    inter->upper_inc, interp, lfinfo->reskeep ? NORMALIZE_NO : NORMALIZE);
   return 1;
+}
+
+/**
+ * @brief Synchronize two temporal values and apply to them a lifted function
+ * @details This function is applied when the result is a single sequence and
+ * thus it is used when
+ * - the function to lift has NOT instantaneous discontinuities
+ * - the temporal values have equal interpolation.
+ * @param[in] seq1,seq2 Temporal values
+ * @param[in] lfinfo Information about the lifted function
+ * @param[in] inter Overlapping period of the two sequences
+ * @param[out] result Array on which the pointers of the newly constructed
+ * sequences are stored
+ * @pre The sequences are both linear or both step
+ */
+static int
+tfunc_tcontseq_tcontseq_single(const TSequence *seq1, const TSequence *seq2,
+  LiftedFunctionInfo *lfinfo, Span *inter, TSequence **result)
+{
+  if (lfinfo->tpfn_many || lfinfo->tpfn_value)
+    return tfunc_tcontseq_tcontseq_single_walk(seq1, seq2, lfinfo, inter,
+      result, true, lfinfo->tpfn_value);
+  return tfunc_tcontseq_tcontseq_single_walk(seq1, seq2, lfinfo, inter,
+    result, false, false);
 }
 
 /**
@@ -1939,7 +2404,7 @@ tfunc_tcontseq_tcontseq_discfn(const TSequence *seq1, const TSequence *seq2,
     Datum endvalue2 = (interp2 == LINEAR) ? tinstant_value_p(end2) : startvalue2;
     Datum endresult = tfunc_base_base(endvalue1, endvalue2, lfinfo);
     Datum tpvalue1, tpvalue2, tpresult;
-    TimestampTz tpt1 = 0, tpt2 = 0; /* make compiler quiet */
+    TimestampTz tpt1 = 0; /* make compiler quiet */
     bool lower_eq;
 
     /* Determine whether there is a crossing in the middle of the segments
@@ -1957,14 +2422,24 @@ tfunc_tcontseq_tcontseq_discfn(const TSequence *seq1, const TSequence *seq2,
         midpoint = true;
       else
       {
-        cross = lfinfo->tpfn_temp ?
-          lfinfo->tpfn_temp(startvalue1, endvalue1, startvalue2, endvalue2,
-            lfinfo->param[0], start1->t, end1->t, &tpt1, &tpt2) :
-          tsegment_intersection(startvalue1, endvalue1, startvalue2, endvalue2,
-            start1->temptype, start1->t, end1->t, &tpt1, &tpt2);
-        /* A crossing near a bound is not reported, see floatsegm_locate().
-         * If the results at the bounds differ, the result changes at a
-         * bound, and the value in the middle tells at which one. */
+        /* The interval of the segment during which the predicate holds, one
+         * at most, of which the start is read */
+        TimestampTz tps[2];
+        if (lfinfo->tpfn_temp)
+        {
+          cross = lfinfo->tpfn_temp(startvalue1, endvalue1, startvalue2,
+            endvalue2, lfinfo->param[0], start1->t, end1->t, tps, NULL, 2);
+          assert(cross <= 2);
+        }
+        else
+          cross = tsegment_intersection(startvalue1, endvalue1, startvalue2,
+            endvalue2, start1->temptype, start1->t, end1->t, &tps[0], &tps[1]);
+        if (cross)
+          tpt1 = tps[0];
+        /* A crossing dated at a bound is not reported, see
+         * #tnumbersegm_crossing. If the results at the bounds differ, the
+         * result changes at a bound, and the value in the middle tells at
+         * which one. */
         if (! cross && ! datum_eq(startresult, endresult, resbasetype))
           midpoint = true;
       }
@@ -2022,8 +2497,18 @@ tfunc_tcontseq_tcontseq_discfn(const TSequence *seq1, const TSequence *seq2,
       {
         tpvalue1 = tsegment_value_at_timestamptz(startvalue1, endvalue1,
           start1->temptype, start1->t, end1->t, tpt1);
-        tpvalue2 = tsegment_value_at_timestamptz(startvalue2, endvalue2,
-          start1->temptype, start1->t, end1->t, tpt1);
+        /* Two segments take one value at their crossing, which the function
+         * reads. The values interpolated at the microsecond dating it differ
+         * by their rounding for two float segments, and two point segments
+         * construct two points apart by their rounding where the meeting
+         * falls between two microseconds, a meeting their intersection
+         * decides (#tgeompointsegm_meet, #tgeogpointsegm_intersection) */
+        tpvalue2 = (! lfinfo->tpfn_temp &&
+            (start1->temptype == T_TFLOAT ||
+             tpoint_type(start1->temptype))) ?
+          datum_copy(tpvalue1, basetype) :
+          tsegment_value_at_timestamptz(startvalue2, endvalue2,
+            start1->temptype, start1->t, end1->t, tpt1);
         tpresult = tfunc_base_base(tpvalue1, tpvalue2, lfinfo);
         DATUM_FREE(tpvalue1, basetype); DATUM_FREE(tpvalue2, basetype);
         lower_eq = datum_eq(startresult, tpresult, resbasetype);
@@ -2045,6 +2530,23 @@ tfunc_tcontseq_tcontseq_discfn(const TSequence *seq1, const TSequence *seq2,
           /* The lower_inc of the new sequence is false if lower_eq is true */
           lower_inc = ! lower_eq;
           /* Start a new sequence */
+          instants[ninsts++] = tinstant_make(endresult, restype, tpt1);
+        }
+        else if (interp == STEP)
+        {
+          /* The crossing is at the middle: close the current sequence at the
+           * crossing, which takes the value at the crossing, the sequence a
+           * closing sequence exclusive at the crossing and a singleton
+           * sequence at the crossing join into (#tsequence_join_test) */
+          instants[ninsts++] = tinstant_make(startresult, restype, start1->t);
+          instants[ninsts++] = tinstant_make_free(tpresult, restype, tpt1);
+          result[nseqs++] = lifting_tsequence_make(instants, ninsts, lower_inc,
+            true, interp, NORMALIZE);
+          for (int k = 0; k < ninsts; k++)
+            pfree(instants[k]);
+          ninsts = 0;
+          /* Start a new sequence from the crossing to the end of the segment */
+          lower_inc = false;
           instants[ninsts++] = tinstant_make(endresult, restype, tpt1);
         }
         else /* ! lower_eq && ! upper_eq */
@@ -2098,16 +2600,15 @@ tfunc_tcontseq_tcontseq_discfn(const TSequence *seq1, const TSequence *seq2,
 }
 
 /**
- * @brief Synchronize two temporal values and apply to them a lifted function
- * @note This function is called when one sequence has linear and the other
- * has step interpolation, in either order, and #tfunc_tcontseq_tcontseq_single
- * when both have the same interpolation. The value of the step sequence
- * changes at its instants, so a sequence of the result closes at each of
- * them, while the instants of the linear sequence are kept inside it.
+ * @brief Walk of #tfunc_tlinearseq_tstepseq
+ * @details The turning point function counts more than two instants in a
+ * segment if @p many is true and writes their values if @p values is true;
+ * each caller passes literal flags, for which the walk is compiled apart
  */
-static int
-tfunc_tlinearseq_tstepseq(const TSequence *seq1, const TSequence *seq2,
-  LiftedFunctionInfo *lfinfo, Span *inter, TSequence **result)
+static pg_attribute_always_inline int
+tfunc_tlinearseq_tstepseq_walk(const TSequence *seq1, const TSequence *seq2,
+  LiftedFunctionInfo *lfinfo, Span *inter, TSequence **result,
+  bool many, bool values)
 {
   interpType interp1 = MEOS_FLAGS_GET_INTERP(seq1->flags);
   interpType interp2 = MEOS_FLAGS_GET_INTERP(seq2->flags);
@@ -2116,10 +2617,16 @@ tfunc_tlinearseq_tstepseq(const TSequence *seq1, const TSequence *seq2,
   MeosType basetype = temptype_basetype(seq1->temptype);
   /* Array that keeps the instants of a sequence of the result, which it
    * gathers from the instants of both inputs and from the turning points
-   * between them, at most two per segment as in
+   * between them, at most two per segment unless a turning point function
+   * counts more, which enlarges the array, as in
    * #tfunc_tcontseq_tcontseq_single */
-  TInstant **instants = palloc(sizeof(TInstant *) *
-    (seq1->count + seq2->count) * 3);
+  int maxinsts = (seq1->count + seq2->count) * 3;
+  TInstant **instants = palloc(sizeof(TInstant *) * maxinsts);
+  TimestampTz tpbuf[TPFN_STACK_CAP];
+  /* Capacity of the array a turning point function writes */
+  int cap = many ? TPFN_STACK_CAP : 2;
+  Datum valbuf[TPFN_STACK_CAP];
+  Datum *valstack = values ? valbuf : NULL;
   /* Array that keeps the new instants added for synchronization */
   TInstant **tofree = palloc(sizeof(TInstant *) *
     (seq1->count + seq2->count) * 2);
@@ -2142,11 +2649,19 @@ tfunc_tlinearseq_tstepseq(const TSequence *seq1, const TSequence *seq2,
   bool lower_inc = inter->lower_inc;
   MeosType restype = lfinfo->restype;
   MeosType resbasetype = temptype_basetype(restype);
+  /* A turning point function that writes the ends of the segments gives
+   * every instant of a segment, and the function is evaluated only at an
+   * instant that ends no segment */
+  bool ends = values && lfinfo->tpfn_ends && lfinfo->tpfn_temp;
+  assert(! ends || lfinfo->tpfn_value);
   /* Compute the function at the start instant */
   Datum startvalue1 = tinstant_value_p(start1);
   Datum startvalue2 = tinstant_value_p(start2);
-  Datum startresult = tfunc_base_base(startvalue1, startvalue2, lfinfo);
-  /* One sequence is produced for each instant of the step sequence */
+  Datum startresult = 0;
+  if (! ends)
+    startresult = tfunc_base_base(startvalue1, startvalue2, lfinfo);
+  /* One sequence is produced for each instant of the step sequence, or for
+   * each segment (#LiftedFunctionInfo.ressegs) */
   while (i < seq1->count && j < seq2->count)
   {
     /* Synchronize the two end instants */
@@ -2176,8 +2691,12 @@ tfunc_tlinearseq_tstepseq(const TSequence *seq1, const TSequence *seq2,
     /* Compute the function at the end instant */
     Datum endvalue1 = tinstant_value_p(end1);
     Datum endvalue2 = tinstant_value_p(end2);
-    Datum endresult = tfunc_base_base(endvalue1, endvalue2, lfinfo);
-    instants[ninsts++] = tinstant_make(startresult, restype, start1->t);
+    Datum endresult = 0;
+    if (! ends)
+    {
+      endresult = tfunc_base_base(endvalue1, endvalue2, lfinfo);
+      instants[ninsts++] = tinstant_make(startresult, restype, start1->t);
+    }
     /* Add the turning points of the segment, where the step sequence keeps
      * its start value up to the end instant, as #tfunc_tcontseq_tcontseq_single
      * adds them for two linear sequences */
@@ -2185,53 +2704,148 @@ tfunc_tlinearseq_tstepseq(const TSequence *seq1, const TSequence *seq2,
     {
       Datum segend1 = step1 ? startvalue1 : endvalue1;
       Datum segend2 = step1 ? endvalue2 : startvalue2;
-      TimestampTz tpt[2];
-      int found = lfinfo->tpfn_temp(startvalue1, segend1, startvalue2, segend2,
-        lfinfo->param[0], start1->t, end1->t, &tpt[0], &tpt[1]);
-      for (int k = 0; k < found; k++)
+      TimestampTz *tps = tpbuf;
+      Datum *vals = valstack;
+      int ntps = lfinfo->tpfn_temp(startvalue1, segend1, startvalue2, segend2,
+        lfinfo->param[0], start1->t, end1->t, tps, vals, cap);
+      assert(many || ntps <= 2);
+      if (ends)
+      {
+        if (ntps > TPFN_STACK_CAP)
+        {
+          tps = palloc(sizeof(TimestampTz) * ntps);
+          vals = lifting_values_room(vals, resbasetype, ntps);
+          lfinfo->tpfn_temp(startvalue1, segend1, startvalue2, segend2,
+            lfinfo->param[0], start1->t, end1->t, tps, vals, ntps);
+        }
+        instants = lifting_instants_room(instants, &maxinsts, ninsts + ntps +
+          3 * (seq1->count - i + seq2->count - j + 1));
+        ninsts = lifting_append_ends(instants, ninsts, tps, vals, ntps,
+          lfinfo);
+        if (ntps > TPFN_STACK_CAP)
+        {
+          pfree(tps); pfree(vals);
+        }
+        ntps = 0;
+      }
+      if (many && unlikely(ntps > 2))
+      {
+        if (ntps > TPFN_STACK_CAP)
+        {
+          tps = palloc(sizeof(TimestampTz) * ntps);
+          vals = lifting_values_room(vals, resbasetype, ntps);
+          lfinfo->tpfn_temp(startvalue1, segend1, startvalue2, segend2,
+            lfinfo->param[0], start1->t, end1->t, tps, vals, ntps);
+        }
+        /* The array holds three instants for each segment left, two turning
+         * points and the instant closing the sequence or starting the next
+         * segment, so it grows only when there are more */
+        instants = lifting_instants_room(instants, &maxinsts, ninsts + ntps +
+          3 * (seq1->count - i + seq2->count - j + 1));
+      }
+      for (int k = 0; k < ntps; k++)
       {
         /* A turning point on a bound is the instant added there */
-        if (tpt[k] <= start1->t || tpt[k] >= end1->t ||
-            (k == 1 && tpt[1] == tpt[0]))
+        if (tps[k] <= start1->t || tps[k] >= end1->t ||
+            (k > 0 && tps[k] == tps[k - 1]))
+        {
+          if (vals)
+            DATUM_FREE(vals[k], resbasetype);
           continue;
-        Datum tpvalue1 = tsegment_value_at_timestamptz(startvalue1, segend1,
-          start1->temptype, start1->t, end1->t, tpt[k]);
-        Datum tpvalue2 = tsegment_value_at_timestamptz(startvalue2, segend2,
-          start2->temptype, start1->t, end1->t, tpt[k]);
-        Datum tpresult = tfunc_base_base(tpvalue1, tpvalue2, lfinfo);
-        instants[ninsts++] = tinstant_make_free(tpresult, restype, tpt[k]);
-        DATUM_FREE(tpvalue1, basetype); DATUM_FREE(tpvalue2, basetype);
+        }
+        Datum tpresult;
+        if (vals)
+          tpresult = vals[k];
+        else
+        {
+          Datum tpvalue1 = tsegment_value_at_timestamptz(startvalue1, segend1,
+            start1->temptype, start1->t, end1->t, tps[k]);
+          Datum tpvalue2 = tsegment_value_at_timestamptz(startvalue2, segend2,
+            start2->temptype, start1->t, end1->t, tps[k]);
+          tpresult = tfunc_base_base(tpvalue1, tpvalue2, lfinfo);
+          DATUM_FREE(tpvalue1, basetype); DATUM_FREE(tpvalue2, basetype);
+        }
+        instants[ninsts++] = tinstant_make_free(tpresult, restype, tps[k]);
+      }
+      if (many && unlikely(ntps > TPFN_STACK_CAP))
+      {
+        pfree(tps);
+        if (vals)
+          pfree(vals);
       }
     }
-    /* Close the current sequence if the step sequence changed value */
-    if (makeseq)
+    /* Close the current sequence if the step sequence changed value, or at
+     * the end of each segment */
+    if (makeseq || lfinfo->ressegs)
     {
-      Datum closeresult = (interp1 == LINEAR) ?
-        tfunc_base_base(endvalue1, startvalue2, lfinfo) :
-        tfunc_base_base(startvalue1, endvalue2, lfinfo);
-      instants[ninsts++] = tinstant_make_free(closeresult, restype, end1->t);
+      /* The turning point function wrote the end of the segment, where the
+       * step sequence keeps its start value */
+      if (! ends)
+      {
+        Datum closeresult = (interp1 == LINEAR) ?
+          tfunc_base_base(endvalue1, startvalue2, lfinfo) :
+          tfunc_base_base(startvalue1, endvalue2, lfinfo);
+        instants[ninsts++] = tinstant_make_free(closeresult, restype,
+          end1->t);
+      }
       result[nseqs++] = lifting_tsequence_make(instants, ninsts, lower_inc,
         false, LINEAR, NORMALIZE_NO);
       for (int k = 0; k < ninsts; k++)
         pfree(instants[k]);
       ninsts = 0;
+      /* The next sequence starts at the instant closing this one, which the
+       * step sequence holds with its new value. A sequence left open keeps
+       * the lower bound it started with */
+      lower_inc = true;
     }
     start1 = end1; start2 = end2;
     startvalue1 = endvalue1; startvalue2 = endvalue2;
-    DATUM_FREE(startresult, resbasetype);
-    startresult = endresult;
-    lower_inc = true;
+    if (! ends)
+    {
+      DATUM_FREE(startresult, resbasetype);
+      startresult = endresult;
+    }
   }
   /* Add a final sequence if any */
   if (inter->upper_inc)
+  {
+    if (ends)
+      startresult = tfunc_base_base(startvalue1, startvalue2, lfinfo);
     instants[ninsts++] = tinstant_make_free(startresult, restype, start1->t);
+  }
+  /* A sequence left open ends at the exclusive end of the period, with the
+   * value the step sequence holds before it */
+  else if (! ends && ninsts > 0)
+    instants[ninsts++] = tinstant_make_free(startresult, restype, start1->t);
+  else if (! ends)
+    DATUM_FREE(startresult, resbasetype);
   if (ninsts > 0)
     result[nseqs++] = lifting_tsequence_make(instants, ninsts,
       (ninsts == 1) ? true : lower_inc, (ninsts == 1) ? true : inter->upper_inc,
-      LINEAR, NORMALIZE);
+      LINEAR, lfinfo->reskeep ? NORMALIZE_NO : NORMALIZE);
   pfree_array((void **) tofree, nfree);
   pfree(instants);
   return nseqs;
+}
+
+/**
+ * @brief Synchronize two temporal values and apply to them a lifted function
+ * @note This function is called when one sequence has linear and the other
+ * has step interpolation, in either order, and #tfunc_tcontseq_tcontseq_single
+ * when both have the same interpolation. The value of the step sequence
+ * changes at its instants, so a sequence of the result closes at each of
+ * them, while the instants of the linear sequence are kept inside it, unless
+ * the result has one sequence for each segment (ressegs).
+ */
+static int
+tfunc_tlinearseq_tstepseq(const TSequence *seq1, const TSequence *seq2,
+  LiftedFunctionInfo *lfinfo, Span *inter, TSequence **result)
+{
+  if (lfinfo->tpfn_many || lfinfo->tpfn_value)
+    return tfunc_tlinearseq_tstepseq_walk(seq1, seq2, lfinfo, inter, result,
+      true, lfinfo->tpfn_value);
+  return tfunc_tlinearseq_tstepseq_walk(seq1, seq2, lfinfo, inter, result,
+    false, false);
 }
 
 /**
@@ -2306,7 +2920,7 @@ tfunc_tcontseq_tcontseq(const TSequence *seq1, const TSequence *seq2,
   else
   {
     TSequenceSet *result = lifting_tsequenceset_make_free(sequences, nseqs,
-      NORMALIZE);
+      lfinfo->reskeep ? NORMALIZE_NO : NORMALIZE);
     if (result && result->count == 1)
     {
       Temporal *resultseq = (Temporal *) tsequenceset_as_tsequence(result);
@@ -2701,6 +3315,63 @@ eafunc_tlinearseq_base(const TSequence *seq, Datum value,
      * mid-segment crossings are conservatively missed for ?= / ?<>. */
     if (lfinfo->cross_type)
     {
+      start = end;
+      lower_inc = true;
+      continue;
+    }
+    /* A float segment crosses the value strictly inside, in continuous time,
+     * where the value lies strictly between its bound values, a comparison
+     * of the doubles, whichever microsecond dates the crossing. On each side
+     * of the crossing the segment compares with the value as its bound value
+     * there does */
+    if (basetype == T_FLOAT8)
+    {
+      double dstart = DatumGetFloat8(startvalue);
+      double dend = DatumGetFloat8(endvalue);
+      double dvalue = DatumGetFloat8(value);
+      if (Min(dstart, dend) < dvalue && dvalue < Max(dstart, dend))
+      {
+        if (eafunc_value_decides(value, value, lfinfo, &result) ||
+            eafunc_value_decides(startvalue, value, lfinfo, &result) ||
+            eafunc_value_decides(endvalue, value, lfinfo, &result))
+          return result;
+        start = end;
+        lower_inc = true;
+        continue;
+      }
+    }
+    /* The point twin of the float case: a point segment meets the value
+     * strictly inside, in continuous time, where it meets the segment
+     * standing still at the value, as the doubles of the ends prove it
+     * (#tgeompointsegm_meet, #tgeogpointsegm_meet), whichever microsecond
+     * dates the meeting, and elsewhere it differs from the value at every
+     * instant inside. Away from the meeting the segment differs from the
+     * value as its bound value other than the value does, the functions of a
+     * point and a value comparing them for equality. A circular buffer meets
+     * the value as a point with Z of its centre and radius does
+     * (#tcbuffersegm_meet), its functions with a value comparing them for
+     * equality as well */
+    if (seq->temptype == T_TGEOMPOINT || seq->temptype == T_TGEOGPOINT
+#if CBUFFER
+        || seq->temptype == T_TCBUFFER
+#endif /* CBUFFER */
+       )
+    {
+      bool meet;
+#if CBUFFER
+      if (seq->temptype == T_TCBUFFER)
+        meet = tcbuffersegm_meet(startvalue, endvalue, value);
+      else
+#endif /* CBUFFER */
+        meet = (seq->temptype == T_TGEOMPOINT) ?
+          tgeompointsegm_meet(startvalue, endvalue, value, value) :
+          tgeogpointsegm_meet(startvalue, endvalue, value, value, start->t,
+            end->t);
+      Datum other = datum_eq(startvalue, value, basetype) ? endvalue :
+        startvalue;
+      if ((meet && eafunc_value_decides(value, value, lfinfo, &result)) ||
+          eafunc_value_decides(other, value, lfinfo, &result))
+        return result;
       start = end;
       lower_inc = true;
       continue;
@@ -3114,6 +3785,39 @@ eafunc_tdiscseq_tsequenceset(const TSequence *seq, const TSequenceSet *ss,
 }
 
 /**
+ * @brief Return the lifted function applied to the values that two
+ * synchronized segments take at a timestamp, or the answer that decides
+ * neither quantifier when the segments do not take values there
+ * @param[in] startvalue1,endvalue1 Values defining the first segment
+ * @param[in] startvalue2,endvalue2 Values defining the second segment
+ * @param[in] start,end Instants whose timestamps define the segments
+ * @param[in] t Timestamp
+ * @param[in] lower_inc True when the segments take the start timestamp
+ * @param[in] lfinfo Information about the lifted function
+ * @note The middle of a piece shorter than two microseconds is its start,
+ * which is as finely as the time type resolves a piece, as for
+ * #eafunc_midpoint_decides
+ */
+static bool
+eafunc_segments_at(Datum startvalue1, Datum endvalue1, Datum startvalue2,
+  Datum endvalue2, const TInstant *start, const TInstant *end, TimestampTz t,
+  bool lower_inc, LiftedFunctionInfo *lfinfo)
+{
+  assert(start); assert(end); assert(start->t <= t); assert(t < end->t);
+  if (t == start->t && ! lower_inc)
+    return ! lfinfo->ever;
+  MeosType basetype = temptype_basetype(start->temptype);
+  Datum value1 = tsegment_value_at_timestamptz(startvalue1, endvalue1,
+    start->temptype, start->t, end->t, t);
+  Datum value2 = tsegment_value_at_timestamptz(startvalue2, endvalue2,
+    start->temptype, start->t, end->t, t);
+  bool result = DatumGetBool(tfunc_base_base(value1, value2, lfinfo));
+  DATUM_FREE(value1, basetype);
+  DATUM_FREE(value2, basetype);
+  return result;
+}
+
+/**
  * @brief Synchronize two temporal values and apply to them a lifted function
  * @details This function is applied for functions with instantaneous
  * discontinuities and when at least one temporal value has linear
@@ -3153,6 +3857,11 @@ eafunc_tcontseq_tcontseq_discfn(const TSequence *seq1,
   interpType interp1 = MEOS_FLAGS_GET_INTERP(seq1->flags);
   interpType interp2 = MEOS_FLAGS_GET_INTERP(seq2->flags);
   MeosType basetype = temptype_basetype(seq1->temptype);
+  /* Whether the values of two linear sequences are equal at the start of
+   * the segment, as read for a comparison */
+  bool linear = (interp1 == LINEAR && interp2 == LINEAR);
+  bool prevendeq = linear && ! lfinfo->tpfn_temp &&
+    datum_eq(tinstant_value_p(start1), tinstant_value_p(start2), basetype);
   bool res;
   while (i < seq1->count && j < seq2->count)
   {
@@ -3188,54 +3897,198 @@ eafunc_tcontseq_tcontseq_discfn(const TSequence *seq1,
       end1 = tsegment_at_timestamptz(start1, end1, interp1, end2->t);
       tofree[nfree++] = end1;
     }
-    /* Compute the function at the end instant */
+    /* Values that the segments tend to at the end instant. A step segment
+     * jumps there and the period may exclude it, so the end instant is read
+     * only where the sequences take it, as the start of the next segment or
+     * as the final instant below */
     Datum endvalue1 = (interp1 == LINEAR) ? tinstant_value_p(end1) : startvalue1;
     Datum endvalue2 = (interp2 == LINEAR) ? tinstant_value_p(end2) : startvalue2;
-    res = DatumGetBool(tfunc_base_base(endvalue1, endvalue2, lfinfo));
-    if ((lfinfo->ever && res) || (! lfinfo->ever && ! res))
+    /* Read the function right before the end instant and, when the period
+     * excludes the start instant, right after it, where the segments take
+     * values whichever bounds the period excludes */
+    TimestampTz tpt1, tpt2;
+    int cross = 0;
+    if (lfinfo->tpfn_inside)
     {
-      pfree_array((void **) tofree, nfree);
-      return lfinfo->ever ? 1 : 0;
-    }
-    /* If either the start values or the end values are equal, determine
-     * whether there is a crossing and if there is one compute the value at
-     * the crossing */
-    if (datum_ne(startvalue1, startvalue2, basetype) ||
-        datum_eq(endvalue1, endvalue2, basetype))
-    {
-      TimestampTz tpt1, tpt2;
-      int cross = lfinfo->tpfn_temp ?
-        lfinfo->tpfn_temp(startvalue1, endvalue1, startvalue2, endvalue2,
-          lfinfo->param[0], start1->t, end1->t, &tpt1, &tpt2) :
-        tsegment_intersection(startvalue1, endvalue1, startvalue2, endvalue2,
-          start1->temptype, start1->t, end1->t, &tpt1, &tpt2);
-      if (cross)
+      /* A lift deciding the predicate strictly inside the segment over
+       * continuous time reads its ends as instants above and below: ever
+       * holds where it holds at some instant inside, and always fails where
+       * it fails at one (#tcbuffersegm_contains_inside) */
+      if (lfinfo->tpfn_inside(startvalue1, endvalue1, startvalue2, endvalue2,
+            lfinfo->param[0], lfinfo->ever) == lfinfo->ever)
       {
-        /* The predicate may hold only strictly inside the turning-point
-         * interval (t1, t2) -- for a within-distance predicate over a
-         * trajectory crossing the values are within the band between t1 and
-         * t2 but exactly on the band at the bounds, whose value rounded to
-         * the microsecond can fall just outside. Evaluate at the midpoint,
-         * where the predicate holds robustly, in addition to the bound t1. */
-        TimestampTz tpts[2];
-        int ntpts = 0;
-        tpts[ntpts++] = tpt1;
-        if (tpt2 != tpt1)
-          tpts[ntpts++] = tpt1 + (tpt2 - tpt1) / 2;
-        for (int k = 0; k < ntpts; k++)
+        pfree_array((void **) tofree, nfree);
+        return lfinfo->ever ? 1 : 0;
+      }
+    }
+    else if (lfinfo->tpfn_temp)
+    {
+      /* The function changes only at the bounds of the period [tpt1, tpt2]
+       * that the turning point function returns, so it is read in the middle
+       * of the pieces of the segment between them and the segment bounds,
+       * the whole segment without a turning point */
+      TimestampTz tpi[2];
+      cross = lfinfo->tpfn_temp(startvalue1, endvalue1, startvalue2,
+        endvalue2, lfinfo->param[0], start1->t, end1->t, tpi, NULL, 2);
+      assert(cross <= 2);
+      bool decides;
+      if (cross == 0)
+        decides = eafunc_segments_at(startvalue1, endvalue1, startvalue2,
+          endvalue2, start1, end1, start1->t + (end1->t - start1->t) / 2,
+          lower_inc, lfinfo) == lfinfo->ever;
+      else
+      {
+        tpt1 = tpi[0];
+        tpt2 = (cross > 1) ? tpi[1] : tpt1;
+        TimestampTz first = end1->t, last = start1->t;
+        if (start1->t < tpt2 && tpt2 < end1->t)
+          first = last = tpt2;
+        if (start1->t < tpt1 && tpt1 < end1->t)
         {
-          Datum tpvalue1 = tsegment_value_at_timestamptz(startvalue1, endvalue1,
-            start1->temptype, start1->t, end1->t, tpts[k]);
-          Datum tpvalue2 = tsegment_value_at_timestamptz(startvalue2, endvalue2,
+          first = tpt1;
+          if (last == start1->t)
+            last = tpt1;
+        }
+        TimestampTz before = last + (end1->t - last) / 2;
+        decides = (! lower_inc && eafunc_segments_at(startvalue1, endvalue1,
+            startvalue2, endvalue2, start1, end1,
+            start1->t + (first - start1->t) / 2, lower_inc, lfinfo) ==
+            lfinfo->ever) ||
+          eafunc_segments_at(startvalue1, endvalue1, startvalue2, endvalue2,
+            start1, end1, before, lower_inc, lfinfo) == lfinfo->ever;
+        /* The crossing below reads only tpt1 where the middle of the period
+         * [tpt1, tpt2] is the timestamp read right before the end */
+        if (tpt1 + (tpt2 - tpt1) / 2 == before)
+          tpt2 = tpt1;
+      }
+      if (decides)
+      {
+        pfree_array((void **) tofree, nfree);
+        return lfinfo->ever ? 1 : 0;
+      }
+    }
+    else
+    {
+      /* The function compares the two values, and their gap, linear over
+       * the segment, keeps one sign between a bound where it is zero and the
+       * other bound. The segments therefore compare right after the start as
+       * at the start where they differ there and as at the end otherwise,
+       * and symmetrically right before the end, which is the start instant
+       * read above where the period takes it and the end values are equal.
+       * Two linear segments start with the end values of the segments
+       * before them, so their end values are compared at every segment, and
+       * those of other segments only where a read depends on them */
+      bool starteq = linear ? prevendeq :
+        datum_eq(startvalue1, startvalue2, basetype);
+      bool endknown = linear || ! lower_inc;
+      bool endeq = endknown && datum_eq(endvalue1, endvalue2, basetype);
+      prevendeq = endeq;
+      if ((lower_inc && ! endeq &&
+            DatumGetBool(tfunc_base_base(endvalue1, endvalue2, lfinfo)) ==
+              lfinfo->ever &&
+            (endknown || ! datum_eq(endvalue1, endvalue2, basetype))) ||
+          (! lower_inc && (DatumGetBool(tfunc_base_base(
+              starteq ? endvalue1 : startvalue1,
+              starteq ? endvalue2 : startvalue2, lfinfo)) == lfinfo->ever ||
+            DatumGetBool(tfunc_base_base(endeq ? startvalue1 : endvalue1,
+              endeq ? startvalue2 : endvalue2, lfinfo)) == lfinfo->ever)))
+      {
+        pfree_array((void **) tofree, nfree);
+        return lfinfo->ever ? 1 : 0;
+      }
+      /* Two float segments cross strictly inside, in continuous time, where
+       * their gap has opposite signs at the bounds, comparisons of the
+       * doubles, whichever microsecond dates the crossing, and take one
+       * value there */
+      if (start1->temptype == T_TFLOAT)
+      {
+        double s1 = DatumGetFloat8(startvalue1);
+        double s2 = DatumGetFloat8(startvalue2);
+        double e1 = DatumGetFloat8(endvalue1);
+        double e2 = DatumGetFloat8(endvalue2);
+        int sstart = (s1 > s2) - (s1 < s2);
+        int send = (e1 > e2) - (e1 < e2);
+        if (sstart != 0 && sstart == - send &&
+            DatumGetBool(tfunc_base_base(startvalue1, startvalue1,
+              lfinfo)) == lfinfo->ever)
+        {
+          pfree_array((void **) tofree, nfree);
+          return lfinfo->ever ? 1 : 0;
+        }
+      }
+      /* Two planar point segments meet strictly inside where their meeting
+       * is decided exactly (#tgeompointsegm_meet), whichever microsecond
+       * dates it, and take one point there */
+      else if (start1->temptype == T_TGEOMPOINT && ! starteq &&
+          tgeompointsegm_meet(startvalue1, endvalue1, startvalue2, endvalue2))
+      {
+        if (DatumGetBool(tfunc_base_base(startvalue1, startvalue1, lfinfo)) ==
+            lfinfo->ever)
+        {
+          pfree_array((void **) tofree, nfree);
+          return lfinfo->ever ? 1 : 0;
+        }
+      }
+      /* Two geography point segments meet strictly inside where the doubles
+       * of their ends prove it (#tgeogpointsegm_meet), whichever microsecond
+       * dates it, and take one point there */
+      else if (start1->temptype == T_TGEOGPOINT && ! starteq &&
+          tgeogpointsegm_meet(startvalue1, endvalue1, startvalue2, endvalue2,
+            start1->t, end1->t))
+      {
+        if (DatumGetBool(tfunc_base_base(startvalue1, startvalue1, lfinfo)) ==
+            lfinfo->ever)
+        {
+          pfree_array((void **) tofree, nfree);
+          return lfinfo->ever ? 1 : 0;
+        }
+      }
+      /* If either the start values differ or the end values are equal,
+       * determine whether there is a crossing */
+      else if (! starteq ||
+          (endknown ? endeq : datum_eq(endvalue1, endvalue2, basetype)))
+        cross = tsegment_intersection(startvalue1, endvalue1, startvalue2,
+          endvalue2, start1->temptype, start1->t, end1->t, &tpt1, &tpt2);
+    }
+    /* If there is a crossing compute the function at it */
+    if (cross)
+    {
+      /* The predicate may hold only strictly inside the turning-point
+       * interval (t1, t2) -- for a within-distance predicate over a
+       * trajectory crossing the values are within the band between t1 and
+       * t2 but exactly on the band at the bounds, whose value rounded to
+       * the microsecond can fall just outside. Evaluate at the midpoint,
+       * where the predicate holds robustly, in addition to the bound t1. */
+      TimestampTz tpts[2];
+      int ntpts = 0;
+      tpts[ntpts++] = tpt1;
+      if (tpt2 != tpt1)
+        tpts[ntpts++] = tpt1 + (tpt2 - tpt1) / 2;
+      for (int k = 0; k < ntpts; k++)
+      {
+        /* A crossing at a bound of the segment is read where the sequences
+         * take that bound, as above */
+        if (tpts[k] <= start1->t || tpts[k] >= end1->t)
+          continue;
+        Datum tpvalue1 = tsegment_value_at_timestamptz(startvalue1, endvalue1,
+          start1->temptype, start1->t, end1->t, tpts[k]);
+        /* Two point segments meeting at the crossing construct two points
+         * apart by their rounding where the meeting falls between two
+         * microseconds; the crossing is a meeting their intersection
+         * decides (#tgeompointsegm_meet, #tgeogpointsegm_intersection), so
+         * the function reads the one point they meet at */
+        Datum tpvalue2 =
+          (! lfinfo->tpfn_temp && tpoint_type(start1->temptype)) ?
+          datum_copy(tpvalue1, temptype_basetype(seq1->temptype)) :
+          tsegment_value_at_timestamptz(startvalue2, endvalue2,
             start2->temptype, start2->t, end2->t, tpts[k]);
-          res = DatumGetBool(tfunc_base_base(tpvalue1, tpvalue2, lfinfo));
-          DATUM_FREE(tpvalue1, temptype_basetype(seq1->temptype));
-          DATUM_FREE(tpvalue2, temptype_basetype(seq1->temptype));
-          if ((lfinfo->ever && res) || (! lfinfo->ever && ! res))
-          {
-            pfree_array((void **) tofree, nfree);
-            return lfinfo->ever ? 1 : 0;
-          }
+        res = DatumGetBool(tfunc_base_base(tpvalue1, tpvalue2, lfinfo));
+        DATUM_FREE(tpvalue1, temptype_basetype(seq1->temptype));
+        DATUM_FREE(tpvalue2, temptype_basetype(seq1->temptype));
+        if ((lfinfo->ever && res) || (! lfinfo->ever && ! res))
+        {
+          pfree_array((void **) tofree, nfree);
+          return lfinfo->ever ? 1 : 0;
         }
       }
     }
@@ -3285,7 +4138,14 @@ eafunc_tstepseq_tstepseq(const TSequence *seq1, const TSequence *seq2,
   TInstant *inst1 = (TInstant *) TSEQUENCE_INST_N(seq1, 0);
   TInstant *inst2 = (TInstant *) TSEQUENCE_INST_N(seq2, 0);
   TimestampTz lower = DatumGetTimestampTz(inter->lower);
-  TimestampTz upper = DatumGetTimestampTz(inter->upper);
+  /* The last timestamp read, a whole number of microseconds: the sequences
+   * take the values of their instants at the upper bound only when the
+   * period includes it, and up to it the values read at the instants before,
+   * whose first is the lower bound */
+  TimestampTz upper;
+  tstz_bounds_whole_us(DatumGetTimestampTz(inter->lower),
+    DatumGetTimestampTz(inter->upper), inter->lower_inc, inter->upper_inc,
+    NULL, &upper);
   int i = 0, j = 0, nfree = 0;
   if (inst1->t < lower)
   {
@@ -3792,10 +4652,18 @@ tfunc_null_tsequence(const TSequence *seq, LiftedFunctionInfo *lfinfo)
 {
   assert(seq); assert(lfinfo); assert(lfinfo->resnull);
   /* The function may return NULL */
-  return (MEOS_FLAGS_GET_INTERP(seq->flags) == DISCRETE) ?
-    (Temporal *) tfunc_null_tdiscseq(seq, lfinfo) :
-    (Temporal *) tfunc_null_tcontseq(seq, lfinfo);
-  }
+  if (MEOS_FLAGS_GET_INTERP(seq->flags) == DISCRETE)
+    return (Temporal *) tfunc_null_tdiscseq(seq, lfinfo);
+  TSequenceSet *ss = tfunc_null_tcontseq(seq, lfinfo);
+  /* A sequence none of whose instants is left out answers a sequence, as
+   * #tfunc_tsequence does; one with instants left out answers a sequence
+   * set, as a restriction of a sequence does */
+  if (! ss || ss->count > 1 || ! span_eq(&ss->period, &seq->period))
+    return (Temporal *) ss;
+  TSequence *result = tsequence_copy(TSEQUENCESET_SEQ_N(ss, 0));
+  pfree(ss);
+  return (Temporal *) result;
+}
 
 /**
  * @brief Apply a lifted function to a temporal sequence set

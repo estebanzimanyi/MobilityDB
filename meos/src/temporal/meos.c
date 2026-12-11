@@ -193,6 +193,7 @@ proj_finalize(void)
 
 /**
  * @brief Return the per-thread PROJ context
+ * @return The PROJ context of the thread, which #meos_finalize destroys @borrowed
  * @note Named with the @p meos_ prefix
  * because PROJ owns the @p proj_ one, where it publishes 26 @p proj_get_* entry points
  */
@@ -524,10 +525,15 @@ check_datestyle(const char **newval, void **extra)
 /**
  * @ingroup meos_setup
  * @brief Set the DateStyle
+ * @param[in] newval Name of the style
+ * @param[in] extra Unused: the function reads the style from its name
+ * @errval false
  */
 bool
 meos_set_datestyle(const char *newval, void *extra)
 {
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(newval, false);
   if (! check_datestyle(&newval, &extra))
     return false;
 
@@ -571,7 +577,7 @@ check_intervalstyle(const char *newval, int *extra)
     newIntervalStyle = INTSTYLE_POSTGRES;
   else if (pg_strcasecmp(newval, "postgres_verbose") == 0)
     newIntervalStyle = INTSTYLE_POSTGRES_VERBOSE;
-  else if (pg_strncasecmp(newval, "sql_standard", 8) == 0)
+  else if (pg_strcasecmp(newval, "sql_standard") == 0)
     newIntervalStyle = INTSTYLE_SQL_STANDARD;
   else if (pg_strcasecmp(newval, "iso_8601") == 0)
     newIntervalStyle = INTSTYLE_ISO_8601;
@@ -590,10 +596,15 @@ check_intervalstyle(const char *newval, int *extra)
 /**
  * @ingroup meos_setup
  * @brief Set the IntervalStyle
+ * @param[in] newval Name of the style
+ * @param[in] extra Unused: the function reads the style from its name
+ * @errval false
  */
 bool
 meos_set_intervalstyle(const char *newval, int extra)
 {
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(newval, false);
   if (! check_intervalstyle(newval, &extra))
     return false;
 

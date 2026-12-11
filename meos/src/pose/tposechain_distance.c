@@ -50,25 +50,7 @@
 #include "pose/posechain.h"
 #include "pose/tpose.h"
 #include "pose/tposechain.h"
-
-/**
- * @brief Return the instant of a temporal pose chain at the time of an
- * instant its composed pose answers, freeing that instant
- * @details The value is read from the chain itself, as #nai_tpose_geo reads
- * it from the temporal pose, since the closest value may be at an exclusive
- * bound
- */
-static TInstant *
-tposechain_inst_at(const Temporal *temp, TInstant *inst)
-{
-  if (! inst)
-    return NULL;
-  Datum value;
-  temporal_value_at_timestamptz(temp, inst->t, false, &value);
-  TInstant *result = tinstant_make_free(value, temp->temptype, inst->t);
-  pfree(inst);
-  return result;
-}
+#include "geo/tgeo_distance.h"
 
 /*****************************************************************************
  * Temporal distance
@@ -156,7 +138,7 @@ nai_tposechain_geo(const Temporal *temp, const GSERIALIZED *gs)
   Temporal *tpose = tposechain_to_tpose(temp);
   TInstant *inst = nai_tpose_geo(tpose, gs);
   pfree(tpose);
-  return tposechain_inst_at(temp, inst);
+  return nai_value_of(temp, inst);
 }
 
 /**
@@ -177,7 +159,7 @@ nai_tposechain_posechain(const Temporal *temp, const PoseChain *pc)
   Pose *pose = posechain_to_pose(pc);
   TInstant *inst = nai_tpose_pose(tpose, pose);
   pfree(tpose); pfree(pose);
-  return tposechain_inst_at(temp, inst);
+  return nai_value_of(temp, inst);
 }
 
 /**
@@ -197,7 +179,7 @@ nai_tposechain_tposechain(const Temporal *temp1, const Temporal *temp2)
   Temporal *tpose2 = tposechain_to_tpose(temp2);
   TInstant *inst = nai_tpose_tpose(tpose1, tpose2);
   pfree(tpose1); pfree(tpose2);
-  return tposechain_inst_at(temp1, inst);
+  return nai_value_of(temp1, inst);
 }
 
 /*****************************************************************************
@@ -230,18 +212,18 @@ nad_tposechain_geo(const Temporal *temp, const GSERIALIZED *gs)
  * @brief Return the nearest approach distance of a temporal pose chain and a
  * spatiotemporal box, as #nad_tpose_stbox answers it for its composed pose
  * @param[in] temp Temporal pose chain
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @csqlfn #NAD_tposechain_stbox() #NAD_stbox_tposechain()
  * @errval -1.0
  */
 double
-nad_tposechain_stbox(const Temporal *temp, const STBox *box)
+nad_tposechain_stbox(const Temporal *temp, const STBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  if (! ensure_valid_tposechain_stbox(temp, box))
+  if (! ensure_valid_tposechain_stbox(temp, bbox))
     return -1.0;
   Temporal *tpose = tposechain_to_tpose(temp);
-  double result = nad_tpose_stbox(tpose, box);
+  double result = nad_tpose_stbox(tpose, bbox);
   pfree(tpose);
   return result;
 }

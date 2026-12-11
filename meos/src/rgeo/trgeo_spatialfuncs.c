@@ -56,9 +56,11 @@
 #include <meos_internal_geo.h>
 #include <meos_rgeo.h>
 #include "geo/geo_funcs.h"
+#include "geo/postgis_funcs.h"
 #include "geo/stbox.h"
 #include "geo/tgeo_spatialfuncs.h"
 #include "rgeo/trgeo.h"
+#include "rgeo/trgeo_distwalk.h"
 #include "rgeo/trgeo_geom_clip.h"
 #include "rgeo/trgeo_inst.h"
 #include "rgeo/trgeo_spatialfuncs.h"
@@ -124,12 +126,19 @@ lwgeom_has_interior_ring(const LWGEOM *geom)
 }
 
 /**
- * @brief Append to @p events the per-body-edge clip-interval endpoints (in
- * segment-local parameter t in [0, 1]) for a pure-translation body segment
+ * @brief Append to @p events the fractions (in segment-local parameter t in
+ * [0, 1]) at which the contact of a pure-translation body segment with a
+ * target may change
  * @details The body translates by @p dx, @p dy with fixed orientation. Each
- * exterior ring edge of the (already world-posed at t = 0) body @p body0 sweeps
- * a parallelogram; the clip primitive returns the times at which that edge
- * touches the target boundary.
+ * edge of every ring of the (already world-posed at t = 0) body @p body0
+ * sweeps a parallelogram, the edges of a hole bounding the body as those of
+ * its exterior ring do, and the contact changes only where a vertex of the
+ * edge crosses the target or a vertex of the target crosses the edge
+ * (#trgeometry_geom_clip_events); each such fraction is appended, a contact
+ * that lasts an instant included. A body with Z is read by its footprint on
+ * the ground, as its contact with a target without Z is (#body_meets_target):
+ * the edges of the faces of a polyhedral surface, projected, hold the
+ * boundary of the footprint among them.
  */
 static void
 collect_edge_events_m1(const LWGEOM *body0, double dx, double dy,
@@ -142,33 +151,23 @@ collect_edge_events_m1(const LWGEOM *body0, double dx, double dy,
     case POLYGONTYPE:
     {
       const LWPOLY *poly = (const LWPOLY *) body0;
-      /* Exterior ring only: the body interior is solid for overlap. */
-      const POINTARRAY *pa = poly->rings[0];
-      for (uint32_t k = 0; k + 1 < pa->npoints; k++)
+      for (uint32_t r = 0; r < poly->nrings; r++)
       {
-        const POINT2D *p0 = getPoint2d_cp(pa, k);
-        const POINT2D *p1 = getPoint2d_cp(pa, k + 1);
-        POINT2D a1 = *p0, b1 = *p1;
-        POINT2D a2 = { p0->x + dx, p0->y + dy };
-        POINT2D b2 = { p1->x + dx, p1->y + dy };
-        Span *iv = NULL;
-        int n = trgeometry_geom_clip_lwgeom(&a1, &b1, &a2, &b2, target, &iv);
-        for (int m = 0; m < n; m++)
+        const POINTARRAY *pa = poly->rings[r];
+        for (uint32_t k = 0; k + 1 < pa->npoints; k++)
         {
-          if (*nevents + 2 > *cap)
-          {
-            *cap = (*nevents + 2) * 2 + 8;
-            *events = repalloc(*events, (size_t) *cap * sizeof(double));
-          }
-          (*events)[(*nevents)++] = DatumGetFloat8(iv[m].lower);
-          (*events)[(*nevents)++] = DatumGetFloat8(iv[m].upper);
+          const POINT2D *p0 = getPoint2d_cp(pa, k);
+          const POINT2D *p1 = getPoint2d_cp(pa, k + 1);
+          POINT2D a2 = { p0->x + dx, p0->y + dy };
+          POINT2D b2 = { p1->x + dx, p1->y + dy };
+          trgeometry_geom_clip_events(p0, p1, &a2, &b2, target, events,
+            nevents, cap);
         }
-        if (iv)
-          pfree(iv);
       }
       break;
     }
     case MULTIPOLYGONTYPE:
+    case POLYHEDRALSURFACETYPE:
     case COLLECTIONTYPE:
     {
       const LWCOLLECTION *coll = (const LWCOLLECTION *) body0;
@@ -190,18 +189,6 @@ restrict_double_cmp(const void *a, const void *b)
 }
 
 /**
- * @brief Compute, for one pure-translation segment, the absolute-time spans
- * during which the posed body overlaps the target, appending them to the
- * dynamic span buffer (@p spans, @p nspans, @p spancap).
- *
- * @param[in] ref Body reference geometry (body frame)
- * @param[in] pose1,pose2 Segment endpoint poses (same orientation)
- * @param[in] t1,t2 Segment endpoint timestamps
- * @param[in] target Static target geometry
- * @param[in] lwtarget LWGEOM view of @p target (for the clip primitive)
- * @return true on success, false if the error handler returned (error set)
- */
-/**
  * @brief Return true where a body meets a box only along the borders the box
  * leaves out
  * @details A box of a grid is half-open, `[xmin,xmax) x [ymin,ymax)`, so the
@@ -222,26 +209,94 @@ body_on_excluded_border(const GSERIALIZED *body, const STBox *box)
   STBox bbox;
   if (! geo_set_stbox(body, &bbox))
     return false;
-  return (bbox.xmin >= box->xmax) || (bbox.ymin >= box->ymax);
+  return (bbox.xmin >= box->xmax) || (bbox.ymin >= box->ymax) ||
+    (MEOS_FLAGS_GET_Z(box->flags) && bbox.zmin >= box->zmax);
+}
+
+/**
+ * @brief Return whether a vertex of a body lies in a closed box with Z, by
+ * comparisons of its coordinates
+ * @param[in] body Body with Z, already placed in the world
+ * @param[in] box Box with Z
+ */
+static bool
+body_vertex_in_box(const GSERIALIZED *body, const STBox *box)
+{
+  LWGEOM *geom = lwgeom_from_gserialized(body);
+  LWPOINTITERATOR *it = lwpointiterator_create(geom);
+  POINT4D p;
+  bool found = false;
+  while (! found && lwpointiterator_next(it, &p))
+    found = p.x >= box->xmin && p.x <= box->xmax && p.y >= box->ymin &&
+      p.y <= box->ymax && p.z >= box->zmin && p.z <= box->zmax;
+  lwpointiterator_destroy(it);
+  lwgeom_free(geom);
+  return found;
 }
 
 /**
  * @brief Return whether a body meets a target, leaving out the upper borders
  * of @p excl where it is given
+ * @details A body meets a closed box with Z where a vertex of it lies in the
+ * box or where it is at distance zero of the faces of the box, which
+ * #geom_dwithin3d answers exactly for faces lying in a plane: a body meeting
+ * the box and holding no vertex in it crosses its boundary. A target with no
+ * box with Z is met in 2D (#geom_intersects2d)
  * @param[in] body Body, already placed in the world
- * @param[in] target Target geometry
+ * @param[in] target Target geometry, the faces of @p box3d where it is given
  * @param[in] excl Box whose upper borders are left out, NULL to meet the
  * target as a closed region @nullable
+ * @param[in] box3d Box with Z the target bounds, NULL for a target met in
+ * 2D @nullable
  */
 static bool
 body_meets_target(const GSERIALIZED *body, const GSERIALIZED *target,
-  const STBox *excl)
+  const STBox *excl, const STBox *box3d)
 {
-  if (! geom_intersects2d(body, target))
+  /* A body and a geometry that both have Z meet in three dimensions, by the
+   * exact 3D intersects the relationships read (#datum_geom_intersects3d) */
+  bool meets = box3d ?
+    body_vertex_in_box(body, box3d) || geom_dwithin3d_intl(body, target, 0.0) :
+    ((FLAGS_GET_Z(body->gflags) && FLAGS_GET_Z(target->gflags)) ?
+      geom_intersects3d_intl(body, target) : geom_intersects2d(body, target));
+  if (! meets)
     return false;
   return excl ? ! body_on_excluded_border(body, excl) : true;
 }
 
+/**
+ * @brief Return whether a body placed by the pose at a ratio of a segment
+ * meets a target
+ */
+static bool
+body_meets_at(const GSERIALIZED *ref, const Pose *pose1, const Pose *pose2,
+  double ratio, const GSERIALIZED *target, const STBox *excl)
+{
+  Pose *p = posesegm_interpolate(pose1, pose2, ratio);
+  GSERIALIZED *body = pose_apply_geo(p, ref);
+  bool ov = body_meets_target(body, target, excl, NULL);
+  pfree(body); pfree(p);
+  return ov;
+}
+
+/**
+ * @brief Compute, for one pure-translation segment, the absolute-time spans
+ * during which the posed body overlaps the target, appending them to the
+ * dynamic span buffer (@p spans, @p nspans, @p spancap)
+ * @details The contact changes only at the events of the edges of the body
+ * (#collect_edge_events_m1), so it holds or fails throughout each interval
+ * between two events, read at its middle, and an event is read itself: a run
+ * of contact starts and ends at an event, and a contact at an event alone,
+ * where a vertex touches an edge for an instant, is a run of its own
+ * @param[in] ref Body reference geometry (body frame)
+ * @param[in] pose1,pose2 Segment endpoint poses (same orientation)
+ * @param[in] t1,t2 Segment endpoint timestamps
+ * @param[in] target Static target geometry
+ * @param[in] lwtarget LWGEOM view of @p target (for the clip primitive)
+ * @param[in] excl Box whose upper borders are left out, NULL for none @nullable
+ * @param[in,out] spans,nspans,spancap Spans to append to
+ * @return true on success, false if the error handler returned (error set)
+ */
 static bool
 segment_overlap_spans(const GSERIALIZED *ref, const Pose *pose1,
   const Pose *pose2, TimestampTz t1, TimestampTz t2,
@@ -257,7 +312,7 @@ segment_overlap_spans(const GSERIALIZED *ref, const Pose *pose1,
   GSERIALIZED *body0_gs = pose_apply_geo(pose1, ref);
   LWGEOM *body0 = lwgeom_from_gserialized(body0_gs);
 
-  /* Critical events: clip-interval endpoints across all body edges. */
+  /* Critical events across all body edges */
   int cap = 16;
   double *events = palloc((size_t) cap * sizeof(double));
   int nevents = 0;
@@ -266,61 +321,43 @@ segment_overlap_spans(const GSERIALIZED *ref, const Pose *pose1,
   collect_edge_events_m1(body0, dx, dy, lwtarget, &events, &nevents, &cap);
 
   qsort(events, (size_t) nevents, sizeof(double), restrict_double_cmp);
-  /* Deduplicate. */
   int nuniq = 0;
   for (int k = 0; k < nevents; k++)
-    if (nuniq == 0 ||
-        fabs(events[k] - events[nuniq - 1]) > MEOS_GEOM_TOLERANCE)
+    if (nuniq == 0 || events[k] != events[nuniq - 1])
       events[nuniq++] = events[k];
 
-  /* Classify each inter-event sub-interval by an exact GEOS overlap test at
-   * its midpoint, applied to the materialised world body. Merge adjacent
-   * overlapping sub-intervals. */
-  bool prev_overlap = false;
+  bool run = false;
   double run_start = 0.0;
-  for (int k = 0; k < nuniq - 1; k++)
+  for (int k = 0; k < nuniq; k++)
   {
-    double ta = events[k], tb = events[k + 1];
-    if (tb - ta <= MEOS_GEOM_TOLERANCE)
+    double te = events[k];
+    if (! run && body_meets_at(ref, pose1, pose2, te, target, excl))
+    {
+      run = true;
+      run_start = te;
+    }
+    bool next = (k + 1 < nuniq) && body_meets_at(ref, pose1, pose2,
+      0.5 * (te + events[k + 1]), target, excl);
+    if (next && ! run)
+    {
+      run = true;
+      run_start = te;
+    }
+    if (! run || next)
       continue;
-    double tm = 0.5 * (ta + tb);
-    Pose *posem = posesegm_interpolate(pose1, pose2, tm);
-    GSERIALIZED *bodym = pose_apply_geo(posem, ref);
-    bool ov = body_meets_target(bodym, target, excl);
-    pfree(bodym);
-    pfree(posem);
-    if (ov && ! prev_overlap)
-    {
-      run_start = ta;
-      prev_overlap = true;
-    }
-    else if (! ov && prev_overlap)
-    {
-      /* Emit [run_start, ta] in absolute time. */
-      if (*nspans + 1 > *spancap)
-      {
-        *spancap = (*nspans + 1) * 2 + 8;
-        *spans = repalloc(*spans, (size_t) *spancap * sizeof(Span));
-      }
-      TimestampTz lo = t1 + (TimestampTz) llround(run_start * (double) (t2 - t1));
-      TimestampTz hi = t1 + (TimestampTz) llround(ta * (double) (t2 - t1));
-      span_set(TimestampTzGetDatum(lo), TimestampTzGetDatum(hi),
-        true, true, T_TIMESTAMPTZ, T_TSTZSPAN, &(*spans)[*nspans]);
-      (*nspans)++;
-      prev_overlap = false;
-    }
-  }
-  if (prev_overlap)
-  {
+    /* Emit [run_start, te] in absolute time */
     if (*nspans + 1 > *spancap)
     {
       *spancap = (*nspans + 1) * 2 + 8;
       *spans = repalloc(*spans, (size_t) *spancap * sizeof(Span));
     }
     TimestampTz lo = t1 + (TimestampTz) llround(run_start * (double) (t2 - t1));
-    span_set(TimestampTzGetDatum(lo), TimestampTzGetDatum(t2),
-      true, true, T_TIMESTAMPTZ, T_TSTZSPAN, &(*spans)[*nspans]);
+    TimestampTz hi = (k + 1 == nuniq) ? t2 :
+      t1 + (TimestampTz) llround(te * (double) (t2 - t1));
+    span_set(TimestampTzGetDatum(lo), TimestampTzGetDatum(hi), true, true,
+      T_TIMESTAMPTZ, T_TSTZSPAN, &(*spans)[*nspans]);
     (*nspans)++;
+    run = false;
   }
 
   pfree(events);
@@ -341,21 +378,6 @@ segment_overlap_spans(const GSERIALIZED *ref, const Pose *pose1,
  * throughout each. The same turn bounds the pieces of the traversed area
  */
 #define TRGEO_OVERLAP_ANGLE_TOL 0.05
-
-/**
- * @brief Return whether a body placed by the pose at a ratio of a segment
- * meets a target
- */
-static bool
-body_meets_at(const GSERIALIZED *ref, const Pose *pose1, const Pose *pose2,
-  double ratio, const GSERIALIZED *target, const STBox *excl)
-{
-  Pose *p = posesegm_interpolate(pose1, pose2, ratio);
-  GSERIALIZED *body = pose_apply_geo(p, ref);
-  bool ov = body_meets_target(body, target, excl);
-  pfree(body); pfree(p);
-  return ov;
-}
 
 /**
  * @brief Return the ratio at which the overlap of a rotating body with a
@@ -454,11 +476,11 @@ segment_overlap_spans_rotating(const GSERIALIZED *ref, const Pose *pose1,
 
 static void
 instant_overlap_span(const GSERIALIZED *ref, const Pose *pose, TimestampTz t,
-  const GSERIALIZED *target, const STBox *excl, Span **spans, int *nspans,
-  int *spancap)
+  const GSERIALIZED *target, const STBox *excl, const STBox *box3d,
+  Span **spans, int *nspans, int *spancap)
 {
   GSERIALIZED *body = pose_apply_geo(pose, ref);
-  bool ov = body_meets_target(body, target, excl);
+  bool ov = body_meets_target(body, target, excl, box3d);
   pfree(body);
   if (! ov)
     return;
@@ -470,6 +492,74 @@ instant_overlap_span(const GSERIALIZED *ref, const Pose *pose, TimestampTz t,
   span_set(TimestampTzGetDatum(t), TimestampTzGetDatum(t), true, true,
     T_TIMESTAMPTZ, T_TSTZSPAN, &(*spans)[*nspans]);
   (*nspans)++;
+}
+
+/**
+ * @brief Return true if the walk of the distance reads a body and a target
+ * @details The walk needs a body that is a convex polygon without holes
+ * (#distrefpoly_set), and a target of points, lines and convex polygons
+ * without holes, and of their collections of one type, the parts it measures
+ * (#dist_geo_parts reads them so); each is tested here without an error
+ * @param[in] ref Reference geometry of the body
+ * @param[in] target Target geometry
+ */
+static bool
+trgeometry_walk_reads(const GSERIALIZED *ref, const LWGEOM *target)
+{
+  LWGEOM *body = lwgeom_from_gserialized(ref);
+  DistRefPoly rp;
+  bool result = body->type == POLYGONTYPE &&
+    distrefpoly_set(&rp, (const LWPOLY *) body);
+  if (result)
+    distrefpoly_free(&rp);
+  lwgeom_free(body);
+  if (! result || lwgeom_is_empty(target))
+    return result;
+  uint32_t type = target->type;
+  if (type == POINTTYPE || type == LINETYPE || type == MULTIPOINTTYPE ||
+      type == MULTILINETYPE)
+    return true;
+  if (type != POLYGONTYPE && type != MULTIPOLYGONTYPE)
+    return false;
+  const LWCOLLECTION *coll = (type == MULTIPOLYGONTYPE) ?
+    (const LWCOLLECTION *) target : NULL;
+  uint32_t n = coll ? coll->ngeoms : 1;
+  for (uint32_t i = 0; i < n && result; i++)
+  {
+    const LWGEOM *part = coll ? coll->geoms[i] : target;
+    if (lwgeom_is_empty(part))
+      continue;
+    double cx, cy;
+    result = distrefpoly_set_static(&rp, (const LWPOLY *) part, &cx, &cy);
+    if (result)
+      distrefpoly_free(&rp);
+  }
+  return result;
+}
+
+/**
+ * @brief Return true if every segment of a temporal rigid geometry with Z in
+ * linear interpolation translates, see #pose3d_segment_translates()
+ */
+static bool
+trgeometry_translates(const Temporal *temp)
+{
+  if (temp->subtype == TINSTANT)
+    return true;
+  const TSequenceSet *ss = (temp->subtype == TSEQUENCESET) ?
+    (const TSequenceSet *) temp : NULL;
+  int nseqs = ss ? ss->count : 1;
+  for (int s = 0; s < nseqs; s++)
+  {
+    const TSequence *seq = ss ? TSEQUENCESET_SEQ_N(ss, s) :
+      (const TSequence *) temp;
+    for (int i = 0; i + 1 < seq->count; i++)
+      if (! pose3d_segment_translates(
+          DatumGetPoseP(tinstant_value_p(TSEQUENCE_INST_N(seq, i))),
+          DatumGetPoseP(tinstant_value_p(TSEQUENCE_INST_N(seq, i + 1)))))
+        return false;
+  }
+  return true;
 }
 
 /**
@@ -486,10 +576,49 @@ instant_overlap_span(const GSERIALIZED *ref, const Pose *pose, TimestampTz t,
  */
 static SpanSet *
 trgeometry_overlap_spanset(const Temporal *temp, const GSERIALIZED *gs,
-  const LWGEOM *lwgs, const STBox *excl, bool *err)
+  const LWGEOM *lwgs, const STBox *excl, const STBox *box3d, bool *err)
 {
   *err = false;
   const GSERIALIZED *ref = trgeometry_geom_p(temp);
+  /* A body in linear motion meets a closed target where its distance to it
+   * is zero, which the walk of the distance answers exactly, turning
+   * included (#tdwithin_trgeometry_geo); the clip below reads the bodies and
+   * targets the walk does not, and the upper borders a tile leaves out.  A
+   * body with Z against a target without Z is read on the dimensions they
+   * share, its shadow on the ground (#trgeometry_shadow), where that shadow
+   * is a rigid body (#trgeometry_shadow_rigid); any other body is clipped
+   * placement by placement below */
+  bool linear = MEOS_FLAGS_LINEAR_INTERP(temp->flags);
+  Temporal *ground = NULL;
+  if (linear && ! excl && MEOS_FLAGS_GET_Z(temp->flags) &&
+      ! FLAGS_GET_Z(gs->gflags) && trgeometry_shadow_rigid(temp))
+  {
+    ground = trgeometry_shadow(temp);
+    if (! ground)
+    {
+      *err = true;
+      return NULL;
+    }
+  }
+  const Temporal *value = ground ? ground : temp;
+  if (linear && ! excl && ! MEOS_FLAGS_GET_Z(value->flags) &&
+      ! FLAGS_GET_Z(gs->gflags) &&
+      trgeometry_walk_reads(trgeometry_geom_p(value), lwgs))
+  {
+    Temporal *within = tdwithin_trgeometry_geo(value, gs, 0.0);
+    if (ground)
+      pfree(ground);
+    if (! within)
+    {
+      *err = true;
+      return NULL;
+    }
+    SpanSet *result = tbool_when_true(within);
+    pfree(within);
+    return result;
+  }
+  if (ground)
+    pfree(ground);
   int spancap = 16, nspans = 0;
   Span *spans = palloc((size_t) spancap * sizeof(Span));
 
@@ -497,7 +626,7 @@ trgeometry_overlap_spanset(const Temporal *temp, const GSERIALIZED *gs,
   {
     const TInstant *inst = (const TInstant *) temp;
     instant_overlap_span(ref, DatumGetPoseP(tinstant_value_p(inst)),
-      inst->t, gs, excl, &spans, &nspans, &spancap);
+      inst->t, gs, excl, box3d, &spans, &nspans, &spancap);
   }
   else
   {
@@ -519,7 +648,6 @@ trgeometry_overlap_spanset(const Temporal *temp, const GSERIALIZED *gs,
       for (int i = 0; i < nseqs; i++)
         ((const TSequence **) seqs)[i] = TSEQUENCESET_SEQ_N(sset, i);
     }
-    bool linear = MEOS_FLAGS_LINEAR_INTERP(temp->flags);
     for (int s = 0; s < nseqs; s++)
     {
       const TSequence *seq = seqs[s];
@@ -527,7 +655,7 @@ trgeometry_overlap_spanset(const Temporal *temp, const GSERIALIZED *gs,
       {
         const TInstant *inst = TSEQUENCE_INST_N(seq, 0);
         instant_overlap_span(ref, DatumGetPoseP(tinstant_value_p(inst)),
-          inst->t, gs, excl, &spans, &nspans, &spancap);
+          inst->t, gs, excl, box3d, &spans, &nspans, &spancap);
         continue;
       }
       if (! linear)
@@ -540,7 +668,7 @@ trgeometry_overlap_spanset(const Temporal *temp, const GSERIALIZED *gs,
           const TInstant *inst = TSEQUENCE_INST_N(seq, i);
           const Pose *pose = DatumGetPoseP(tinstant_value_p(inst));
           GSERIALIZED *body = pose_apply_geo(pose, ref);
-          bool ov = body_meets_target(body, gs, excl);
+          bool ov = body_meets_target(body, gs, excl, box3d);
           pfree(body);
           if (! ov)
             continue;
@@ -564,6 +692,29 @@ trgeometry_overlap_spanset(const Temporal *temp, const GSERIALIZED *gs,
         const TInstant *inst2 = TSEQUENCE_INST_N(seq, i + 1);
         const Pose *pose1 = DatumGetPoseP(tinstant_value_p(inst1));
         const Pose *pose2 = DatumGetPoseP(tinstant_value_p(inst2));
+        /* A pose with Z holds its orientation in a quaternion, the data after
+         * its position, and a segment translates where the two quaternions
+         * are equal or opposite; a segment turning in 3D is refused, its
+         * projection on the plane being no rigid motion of it */
+        if (MEOS_FLAGS_GET_Z(temp->flags))
+        {
+          bool turns = ! pose3d_segment_translates(pose1, pose2);
+          if (! turns && segment_overlap_spans(ref, pose1, pose2, inst1->t,
+              inst2->t, gs, lwgs, excl, &spans, &nspans, &spancap))
+            continue;
+          pfree(spans);
+          if (temp->subtype == TSEQUENCESET)
+            pfree(seqs);
+          *err = true;
+          if (turns)
+          {
+            meos_error(ERROR, MEOS_ERR_FEATURE_NOT_SUPPORTED,
+              "The restriction of a temporal rigid geometry with Z turning in "
+              "linear interpolation is not implemented");
+            return NULL;
+          }
+          return NULL;
+        }
         /* A rotating segment carries its vertices along arcs, which the
          * swept-edge clip of the translating path does not solve, so it is
          * read in pieces short enough to hold one answer each */
@@ -636,8 +787,9 @@ trgeometry_restrict_overlap(const Temporal *temp, const SpanSet *ss, bool atfunc
  * @brief Return a temporal rigid geometry restricted to (the complement
  * of) a geometry
  * @details The restriction is exact on the body extent for pure-translation
- * trgeometries. Rotating segments and holey targets raise an honest
- * FEATURE_NOT_SUPPORTED error.
+ * trgeometries, and a value in step or discrete interpolation is restricted
+ * by its placements, holes of the target included. A target with holes for a
+ * value in linear interpolation raises a FEATURE_NOT_SUPPORTED error.
  * @param[in] temp Temporal rigid geometry
  * @param[in] gs Geometry
  * @param[in] atfunc True if the restriction is `at`, false for `minus`
@@ -645,16 +797,51 @@ trgeometry_restrict_overlap(const Temporal *temp, const SpanSet *ss, bool atfunc
 Temporal *
 trgeometry_restrict_geom(const Temporal *temp, const GSERIALIZED *gs, bool atfunc)
 {
-  /* Ensure the validity of the arguments */
-  if (! ensure_valid_trgeometry_geo(temp, gs) || ! ensure_has_not_Z_geo(gs))
+  VALIDATE_TRGEOMETRY(temp, NULL); VALIDATE_NOT_NULL(gs, NULL);
+  /* A 2D temporal rigid geometry reads a 3D geometry in 2D, as
+   * #tgeo_geo_common_dims reads it. A value with Z keeps its Z, since the
+   * restriction answers the value itself, and reads a geometry with no Z by
+   * its projection to the ground below */
+  const Temporal *t;
+  const GSERIALIZED *g;
+  void *flat = MEOS_FLAGS_GET_Z(temp->flags) ? NULL :
+    tgeo_geo_common_dims(temp, gs, &t, &g);
+  if (flat)
+  {
+    Temporal *result = trgeometry_restrict_geom(t, g, atfunc);
+    pfree(flat);
+    return result;
+  }
+  /* The geometry is read on the dimensions the value and the geometry both
+   * have, as #trgeometry_restrict_stbox reads a box: a body with Z against a
+   * geometry without Z by its projection to the ground, which the overlap
+   * reads placement by placement and segment by segment
+   * (#trgeometry_overlap_spanset) */
+  if (! ensure_same_srid(tspatial_srid(temp), gserialized_get_srid(gs)))
     return NULL;
-
+  /* An empty geometry, which no body meets in any dimension */
   if (gserialized_is_empty(gs))
     return atfunc ? NULL : temporal_copy(temp);
+  /* A body with Z held at each pose meets a geometry with Z by the exact 3D
+   * intersects of the placed body (#body_meets_target), the solid a closed
+   * body bounds included; a body with Z in linear motion meets it where the
+   * distance of the moving body in three dimensions is zero, which the walk
+   * of the distance does not read in three dimensions */
+  if (MEOS_FLAGS_GET_Z(temp->flags) && FLAGS_GET_Z(gs->gflags) &&
+      temp->subtype != TINSTANT && MEOS_FLAGS_LINEAR_INTERP(temp->flags))
+  {
+    meos_error(ERROR, MEOS_ERR_FEATURE_NOT_SUPPORTED,
+      "The restriction of a temporal rigid geometry with Z in linear "
+      "interpolation to a geometry with Z is not implemented");
+    return NULL;
+  }
 
   LWGEOM *lwgs = lwgeom_from_gserialized(gs);
-  /* The M1 clip ignores polygon holes; reject holey targets honestly. */
-  if (lwgeom_has_interior_ring(lwgs))
+  /* A body that holds each pose is restricted by the static intersection of
+   * each placement, which reads the holes of the target (#body_meets_target);
+   * the clip of a body in linear motion reads the exterior ring of the target
+   * alone, so a target with holes is refused for it */
+  if (MEOS_FLAGS_LINEAR_INTERP(temp->flags) && lwgeom_has_interior_ring(lwgs))
   {
     lwgeom_free(lwgs);
     meos_error(ERROR, MEOS_ERR_FEATURE_NOT_SUPPORTED,
@@ -666,7 +853,7 @@ trgeometry_restrict_geom(const Temporal *temp, const GSERIALIZED *gs, bool atfun
   bool err;
   /* A geometry is met as a closed region: only a box of a grid leaves its
    * upper borders out */
-  SpanSet *ss = trgeometry_overlap_spanset(temp, gs, lwgs, NULL, &err);
+  SpanSet *ss = trgeometry_overlap_spanset(temp, gs, lwgs, NULL, NULL, &err);
   lwgeom_free(lwgs);
   if (err)
     return NULL;
@@ -739,19 +926,45 @@ trgeometry_restrict_stbox(const Temporal *temp, const STBox *box, bool border_in
   bool hast = MEOS_FLAGS_GET_T(box->flags);
   if (! hasx)
     return temporal_restrict_tstzspan(temp, &box->period, atfunc);
-  if (! ensure_valid_trgeometry_stbox(temp, box))
+  /* The box is read on the dimensions the value and the box both have, as a
+   * relationship of two spatial values reads them (#tgeo_different_dimensions) */
+  if (! ensure_has_X(T_STBOX, box->flags) ||
+      ! ensure_same_srid(tspatial_srid(temp), stbox_srid(box)))
     return NULL;
+  STBox box1 = *box;
+  bool z = MEOS_FLAGS_GET_Z(temp->flags) && MEOS_FLAGS_GET_Z(box->flags);
+  if (! z)
+    MEOS_FLAGS_SET_Z(box1.flags, false);
+  /* A body in linear motion against a box with Z sweeps a region in 3D,
+   * which no kernel solves yet; one holding each pose is read placement by
+   * placement */
+  if (z && MEOS_FLAGS_LINEAR_INTERP(temp->flags) && temp->subtype != TINSTANT)
+  {
+    meos_error(ERROR, MEOS_ERR_FEATURE_NOT_SUPPORTED,
+      "The restriction of a temporal rigid geometry with Z in linear "
+      "interpolation by a box with Z is not implemented");
+    return NULL;
+  }
   /* The box period already carries its temporal-border inclusivity. On the
    * spatial side the box is closed where the upper border is asked for, and
    * half-open where it is not, so that the tiles either side of a grid line
    * claim a body lying on that line exactly once */
-  const STBox *excl = border_inc ? NULL : box;
+  const STBox *excl = border_inc ? NULL : &box1;
 
-  /* Spatial overlap spans */
-  GSERIALIZED *geo = stbox_geo(box);
+  /* Spatial overlap spans. A box with Z is met through its faces, read as a
+   * surface rather than as the solid #stbox_geo flags, and its vertices
+   * (#body_meets_target) */
+  GSERIALIZED *geo = stbox_geo(&box1);
   LWGEOM *lwgeo = lwgeom_from_gserialized(geo);
+  if (z)
+  {
+    FLAGS_SET_SOLID(lwgeo->flags, 0);
+    pfree(geo);
+    geo = geo_serialize(lwgeo);
+  }
   bool err;
-  SpanSet *spatial = trgeometry_overlap_spanset(temp, geo, lwgeo, excl, &err);
+  SpanSet *spatial = trgeometry_overlap_spanset(temp, geo, lwgeo, excl,
+    z ? &box1 : NULL, &err);
   lwgeom_free(lwgeo);
   pfree(geo);
   if (err)
@@ -784,14 +997,14 @@ trgeometry_restrict_stbox(const Temporal *temp, const STBox *box, bool border_in
  * @ingroup meos_rgeo_restrict
  * @brief Return a temporal rigid geometry restricted to a spatiotemporal box
  * @param[in] temp Temporal rigid geometry
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] border_inc True when the box contains the upper border
  * @csqlfn #Trgeometry_at_stbox()
  */
 Temporal *
-trgeometry_at_stbox(const Temporal *temp, const STBox *box, bool border_inc)
+trgeometry_at_stbox(const Temporal *temp, const STBox *bbox, bool border_inc)
 {
-  return trgeometry_restrict_stbox(temp, box, border_inc, REST_AT);
+  return trgeometry_restrict_stbox(temp, bbox, border_inc, REST_AT);
 }
 
 /**
@@ -799,14 +1012,14 @@ trgeometry_at_stbox(const Temporal *temp, const STBox *box, bool border_inc)
  * @brief Return a temporal rigid geometry restricted to the complement of a
  * spatiotemporal box
  * @param[in] temp Temporal rigid geometry
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] border_inc True when the box contains the upper border
  * @csqlfn #Trgeometry_minus_stbox()
  */
 Temporal *
-trgeometry_minus_stbox(const Temporal *temp, const STBox *box, bool border_inc)
+trgeometry_minus_stbox(const Temporal *temp, const STBox *bbox, bool border_inc)
 {
-  return trgeometry_restrict_stbox(temp, box, border_inc, REST_MINUS);
+  return trgeometry_restrict_stbox(temp, bbox, border_inc, REST_MINUS);
 }
 
 /**
@@ -906,6 +1119,14 @@ trgeometry_body_point_trajectory(const Temporal *temp, const GSERIALIZED *gs)
   /* Ensure the validity of the arguments */
   VALIDATE_TRGEOMETRY(temp, NULL);
   VALIDATE_NOT_NULL(gs, NULL);
+  /* The point is checked here, so that applying a pose to it at an instant
+   * never refuses it */
+  int32_t srid;
+  if (! ensure_point_type(gs) || ! ensure_not_empty(gs) ||
+      ! ensure_same_dimensionality_tspatial_geo(temp, gs) ||
+      ! ensure_srid_reconcile(gserialized_get_srid(gs), tspatial_srid(temp),
+          &srid))
+    return NULL;
 
   LiftedFunctionInfo lfinfo;
   memset(&lfinfo, 0, sizeof(LiftedFunctionInfo));
@@ -926,8 +1147,8 @@ trgeometry_body_point_trajectory(const Temporal *temp, const GSERIALIZED *gs)
 
 /**
  * @ingroup meos_rgeo_accessor
- * @brief Return the length traversed by the centroid of a temporal rigid
- * geometry
+ * @brief Return the length traversed by the position of the pose of a
+ * temporal rigid geometry
  * @param[in] temp Temporal rigid geometry
  * @errval DBL_MAX
  * @csqlfn #Trgeometry_length()
@@ -946,8 +1167,8 @@ trgeometry_length(const Temporal *temp)
 
 /**
  * @ingroup meos_rgeo_accessor
- * @brief Return the cumulative length traversed by the centroid of a temporal
- * rigid geometry
+ * @brief Return the cumulative length traversed by the position of the pose
+ * of a temporal rigid geometry
  * @param[in] temp Temporal rigid geometry
  * @csqlfn #Trgeometry_cumulative_length()
  */
@@ -965,7 +1186,8 @@ trgeometry_cumulative_length(const Temporal *temp)
 
 /**
  * @ingroup meos_rgeo_accessor
- * @brief Return the speed of the centroid of a temporal rigid geometry
+ * @brief Return the speed of the position of the pose of a temporal rigid
+ * geometry
  * @param[in] temp Temporal rigid geometry
  * @csqlfn #Trgeometry_speed()
  */
@@ -1005,8 +1227,8 @@ trgeometry_angular_speed(const Temporal *temp)
 
 /**
  * @ingroup meos_rgeo_accessor
- * @brief Return the time-weighted centroid of the centroid trajectory of a
- * temporal rigid geometry
+ * @brief Return the time-weighted centroid of the trajectory of the position
+ * of the pose of a temporal rigid geometry
  * @param[in] temp Temporal rigid geometry
  * @csqlfn #Trgeometry_twcentroid()
  */
@@ -1048,6 +1270,8 @@ typedef struct
   GSERIALIZED **geoms;  /**< The placements */
   TimestampTz *times;   /**< The timestamp of each placement */
   bool *turns;          /**< True at k if the body turns from placement k - 1 */
+  bool *starts;         /**< True at k if placement k starts a sequence, the
+                             body not moving to it from placement k - 1 */
   int count;            /**< Number of placements */
   int cap;              /**< Capacity of the arrays */
   double radius;        /**< The greatest distance of a vertex of the body
@@ -1060,11 +1284,12 @@ typedef struct
  * @param[in] temp Temporal rigid geometry
  * @param[in] t Timestamp
  * @param[in] turn True if the body turns on its way to this placement
+ * @param[in] start True if this placement starts a sequence
  * @param[in,out] pl Placements
  */
 static void
 trgeometry_trav_emit_at(const Temporal *temp, TimestampTz t, bool turn,
-  TrgeoPlacements *pl)
+  bool start, TrgeoPlacements *pl)
 {
   Datum value;
   if (! trgeometry_value_at_timestamptz_intl(temp, t, false, &value))
@@ -1075,10 +1300,12 @@ trgeometry_trav_emit_at(const Temporal *temp, TimestampTz t, bool turn,
     pl->geoms = repalloc(pl->geoms, sizeof(GSERIALIZED *) * pl->cap);
     pl->times = repalloc(pl->times, sizeof(TimestampTz) * pl->cap);
     pl->turns = repalloc(pl->turns, sizeof(bool) * pl->cap);
+    pl->starts = repalloc(pl->starts, sizeof(bool) * pl->cap);
   }
   pl->geoms[pl->count] = DatumGetGserializedP(value);
   pl->times[pl->count] = t;
-  pl->turns[pl->count++] = turn;
+  pl->turns[pl->count] = turn;
+  pl->starts[pl->count++] = start;
 }
 
 /**
@@ -1099,12 +1326,34 @@ trgeometry_trav_segment(const Temporal *temp, const TInstant *inst_a,
 {
   Pose *pose_a = DatumGetPoseP(tinstant_value_p((TInstant *) inst_a));
   Pose *pose_b = DatumGetPoseP(tinstant_value_p((TInstant *) inst_b));
-  /* The rotation is the shortest way round, so it never exceeds pi */
-  double dtheta = pose_b->data[2] - pose_a->data[2];
-  const double TWOPI = 2.0 * M_PI;
-  while (dtheta > M_PI)  dtheta -= TWOPI;
-  while (dtheta < -M_PI) dtheta += TWOPI;
-  bool turn = (dtheta != 0.0);
+  double dtheta, travel;
+  bool turn;
+  if (MEOS_FLAGS_GET_Z(pose_a->flags))
+  {
+    /* A pose with Z holds its position in its first three values and its
+     * orientation in the quaternion after them, which turns the body by twice
+     * the angle between the two quaternions, the shortest way round */
+    turn = ! pose3d_segment_translates(pose_a, pose_b);
+    double sign;
+    double dot = pose3d_quaternion_dot(pose_a->data + 3, pose_b->data + 3,
+      &sign);
+    dtheta = turn ? 2.0 * acos(fmin(dot, 1.0)) : 0.0;
+    double dx = pose_b->data[0] - pose_a->data[0];
+    double dy = pose_b->data[1] - pose_a->data[1];
+    double dz = pose_b->data[2] - pose_a->data[2];
+    travel = sqrt(dx * dx + dy * dy + dz * dz);
+  }
+  else
+  {
+    /* The rotation is the shortest way round, so it never exceeds pi */
+    dtheta = pose_b->data[2] - pose_a->data[2];
+    const double TWOPI = 2.0 * M_PI;
+    while (dtheta > M_PI)  dtheta -= TWOPI;
+    while (dtheta < -M_PI) dtheta += TWOPI;
+    turn = (dtheta != 0.0);
+    travel = hypot(pose_b->data[0] - pose_a->data[0],
+      pose_b->data[1] - pose_a->data[1]);
+  }
   int n = (int) ceil(fabs(dtheta) / TRGEO_TRAVERSED_AREA_ANGLE_TOL) - 1;
   /* An edge turning while it travels bulges past its straight sweep by
    * about the travel times the turn of an interval over 8, which the
@@ -1112,8 +1361,6 @@ trgeometry_trav_segment(const Temporal *temp, const TInstant *inst_a,
    * the body, the radius times the step squared over 8 */
   if (turn && pl->radius > 0.0)
   {
-    double travel = hypot(pose_b->data[0] - pose_a->data[0],
-      pose_b->data[1] - pose_a->data[1]);
     int m = (int) ceil(sqrt(travel * fabs(dtheta) / pl->radius) /
       TRGEO_TRAVERSED_AREA_ANGLE_TOL) - 1;
     if (m > n)
@@ -1127,9 +1374,9 @@ trgeometry_trav_segment(const Temporal *temp, const TInstant *inst_a,
     if (span > n)
       for (int i = 1; i <= n; i++)
         trgeometry_trav_emit_at(temp,
-          inst_a->t + (TimestampTz) (span * i / (n + 1)), turn, pl);
+          inst_a->t + (TimestampTz) (span * i / (n + 1)), turn, false, pl);
   }
-  trgeometry_trav_emit_at(temp, inst_b->t, turn, pl);
+  trgeometry_trav_emit_at(temp, inst_b->t, turn, false, pl);
 }
 
 /**
@@ -1290,6 +1537,128 @@ trgeometry_edge_sweep(int32_t srid, const POINT2D *a0, const POINT2D *b0,
     trgeometry_triangle_append(srid, a0, b0, b1, buf, count, cap);
     trgeometry_triangle_append(srid, a0, b1, a1, buf, count, cap);
   }
+}
+
+/**
+ * @brief Return the face @p i of a body: the polygon itself, or a patch of a
+ * polyhedral surface
+ */
+static const LWPOLY *
+trgeometry_face_n(const LWGEOM *lwgeom, int i)
+{
+  return (lwgeom->type == POLYGONTYPE) ? (const LWPOLY *) lwgeom :
+    (const LWPOLY *) ((const LWCOLLECTION *) lwgeom)->geoms[i];
+}
+
+/**
+ * @brief Return true if a face covers a convex region of the ground
+ * @details The face has no inner ring and its ring, read on the ground, turns
+ * the same way at every vertex where it turns at all, by the exact signs of
+ * #cross_product_sign, so that a face standing upright, whose ground is a
+ * segment, covers a convex region as well
+ */
+static bool
+trgeometry_face_ground_convex(const LWPOLY *face)
+{
+  if (face->nrings != 1)
+    return false;
+  const POINTARRAY *ring = face->rings[0];
+  uint32_t n = ring->npoints - 1;
+  int side = 0;
+  for (uint32_t i = 0; i < n; i++)
+  {
+    const POINT2D *a = getPoint2d_cp(ring, i);
+    const POINT2D *b = getPoint2d_cp(ring, (i + 1) % n);
+    const POINT2D *c = getPoint2d_cp(ring, (i + 2) % n);
+    int s = cross_product_sign(a->x, a->y, b->x, b->y, b->x, b->y, c->x, c->y);
+    if (s == 0)
+      continue;
+    if (side == 0)
+      side = s;
+    else if (s != side)
+      return false;
+  }
+  return true;
+}
+
+/**
+ * @brief Append a face as the polygon it draws on the ground
+ */
+static void
+trgeometry_face_ground_append(const LWPOLY *face, GSERIALIZED ***buf,
+  int *count, int *cap)
+{
+  LWGEOM *ground = lwgeom_force_2d((const LWGEOM *) face);
+  trgeometry_pieces_append(geo_serialize(ground), buf, count, cap);
+  lwgeom_free(ground);
+}
+
+/**
+ * @brief Append the ground a body with Z covers between two placements it
+ * translates between, or at one placement where @p b is @p a
+ * @details Every point of the body moves along one straight segment, and so
+ * does its shadow on the ground, so the ground the body covers is the union
+ * over its faces of the ground each face covers. Where the ground of a face
+ * is convex (#trgeometry_face_ground_convex) it covers the hull of its ground
+ * at the two placements; a face standing upright and moving along its own
+ * direction covers a segment or a point, the hull being no polygon, and joins
+ * the union as such. Any other face covers its ground at the two placements
+ * and what the ground of each edge of its rings sweeps between them, the
+ * parallelogram the two positions of the edge bound (#trgeometry_edge_sweep):
+ * a point the face reaches in neither placement is reached by its boundary on
+ * the way. A ground that is not convex is a polygon, the shadow of a planar
+ * face that does not stand upright. No point is constructed but the corners
+ * of the hulls, every other one being a vertex of a placement.
+ */
+static void
+trgeometry_ground_sweep(const GSERIALIZED *a, const GSERIALIZED *b,
+  GSERIALIZED ***buf, int *count, int *cap)
+{
+  LWGEOM *lw_a = lwgeom_from_gserialized(a);
+  LWGEOM *lw_b = (b == a) ? lw_a : lwgeom_from_gserialized(b);
+  int32_t srid = gserialized_get_srid(a);
+  int nfaces = (lw_a->type == POLYGONTYPE) ? 1 :
+    (int) ((const LWCOLLECTION *) lw_a)->ngeoms;
+  for (int f = 0; f < nfaces; f++)
+  {
+    const LWPOLY *fa = trgeometry_face_n(lw_a, f);
+    const LWPOLY *fb = trgeometry_face_n(lw_b, f);
+    if (trgeometry_face_ground_convex(fa))
+    {
+      const POINTARRAY *ra = fa->rings[0], *rb = fb->rings[0];
+      POINTARRAY *pa = ptarray_construct_empty(0, 0,
+        ra->npoints + rb->npoints);
+      POINT4D p = {0, 0, 0, 0};
+      for (int k = 0; k < 2; k++)
+      {
+        const POINTARRAY *r = k ? rb : ra;
+        for (uint32_t i = 0; i < r->npoints; i++)
+        {
+          const POINT2D *q = getPoint2d_cp(r, i);
+          p.x = q->x; p.y = q->y;
+          ptarray_append_point(pa, &p, LW_TRUE);
+        }
+      }
+      LWGEOM *line = lwline_as_lwgeom(lwline_construct(srid, NULL, pa));
+      GSERIALIZED *gs = geo_serialize(line);
+      lwgeom_free(line);
+      trgeometry_pieces_append(geom_convex_hull(gs), buf, count, cap);
+      pfree(gs);
+      continue;
+    }
+    trgeometry_face_ground_append(fa, buf, count, cap);
+    if (b == a)
+      continue;
+    trgeometry_face_ground_append(fb, buf, count, cap);
+    for (uint32_t r = 0; r < fa->nrings; r++)
+      for (uint32_t i = 0; i + 1 < fa->rings[r]->npoints; i++)
+        trgeometry_edge_sweep(srid, getPoint2d_cp(fa->rings[r], i),
+          getPoint2d_cp(fa->rings[r], i + 1), getPoint2d_cp(fb->rings[r], i),
+          getPoint2d_cp(fb->rings[r], i + 1), buf, count, cap);
+  }
+  if (lw_b != lw_a)
+    lwgeom_free(lw_b);
+  lwgeom_free(lw_a);
 }
 
 /* The times an interval holding an edge pivoting between two placements is
@@ -1473,7 +1842,9 @@ trgeometry_turn_sweep(const Temporal *temp, const GSERIALIZED *a,
  * @brief Return the placements a temporal rigid geometry passes through
  * @details Every input instant contributes its placement, and a segment
  * carries as many placements between two of them as its rotation asks for at
- * `TRGEO_TRAVERSED_AREA_ANGLE_TOL` of turn each. The trgeometry-specific step
+ * `TRGEO_TRAVERSED_AREA_ANGLE_TOL` of turn each. The first instant of every
+ * sequence starts the placements of that sequence, no segment joining it to
+ * the last instant of the sequence before. The trgeometry-specific step
  * is materialising the reference geometry at every emitted sample via
  * `pose_apply_geo`
  * @param[in] temp Temporal rigid geometry
@@ -1496,25 +1867,38 @@ trgeometry_placement_array(const Temporal *temp, TrgeoPlacements *pl)
   pl->geoms = palloc(sizeof(GSERIALIZED *) * pl->cap);
   pl->times = palloc(sizeof(TimestampTz) * pl->cap);
   pl->turns = palloc(sizeof(bool) * pl->cap);
+  pl->starts = palloc(sizeof(bool) * pl->cap);
   pl->count = 0;
   /* The reference geometry is the body about the point its pose places, so
    * the radius is the greatest distance of a vertex from the origin */
   pl->radius = 0.0;
   LWGEOM *ref = lwgeom_from_gserialized(trgeometry_geom_p(temp));
+  bool hasz = MEOS_FLAGS_GET_Z(temp->flags);
   LWPOINTITERATOR *it = lwpointiterator_create(ref);
   POINT4D p;
   while (lwpointiterator_next(it, &p) == LW_SUCCESS)
-    pl->radius = fmax(pl->radius, hypot(p.x, p.y));
+    pl->radius = fmax(pl->radius, hasz ?
+      sqrt(p.x * p.x + p.y * p.y + p.z * p.z) : hypot(p.x, p.y));
   lwpointiterator_destroy(it);
   lwgeom_free(ref);
 
-  /* Emit the first instant. */
-  trgeometry_trav_emit_at(temp, insts[0]->t, false, pl);
-  /* Per inter-instant segment, recursively bisect. The recursion
-   * appends samples on (t_m, t_b], reusing the t_a sample emitted by
-   * the previous iteration. */
-  for (int i = 0; i + 1 < n_insts; i++)
-    trgeometry_trav_segment(temp, insts[i], insts[i + 1], pl);
+  /* The first instant of every sequence starts its placements, and every
+   * segment of a sequence appends those on (t_a, t_b], reusing the one at
+   * t_a appended before */
+  const TSequenceSet *ss = (temp->subtype == TSEQUENCESET) ?
+    (const TSequenceSet *) temp : NULL;
+  int seq = 0, next_start = 0;
+  for (int i = 0; i < n_insts; i++)
+  {
+    if (i == next_start)
+    {
+      trgeometry_trav_emit_at(temp, insts[i]->t, false, true, pl);
+      next_start = ss ? next_start + TSEQUENCESET_SEQ_N(ss, seq++)->count :
+        n_insts;
+    }
+    else
+      trgeometry_trav_segment(temp, insts[i - 1], insts[i], pl);
+  }
 
   pfree(insts);
   return true;
@@ -1571,7 +1955,7 @@ trgeometry_placements(const Temporal *temp)
   TrgeoPlacements pl;
   if (! trgeometry_placement_array(temp, &pl))
     return NULL;
-  pfree(pl.times); pfree(pl.turns);
+  pfree(pl.times); pfree(pl.turns); pfree(pl.starts);
   return trgeometry_geoms_merge(pl.geoms, pl.count, UNARY_UNION_NO);
 }
 
@@ -1595,7 +1979,13 @@ trgeometry_placements(const Temporal *temp)
  * far while it turns (#trgeometry_trav_segment), so the area holds only
  * ground the body covers and leaves out the bulge of the arcs past their
  * chords, at most 5.8e-4 of the diameter of the body over the 400 turning
- * rows of the corpus of the exact rigid distance (#trgeometry_turn_sweep)
+ * rows of the corpus of the exact rigid distance (#trgeometry_turn_sweep).
+ * A polygon that is not convex, concave or holed, covers its placements and
+ * the parallelograms the edges of its rings sweep between every pair it
+ * translates between, exactly, and is refused where it turns in linear
+ * motion. The united form of a value with Z is the ground it covers, with no
+ * Z (#trgeometry_ground_sweep), and is refused for a body turning in linear
+ * motion
  */
 GSERIALIZED *
 trgeometry_traversed_area(const Temporal *temp, bool unary_union)
@@ -1611,28 +2001,94 @@ trgeometry_traversed_area(const Temporal *temp, bool unary_union)
    * traverses is what it covers BETWEEN them as well. A convex body covers
    * what it sweeps between each consecutive pair, the hull of the pair where
    * it translates and #trgeometry_turn_sweep where it turns, which is the
-   * case the traversed area is defined for; a body with a concavity keeps the
-   * placements alone, as its hull would close a concavity the body never
-   * reaches.
+   * case the traversed area is defined for; a polygon that is not convex,
+   * concave or holed, covers what its placements and the edges of its rings
+   * sweep between each pair it translates between (#trgeometry_ground_sweep),
+   * as the faces of a value with Z do, its hull closing a concavity the body
+   * never reaches.
    * A body that does not interpolate covers nothing between its placements:
    * it holds each of them for the whole of its own interval and then stands
    * at the next, so the placements ARE the area it traverses and a hull
    * spanning two of them answers for ground the body never crosses.
    * Only the united form sweeps; the collection form answers the placements
    * themselves, which #trgeometry_placements() gives a caller directly. */
-  if (unary_union && n_geoms > 1 && MEOS_FLAGS_LINEAR_INTERP(temp->flags) &&
-      trgeometry_ref_is_convex(trgeometry_geom_p(temp)))
+  /* A polygon that is not convex and turns sweeps more than the hull of two
+   * placements and less than their union reports, so its united form in
+   * linear motion is refused rather than answered by its placements. A value
+   * with Z covers the ground its shadow sweeps, and the shadow of a body that
+   * turns in linear motion is refused as well */
+  /* The body moves between two placements where one of them does not start
+   * a sequence, and turns between two where it also turns */
+  bool moves = false, turns = false;
+  for (int i = 1; i < n_geoms; i++)
+  {
+    moves |= ! pl.starts[i];
+    turns |= ! pl.starts[i] && pl.turns[i];
+  }
+  bool linear = unary_union && moves && MEOS_FLAGS_LINEAR_INTERP(temp->flags);
+  bool hasz = MEOS_FLAGS_GET_Z(temp->flags);
+  bool concave = linear && ! hasz &&
+    gserialized_get_type(trgeometry_geom_p(temp)) == POLYGONTYPE &&
+    ! trgeometry_ref_is_convex(trgeometry_geom_p(temp));
+  const char *refused = NULL;
+  if (linear && hasz && ! trgeometry_translates(temp))
+    refused = "The united traversed area of a temporal rigid geometry with Z "
+      "in linear motion that turns is not implemented";
+  else if (concave && turns)
+    refused = "The united traversed area of a temporal rigid geometry in "
+      "linear motion whose body is not convex and turns is not implemented";
+  if (refused)
+  {
+    for (int i = 0; i < n_geoms; i++)
+      pfree(geoms[i]);
+    pfree(geoms); pfree(pl.times); pfree(pl.turns); pfree(pl.starts);
+    meos_error(ERROR, MEOS_ERR_FEATURE_NOT_SUPPORTED, "%s", refused);
+    return NULL;
+  }
+  if (unary_union && (hasz || concave))
+  {
+    /* The united form of a value with Z is the ground it covers: what each
+     * face sweeps between every pair of placements the body translates
+     * between, or what each face covers at every placement of a value that
+     * does not interpolate; a polygon that is not convex is its own face */
+    int cap = n_geoms * 2, n_swept = 0;
+    GSERIALIZED **swept = palloc(sizeof(GSERIALIZED *) * cap);
+    for (int i = 0; i < n_geoms; i++)
+    {
+      if (linear && i + 1 < n_geoms && ! pl.starts[i + 1])
+        trgeometry_ground_sweep(geoms[i], geoms[i + 1], &swept, &n_swept,
+          &cap);
+      /* A placement no pair holds: a value that does not interpolate, or a
+       * sequence of one instant */
+      else if (! linear || pl.starts[i])
+        trgeometry_ground_sweep(geoms[i], geoms[i], &swept, &n_swept, &cap);
+    }
+    for (int i = 0; i < n_geoms; i++)
+      pfree(geoms[i]);
+    pfree(geoms);
+    geoms = swept;
+    n_geoms = n_swept;
+  }
+  else if (linear && trgeometry_ref_is_convex(trgeometry_geom_p(temp)))
   {
     int cap = n_geoms * 2, n_swept = 0;
     GSERIALIZED **swept = palloc(sizeof(GSERIALIZED *) * cap);
-    for (int i = 0; i + 1 < n_geoms; i++)
+    for (int i = 0; i < n_geoms; i++)
     {
+      if (i + 1 == n_geoms || pl.starts[i + 1])
+      {
+        /* A sequence of one instant, which no pair holds */
+        if (pl.starts[i])
+          trgeometry_pieces_append(geo_copy(geoms[i]), &swept, &n_swept,
+            &cap);
+        continue;
+      }
       /* A pair the body turns between; the first placement is held by no
-       * earlier piece only at the start, each later one ending the pair
-       * before it */
+       * earlier piece only where it starts a sequence, each later one ending
+       * the pair before it */
       if (pl.turns[i + 1])
         trgeometry_turn_sweep(temp, geoms[i], geoms[i + 1], pl.times[i],
-          pl.times[i + 1], i == 0, &swept, &n_swept, &cap);
+          pl.times[i + 1], pl.starts[i], &swept, &n_swept, &cap);
       else
         trgeometry_pieces_append(trgeometry_convex_sweep(geoms[i],
           geoms[i + 1]), &swept, &n_swept, &cap);
@@ -1649,8 +2105,57 @@ trgeometry_traversed_area(const Temporal *temp, bool unary_union)
       pfree(swept);
   }
 
-  pfree(pl.times); pfree(pl.turns);
+  pfree(pl.times); pfree(pl.turns); pfree(pl.starts);
   return trgeometry_geoms_merge(geoms, n_geoms, unary_union);
+}
+
+/**
+ * @ingroup meos_rgeo_accessor
+ * @brief Return the space-time volume of a temporal rigid geometry, the
+ * integral of the area of its body over its time
+ * @details A rigid motion keeps the area of the body, so the body in space and
+ * time has, at every instant the value holds, the area of its reference
+ * geometry, and its volume is that area times the time the value holds, in
+ * microseconds as #tnumber_integral() reads it: the volume is in the square
+ * units of the body times microseconds. Bodies at two times never meet in
+ * space and time, so the motion changes nothing of it. A temporal rigid
+ * geometry of instants holds no body over an interval and has no volume; a
+ * body with Z has a body of four dimensions in space and time and is refused
+ * @param[in] temp Temporal rigid geometry
+ * @errval DBL_MAX
+ * @csqlfn #Trgeometry_space_time_volume()
+ */
+double
+trgeometry_space_time_volume(const Temporal *temp)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_TRGEOMETRY(temp, DBL_MAX);
+  if (! ensure_has_not_Z(temp->temptype, temp->flags))
+    return DBL_MAX;
+  if (temp->subtype == TINSTANT || MEOS_FLAGS_DISCRETE_INTERP(temp->flags))
+    return 0.0;
+  double area = geo_area(trgeometry_geom_p(temp), false);
+  if (area == DBL_MAX)
+    return DBL_MAX;
+  /* The time the value holds, the sum of the durations of its sequences */
+  double duration = 0.0;
+  if (temp->subtype == TSEQUENCE)
+  {
+    const TSequence *seq = (const TSequence *) temp;
+    duration = (double) (TSEQUENCE_INST_N(seq, seq->count - 1)->t -
+      TSEQUENCE_INST_N(seq, 0)->t);
+  }
+  else /* TSEQUENCESET */
+  {
+    const TSequenceSet *ss = (const TSequenceSet *) temp;
+    for (int i = 0; i < ss->count; i++)
+    {
+      const TSequence *seq = TSEQUENCESET_SEQ_N(ss, i);
+      duration += (double) (TSEQUENCE_INST_N(seq, seq->count - 1)->t -
+        TSEQUENCE_INST_N(seq, 0)->t);
+    }
+  }
+  return area * duration;
 }
 
 /*****************************************************************************

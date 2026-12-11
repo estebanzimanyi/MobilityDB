@@ -49,6 +49,7 @@
 #include "meos.h"
 #include "meos_internal_geo.h"
 #include "temporal/span.h"
+#include "temporal/tbool_ops.h"
 #include "temporal/temporal.h"
 #include "temporal/temporal_restrict.h"
 #include "temporal/temporal_rtree.h"
@@ -72,6 +73,39 @@ static MEOS_TLS MeosArray *events = NULL;
 static MEOS_TLS MeosArray *intervals = NULL;
 static MEOS_TLS MeosArray *periods = NULL;
 static MEOS_TLS MeosArray *rtree_results = NULL;
+
+/**
+ * @brief Structure keeping a point a kernel met a segment at, with its
+ * parameter along the segment
+ */
+typedef struct
+{
+  double t;  /**< Parameter along the segment */
+  double x;  /**< Point the parameter stands for */
+  double y;
+} ClipMeet;
+
+/* The points the kernels meet the segment of a LINE at, which only
+ * #geo_clip_linear_geom asks for: a temporal clip answers parameters, which
+ * are its timestamps, and leaves the array absent */
+static MEOS_TLS MeosArray *meets = NULL;
+
+/**
+ * @brief Keep the point a parameter of the segment stands for, where the line
+ * clip asks for it
+ */
+static inline void
+clip_meet_add(double t, double x, double y)
+{
+  /* The per-thread arrays this function reads, read once: each reading
+   * of a per-thread variable is a lookup of the thread */
+  MeosArray *mts = meets;
+  if (! mts)
+    return;
+  ClipMeet m = { t, x, y };
+  meos_array_add_intl(mts, &m);
+  return;
+}
 
 /**
  * @brief Return the SRID an index answers for, which is the one its own
@@ -266,8 +300,8 @@ point_in_polygon_impl(double x, double y, Edge **edges, int nedges,
           {
             if (side == 2)
               side = arc_circle_side(e, x, y);
-            if (k == 1 ? (x >= e->cx && side >= 0) :
-                (x >= e->cx || side <= 0))
+            if (k == 1 ? (x >= e->cx && side <= 0) :
+                (x >= e->cx || side >= 0))
               continue;
           }
           else if (xi <= x)
@@ -431,71 +465,62 @@ point_in_polygon_index_vertex(double x, double y, Edge **edges, int nedges,
 /**
  * @brief Compute the intersection intervals of a trajectory segment with an
  * array of point edges
- * @details A segment that does not move carries no direction to solve the
- * parameter along, and meets a point edge exactly where it stands, for the
- * whole of its extent
+ * @details A point edge and the ends of the segment are input vertices, so
+ * whether the segment holds the point is decided exactly on their doubles
+ * (#point_on_segment_exact), as #linesegm_intersect_at decides the meeting of
+ * the segment and a linear edge. A segment that does not move holds the point
+ * for the whole of its extent where it stands exactly at it. A moving segment
+ * holds it at the position #point_segment_param_exact reads, the double
+ * nearest it, exactly 0 or 1 where the point is one of its ends, at any
+ * magnitude of the coordinates. The caller passes the per-thread array
+ * #intervals in @p ivs, read once for all its segments
  */
 static void
 intervals_from_points(const POINT2D *a, const POINT2D *b, Edge **edges,
-  int nedges)
+  int nedges, MeosArray *ivs)
 {
   assert(a); assert(b); assert(edges); assert(nedges >= 0);
 
-  /* Segment vector */
-  double dx = b->x - a->x;
-  double dy = b->y - a->y;
-
-  /* Improve performance by removing the division inside the loop */
-  bool use_x = fabs(dx) >= fabs(dy);
-  double inv = use_x ?
-    ((fabs(dx) > MEOS_GEOM_TOLERANCE) ? 1.0 / dx : 0.0) :
-    ((fabs(dy) > MEOS_GEOM_TOLERANCE) ? 1.0 / dy : 0.0);
-
-  /* The segment stands still */
-  if (inv == 0.0)
-  {
-    for (int i = 0; i < nedges; i++)
-    {
-      const Edge *e = edges[i];
-      if (e->etype != EDGE_POINT)
-        continue;
-      if (fabs(a->x - e->x1) < MEOS_GEOM_TOLERANCE &&
-          fabs(a->y - e->y1) < MEOS_GEOM_TOLERANCE)
-      {
-        Span in;
-        span_set(Float8GetDatum(0.0), Float8GetDatum(1.0), true, true,
-          T_FLOAT8, T_FLOATSPAN, &in);
-        meos_array_add(intervals, &in);
-      }
-    }
-    return;
-  }
+  const double ax = a->x, ay = a->y;
+  const double bx = b->x, by = b->y;
+  bool still = (ax == bx && ay == by);
+  const double ac[2] = {ax, ay}, bc[2] = {bx, by};
 
   /* Iterate through the points */
   for (int i = 0; i < nedges; i++)
   {
-    const Edge *e = edges[i]; 
+    const Edge *e = edges[i];
     /* Iterate only for the points */
     if (e->etype != EDGE_POINT)
       continue;
-    // assert(e->x1 == e->x2 && e->y1 == e->y2);
+    /* A point edge holds its point at both ends, as #extract_point builds it */
+    assert(e->x1 == e->x2 && e->y1 == e->y2);
+    const double px = e->x1, py = e->y1;
 
-    /* Solve parameter t */
-    double t = use_x ? (e->x1 - a->x) * inv : (e->y1 - a->y) * inv;
-    /* Check bounds */
-    if (t < -MEOS_GEOM_TOLERANCE || t > 1.0 + MEOS_GEOM_TOLERANCE)
-      continue;
-
-    /* Reconstruct point and add interval */
-    double x = a->x + t * dx;
-    double y = a->y + t * dy;
-    if (fabs(x - e->x1) < MEOS_GEOM_TOLERANCE && fabs(y - e->y1) < MEOS_GEOM_TOLERANCE)
+    Span in;
+    /* The segment stands still */
+    if (still)
     {
-      Span in;
-      span_set(Float8GetDatum(t), Float8GetDatum(t), true, true,
-        T_FLOAT8, T_FLOATSPAN, &in);
-      meos_array_add(intervals, &in);
+      if (px == ax && py == ay)
+      {
+        span_set(Float8GetDatum(0.0), Float8GetDatum(1.0), true, true,
+          T_FLOAT8, T_FLOATSPAN, &in);
+        meos_array_add_intl(ivs, &in);
+      }
+      continue;
     }
+
+    if (! point_on_segment_exact(px, py, ax, ay, bx, by))
+      continue;
+    /* The position of a point the segment holds, exactly 0 or 1 at its ends,
+     * at any magnitude of the coordinates */
+    const double pc[2] = {px, py};
+    double t = point_segment_param_exact(pc, ac, bc, 2, NULL);
+    span_set(Float8GetDatum(t), Float8GetDatum(t), true, true,
+      T_FLOAT8, T_FLOATSPAN, &in);
+    meos_array_add_intl(ivs, &in);
+    /* The segment meets the point of the clip, which is its own vertex */
+    clip_meet_add(t, px, py);
   }
   return;
 }
@@ -503,10 +528,12 @@ intervals_from_points(const POINT2D *a, const POINT2D *b, Edge **edges,
 /**
  * @brief Compute the intersection intervals of a trajectory segment with an
  * array of linear or point edges
+ * @details The caller passes the per-thread arrays #intervals and #meets in
+ * @p ivs and @p mts, read once for all its segments
  */
 static void
 intervals_from_lines(const POINT2D *a, const POINT2D *b, Edge **edges,
-  int nedges)
+  int nedges, MeosArray *ivs, MeosArray *mts)
 {
   assert(a); assert(b); assert(edges); assert(nedges >= 0);
 
@@ -535,12 +562,20 @@ intervals_from_lines(const POINT2D *a, const POINT2D *b, Edge **edges,
         e->ymax < seg_ymin || e->ymin > seg_ymax)
       continue;
 
-    /* Compute the intersection */
-    IntersectResult r = linesegm_intersect(ax, ay, bx, by,
-      e->x1, e->y1, e->x2, e->y2);
+    /* Compute the intersection, with the points it stands for where the
+     * line clip asks for them */
+    double pt[4];
+    IntersectResult r = linesegm_intersect_at(ax, ay, bx, by,
+      e->x1, e->y1, e->x2, e->y2, mts ? pt : NULL);
     /* If there is no intersection  */
     if (r.type == INTERSECT_NONE)
       continue;
+    if (mts)
+    {
+      clip_meet_add(r.t0, pt[0], pt[1]);
+      if (r.type == INTERSECT_OVERLAP)
+        clip_meet_add(r.t1, pt[2], pt[3]);
+    }
 
     /* Intersection found: compute the interval */
     has_intersection = true;
@@ -550,7 +585,7 @@ intervals_from_lines(const POINT2D *a, const POINT2D *b, Edge **edges,
     else
       span_set(Float8GetDatum(r.t0), Float8GetDatum(r.t1), true, true,
         T_FLOAT8, T_FLOATSPAN, &in);
-    meos_array_add(intervals, &in);
+    meos_array_add_intl(ivs, &in);
   }
 
   /* Full collinear segment */
@@ -575,7 +610,7 @@ intervals_from_lines(const POINT2D *a, const POINT2D *b, Edge **edges,
       {
         span_set(Float8GetDatum(0.0), Float8GetDatum(1.0), true, true,
           T_FLOAT8, T_FLOATSPAN, &in);
-        meos_array_add(intervals, &in);
+        meos_array_add_intl(ivs, &in);
         return;
       }
     }
@@ -624,7 +659,7 @@ intervals_from_arcs(const POINT2D *a, const POINT2D *b, Edge **edges,
     {
       span_set(Float8GetDatum(t[k]), Float8GetDatum(t[k]), true, true,
         T_FLOAT8, T_FLOATSPAN, &in);
-      meos_array_add(intervals, &in);
+      meos_array_add_intl(intervals, &in);
     }
   }
   return;
@@ -679,16 +714,20 @@ point_on_poly_boundary(double px, double py, Edge **edges, int nedges)
  * the full scan
  * @param[in] rtree R-tree over @p all_edges, or NULL to scan them all @nullable
  * @param[in] xmax Geometry bounding-box maximum abscissa, which bounds the ray
+ * @param[in] evs,ivs,mts,rrs The per-thread arrays #events, #intervals,
+ * #meets and #rtree_results, which the caller reads once for all its
+ * segments
  */
 static void
 intervals_from_polygons(const POINT2D *a, const POINT2D *b, Edge **edges,
   int nedges, Edge **all_edges, int all_nedges, const RTree *rtree,
-  double xmax)
+  double xmax, MeosArray *evs, MeosArray *ivs, MeosArray *mts,
+  MeosArray *rrs)
 {
   assert(a); assert(b); assert(edges); assert(nedges >= 0);
 
   /* Reset event array */
-  events->count = 0;
+  evs->count = 0;
 
   const double ax = a->x, ay = a->y;
   const double bx = b->x, by = b->y;
@@ -734,14 +773,20 @@ intervals_from_polygons(const POINT2D *a, const POINT2D *b, Edge **edges,
 
     if (e->etype == EDGE_POLYSEG)
     {
-      /* Compute the crossing with the straight boundary segment */
-      IntersectResult r = linesegm_intersect(ax, ay, bx, by,
-        e->x1, e->y1, e->x2, e->y2);
+      /* Compute the crossing with the straight boundary segment, with the
+       * point it stands for where the line clip asks for it */
+      double pt[4];
+      IntersectResult r = linesegm_intersect_at(ax, ay, bx, by,
+        e->x1, e->y1, e->x2, e->y2, mts ? pt : NULL);
       if (r.type == INTERSECT_POINT)
       {
         double t = r.t0;
         if (t >= -MEOS_GEOM_TOLERANCE && t <= 1.0 + MEOS_GEOM_TOLERANCE)
-          meos_array_add(events, &t);
+        {
+          meos_array_add_intl(evs, &t);
+          if (mts)
+            clip_meet_add(t, pt[0], pt[1]);
+        }
       }
     }
     else
@@ -751,22 +796,22 @@ intervals_from_polygons(const POINT2D *a, const POINT2D *b, Edge **edges,
       int n = arcsegm_intersect(ax, ay, rx, ry, e, t);
       for (int k = 0; k < n; k++)
         if (t[k] >= -MEOS_GEOM_TOLERANCE && t[k] <= 1.0 + MEOS_GEOM_TOLERANCE)
-          meos_array_add(events, &t[k]);
+          meos_array_add_intl(evs, &t[k]);
     }
   }
 
   /* Add endpoints */
   double t0 = 0.0, t1 = 1.0;
-  meos_array_add(events, &t0);
-  meos_array_add(events, &t1);
+  meos_array_add_intl(evs, &t0);
+  meos_array_add_intl(evs, &t1);
 
   /* Sort */
-  qsort(events->elems, events->count, sizeof(double), float8_qsort_cmp);
+  qsort(evs->elems, evs->count, sizeof(double), float8_qsort_cmp);
 
   /* Deduplicate */
   int newcount = 0;
-  double *evtarr = (double *) events->elems;
-  for (int i = 0; i < (int) events->count; i++)
+  double *evtarr = (double *) evs->elems;
+  for (int i = 0; i < (int) evs->count; i++)
   {
     if (i == 0 ||
         fabs(evtarr[i] - evtarr[newcount - 1]) > MEOS_GEOM_TOLERANCE)
@@ -774,11 +819,11 @@ intervals_from_polygons(const POINT2D *a, const POINT2D *b, Edge **edges,
       evtarr[newcount++] = evtarr[i];
     }
   }
-  events->count = newcount;
+  evs->count = newcount;
 
   /* Build intervals using midpoint test, recording for each event whether it
    * bounds an interval the point spends in the polygon interior */
-  int nevents = (int) events->count;
+  int nevents = (int) evs->count;
   bool *bounded = palloc0(sizeof(bool) * (nevents > 0 ? nevents : 1));
   for (int i = 0; i < nevents - 1; i++)
   {
@@ -792,12 +837,12 @@ intervals_from_polygons(const POINT2D *a, const POINT2D *b, Edge **edges,
     double x = ax + tm * rx;
     double y = ay + tm * ry;
     if (point_in_polygon_impl(x, y, all_edges, all_nedges, rtree, xmax, 0.0,
-          rtree_results, false, NULL))
+          rrs, false, NULL))
     {
       Span in;
       span_set(Float8GetDatum(ta), Float8GetDatum(tb), true, true,
         T_FLOAT8, T_FLOATSPAN, &in);
-      meos_array_add(intervals, &in);
+      meos_array_add_intl(ivs, &in);
       bounded[i] = bounded[i + 1] = true;
     }
   }
@@ -821,7 +866,7 @@ intervals_from_polygons(const POINT2D *a, const POINT2D *b, Edge **edges,
     Span in;
     span_set(Float8GetDatum(t), Float8GetDatum(t), true, true,
       T_FLOAT8, T_FLOATSPAN, &in);
-    meos_array_add(intervals, &in);
+    meos_array_add_intl(ivs, &in);
   }
   pfree(bounded);
   return;
@@ -846,7 +891,8 @@ point_inter_points_lines(const POINT2D *a, Edge **edges, int nedges)
     const Edge *e = edges[i];
     if (e->etype == EDGE_POINT)
     {
-      if (fabs(e->x1 - ax) < MEOS_GEOM_TOLERANCE && fabs(e->y1 - ay) < MEOS_GEOM_TOLERANCE)
+      /* A point meets a point edge only where the two are one point */
+      if (e->x1 == ax && e->y1 == ay)
         return true;
     }
     else if (e->etype == EDGE_LINESEG)
@@ -881,6 +927,10 @@ static void
 tpointinst_clip_edges(const TInstant *inst, Edge **edges, int nedges,
   const RTree *rtree, Edge **cand_edges, double xmax)
 {
+  /* The per-thread arrays this function reads, read once: each reading
+   * of a per-thread variable is a lookup of the thread */
+  MeosArray *ivs = intervals;
+  MeosArray *rrs = rtree_results;
   assert(inst); assert(edges); assert(nedges > 0);
   assert(inst->temptype == T_TGEOMPOINT);
 
@@ -898,24 +948,25 @@ tpointinst_clip_edges(const TInstant *inst, Edge **edges, int nedges,
     stbox_set(true, false, false, srid, a->x, a->x, a->y, a->y, 0, 0, NULL,
       &query);
     /* Query the R-tree */
-    int cand_nedges = rtree_search_intl(rtree, INDEX_OVERLAPS, &query, rtree_results);
+    int cand_nedges = rtree_search_intl(rtree, INDEX_OVERLAPS, &query, rrs);
 
     /* Convert the result of an R-tree look up into an edge pointer array */
     for (int j = 0; j < cand_nedges; j++)
-      cand_edges[j] = edges[INDEX_RESULT_ID_N(rtree_results, j)];
+      cand_edges[j] = edges[INDEX_RESULT_ID_N(rrs, j)];
     sel_edges = cand_edges;
     sel_nedges = cand_nedges;
   }
 
   /* Reset the interval array */
-  intervals->count = 0;
+  ivs->count = 0;
   /* Compute the intervals for the points, lines, and polygon edges */
   bool found = point_inter_points_lines(a, sel_edges, sel_nedges);
   if (! found)
   {
+    MeosArray *evs = events, *mts = meets;
     intervals_from_polygons(a, a, sel_edges, sel_nedges, edges, nedges, rtree,
-      xmax);
-    if (intervals->count == 0)
+      xmax, evs, ivs, mts, rrs);
+    if (ivs->count == 0)
       return;
   }
   
@@ -923,7 +974,7 @@ tpointinst_clip_edges(const TInstant *inst, Edge **edges, int nedges,
   Span s;
   span_set(TimestampTzGetDatum(inst->t), TimestampTzGetDatum(inst->t),
     true, true, T_TIMESTAMPTZ, T_TSTZSPAN, &s);
-  meos_array_add(periods, &s);
+  meos_array_add_intl(periods, &s);
   return;
 }
 
@@ -941,6 +992,13 @@ static void
 tpointseq_clip_edges(const TSequence *seq, Edge **edges, int nedges,
   const RTree *rtree, Edge **cand_edges, double xmax)
 {
+  /* The per-thread arrays this function reads, read once: each reading
+   * of a per-thread variable is a lookup of the thread */
+  MeosArray *evs = events;
+  MeosArray *ivs = intervals;
+  MeosArray *mts = meets;
+  MeosArray *pds = periods;
+  MeosArray *rrs = rtree_results;
   assert(seq); assert(edges); assert(nedges > 0);
   assert(seq->temptype == T_TGEOMPOINT);
   assert(MEOS_FLAGS_LINEAR_INTERP(seq->flags));
@@ -976,37 +1034,37 @@ tpointseq_clip_edges(const TSequence *seq, Edge **edges, int nedges,
         Max(a->x, b->x), Min(a->y, b->y), Max(a->y, b->y),
         0, 0, NULL, &query);
       /* Query the R-tree */
-      int cand_nedges = rtree_search_intl(rtree, INDEX_OVERLAPS, &query, rtree_results);
+      int cand_nedges = rtree_search_intl(rtree, INDEX_OVERLAPS, &query, rrs);
 
       /* Convert the result of an R-tree look up into an edge pointer array */
       for (int j = 0; j < cand_nedges; j++)
-        cand_edges[j] = edges[INDEX_RESULT_ID_N(rtree_results, j)];
+        cand_edges[j] = edges[INDEX_RESULT_ID_N(rrs, j)];
       sel_edges = cand_edges;
       sel_nedges = cand_nedges;
     }
 
     /* Reset the interval array */
-    intervals->count = 0;
+    ivs->count = 0;
     /* Compute the intervals for the points, lines, and polygon edges */
-    intervals_from_points(a, b, sel_edges, sel_nedges);
-    intervals_from_lines(a, b, sel_edges, sel_nedges);
+    intervals_from_points(a, b, sel_edges, sel_nedges, ivs);
+    intervals_from_lines(a, b, sel_edges, sel_nedges, ivs, mts);
     intervals_from_arcs(a, b, sel_edges, sel_nedges);
     intervals_from_polygons(a, b, sel_edges, sel_nedges, edges, nedges, rtree,
-      xmax);
+      xmax, evs, ivs, mts, rrs);
     /* The array is declared before the jump below, which would otherwise skip
      * its initializer while `next_segment` reads it */
     Span *intervarr = NULL;
-    if (intervals->count == 0)
+    if (ivs->count == 0)
       goto next_segment;
 
     /* Normalize the intervals */
     int count;
-    if (intervals->count > 1)
-      intervarr = spanarr_normalize(intervals->elems, intervals->count,
+    if (ivs->count > 1)
+      intervarr = spanarr_normalize(ivs->elems, ivs->count,
         ORDER_NO, &count);
     else
     {
-      intervarr = intervals->elems;
+      intervarr = ivs->elems;
       count = 1;
     }
 
@@ -1033,7 +1091,7 @@ tpointseq_clip_edges(const TSequence *seq, Edge **edges, int nedges,
           inst1->t : inst1->t + (TimestampTz) (duration * lower);
         span_set(TimestampTzGetDatum(t), TimestampTzGetDatum(t), true, true,
           T_TIMESTAMPTZ, T_TSTZSPAN, &s);
-        meos_array_add(periods, &s);
+        meos_array_add_intl(pds, &s);
       }
       else
       {
@@ -1043,13 +1101,13 @@ tpointseq_clip_edges(const TSequence *seq, Edge **edges, int nedges,
           inst2->t : inst1->t + (TimestampTz) (duration * upper);
         span_set(TimestampTzGetDatum(t1), TimestampTzGetDatum(t2), true, true,
           T_TIMESTAMPTZ, T_TSTZSPAN, &s);
-        meos_array_add(periods, &s);
+        meos_array_add_intl(pds, &s);
       }
     }
     
 next_segment:
     /* Prepare the next iteration */
-    if (intervarr && intervals->count > 1)
+    if (intervarr && ivs->count > 1)
       pfree(intervarr);
     inst1 = inst2;
     a = b;
@@ -1195,34 +1253,14 @@ geo_is_planar_areal(const GSERIALIZED *gs)
 
 /**
  * @brief Return true if every part of a geometry bounds a region
- * @details A ring enclosing no area bounds no region: what it contributes is
- * the linework it traces, one dimension lower. #geom_extract_edges already
- * says which of the two every ring of every part is -- a ring of no area
- * yields LINE edges where one bounding a region yields POLY ones -- so reading
- * that classification is what keeps this answer and the engine's own from
- * disagreeing about a part. It also needs no tolerance of its own: the one
- * that decides a ring lives in the extraction, where it is an area read
- * against the extent the ring occupies rather than a length
+ * @details See #geom_every_part_bounds_area
  */
 bool
 geo_every_part_bounds_area(const GSERIALIZED *gs)
 {
   assert(gs);
   LWGEOM *geom = lwgeom_from_gserialized(gs);
-  MeosArray *edges = geom_extract_edges(geom);
-  /* A geometry drawing nothing at all bounds no region either */
-  bool result = edges && meos_array_count(edges) > 0;
-  if (edges)
-  {
-    for (uint32_t i = 0; result && i < edges->count; i++)
-    {
-      const Edge *edge = (const Edge *) meos_array_get_intl(edges, i);
-      if (! edge ||
-          (edge->etype != EDGE_POLYSEG && edge->etype != EDGE_POLYARC))
-        result = false;
-    }
-    meos_array_destroy(edges);
-  }
+  bool result = geom_every_part_bounds_area(geom);
   lwgeom_free(geom);
   return result;
 }
@@ -1358,7 +1396,7 @@ arc_pieces(const Edge *arc, const Span *intervarr, int count, bool inside,
       {
         POINT2D touch;
         arc_parameter_point(arc, s0, &touch.x, &touch.y);
-        meos_array_add(touches, &touch);
+        meos_array_add_intl(touches, &touch);
       }
       continue;
     }
@@ -1376,9 +1414,9 @@ arc_pieces(const Edge *arc, const Span *intervarr, int count, bool inside,
     {
       piece[2].x = arc->x2; piece[2].y = arc->y2;
     }
-    meos_array_add(out, &piece[0]);
-    meos_array_add(out, &piece[1]);
-    meos_array_add(out, &piece[2]);
+    meos_array_add_intl(out, &piece[0]);
+    meos_array_add_intl(out, &piece[1]);
+    meos_array_add_intl(out, &piece[2]);
   }
   return;
 }
@@ -1499,7 +1537,7 @@ intervals_from_arc_subject(const Edge *arc, Edge **edges, int nedges,
       Span sp;
       span_set(Float8GetDatum(lo), Float8GetDatum(hi), true, true, T_FLOAT8,
         T_FLOATSPAN, &sp);
-      meos_array_add(intervals, &sp);
+      meos_array_add_intl(intervals, &sp);
     }
   }
   /* The points the arc merely meets, kept where no stretch already holds one */
@@ -1518,7 +1556,7 @@ intervals_from_arc_subject(const Edge *arc, Edge **edges, int nedges,
       Span sp;
       span_set(Float8GetDatum(meets[k]), Float8GetDatum(meets[k]), true, true,
         T_FLOAT8, T_FLOATSPAN, &sp);
-      meos_array_add(intervals, &sp);
+      meos_array_add_intl(intervals, &sp);
     }
   }
   pfree(cuts); pfree(meets);
@@ -1527,21 +1565,20 @@ intervals_from_arc_subject(const Edge *arc, Edge **edges, int nedges,
 
 /**
  * @brief Return true if a point lies on the segment two points draw
+ * @details The point is a constructed one, so it lies on the segment where
+ * it is within the tolerance of the nearest point of the segment
+ * (#point_segment_param_exact) in each coordinate; a segment of equal ends
+ * is its first end
  */
 static bool
 point_on_segment_pts(const POINT2D *p, const POINT2D *a, const POINT2D *b)
 {
-  double dx = b->x - a->x, dy = b->y - a->y;
-  double len2 = dx * dx + dy * dy;
-  if (len2 <= MEOS_GEOM_TOLERANCE * MEOS_GEOM_TOLERANCE)
-    return fabs(p->x - a->x) <= MEOS_GEOM_TOLERANCE &&
-      fabs(p->y - a->y) <= MEOS_GEOM_TOLERANCE;
-  double t = ((p->x - a->x) * dx + (p->y - a->y) * dy) / len2;
-  if (t < 0.0) t = 0.0;
-  if (t > 1.0) t = 1.0;
-  double qx = a->x + t * dx, qy = a->y + t * dy;
-  return fabs(p->x - qx) <= MEOS_GEOM_TOLERANCE &&
-    fabs(p->y - qy) <= MEOS_GEOM_TOLERANCE;
+  const double cp[2] = {p->x, p->y}, ca[2] = {a->x, a->y},
+    cb[2] = {b->x, b->y};
+  double q[2];
+  (void) point_segment_param_exact(cp, ca, cb, 2, q);
+  return fabs(p->x - q[0]) <= MEOS_GEOM_TOLERANCE &&
+    fabs(p->y - q[1]) <= MEOS_GEOM_TOLERANCE;
 }
 
 /**
@@ -1732,11 +1769,57 @@ linear_pieces_geo(const MeosArray *pieces, const MeosArray *touches,
 }
 
 /**
+ * @brief Return the point of a segment a parameter of the kernels stands for
+ * @details The ends of the segment are its own vertices, which the segment read
+ * back at 0 or 1 is not always: a + 1 (b - a) rounds. A parameter where a
+ * kernel met the segment stands for the point it met it at (#meets): a vertex
+ * of either geometry, or a crossing as the double nearest its exact value. Only
+ * a parameter no kernel kept a point for, which an arc of the clip gives, is
+ * the segment read back at it
+ * @param[in] a,b Ends of the segment
+ * @param[in] s Parameter along the segment
+ * @param[out] p Point
+ */
+static void
+segment_point_at(const POINT2D *a, const POINT2D *b, double s, POINT2D *p)
+{
+  /* The per-thread arrays this function reads, read once: each reading
+   * of a per-thread variable is a lookup of the thread */
+  const MeosArray *mts = meets;
+  if (s == 0.0)
+  {
+    *p = *a;
+    return;
+  }
+  if (s == 1.0)
+  {
+    *p = *b;
+    return;
+  }
+  if (mts)
+  {
+    const ClipMeet *m = (const ClipMeet *) mts->elems;
+    for (int i = 0; i < (int) mts->count; i++)
+    {
+      if (m[i].t == s)
+      {
+        p->x = m[i].x; p->y = m[i].y;
+        return;
+      }
+    }
+  }
+  p->x = a->x + s * (b->x - a->x);
+  p->y = a->y + s * (b->y - a->y);
+  return;
+}
+
+/**
  * @brief Add to @p out the part of one straight segment that the intervals
  * describe, as a point array per piece
  * @details The kernels answer the parameter intervals of the segment lying
  * INSIDE the geometry. The part outside is their complement in [0,1], which
- * is what a difference asks for, so one walk answers both
+ * is what a difference asks for, so one walk answers both. Each end of a
+ * piece is the point its parameter stands for (#segment_point_at)
  */
 static void
 segment_pieces(const POINT2D *a, const POINT2D *b, const Span *intervarr,
@@ -1767,19 +1850,16 @@ segment_pieces(const POINT2D *a, const POINT2D *b, const Span *intervarr,
       if (inside)
       {
         POINT2D touch;
-        touch.x = a->x + s0 * (b->x - a->x);
-        touch.y = a->y + s0 * (b->y - a->y);
-        meos_array_add(touches, &touch);
+        segment_point_at(a, b, s0, &touch);
+        meos_array_add_intl(touches, &touch);
       }
       continue;
     }
     POINT2D piece[2];
-    piece[0].x = a->x + s0 * (b->x - a->x);
-    piece[0].y = a->y + s0 * (b->y - a->y);
-    piece[1].x = a->x + s1 * (b->x - a->x);
-    piece[1].y = a->y + s1 * (b->y - a->y);
-    meos_array_add(out, &piece[0]);
-    meos_array_add(out, &piece[1]);
+    segment_point_at(a, b, s0, &piece[0]);
+    segment_point_at(a, b, s1, &piece[1]);
+    meos_array_add_intl(out, &piece[0]);
+    meos_array_add_intl(out, &piece[1]);
   }
   return;
 }
@@ -1821,6 +1901,9 @@ geo_clip_linear_geom(const GSERIALIZED *line, const GSERIALIZED *gs,
   }
 
   GeoEdgeCtx *ctx = (GeoEdgeCtx *) geo_edge_ctx_make(gs);
+  /* The array of the candidates the context makes, read once: each reading
+   * of a per-thread variable is a lookup of the thread */
+  MeosArray *rrs = rtree_results;
   if (! ctx)
     return NULL;
 
@@ -1834,6 +1917,11 @@ geo_clip_linear_geom(const GSERIALIZED *line, const GSERIALIZED *gs,
    * gives them: the polygon one sorts its crossings through `events` */
   events = meos_array_create(sizeof(double));
   intervals = meos_array_create(sizeof(Span));
+  /* The points the kernels meet each segment at, which the pieces are
+   * written from (#segment_point_at) */
+  meets = meos_array_create(sizeof(ClipMeet));
+  /* The per-thread arrays just made, read once for all the segments */
+  MeosArray *evs = events, *ivs = intervals, *mts = meets;
 
   /* The components a linear geometry draws, one point array each */
   /* A subject carrying arcs is walked through its EDGES, each solved by the
@@ -1846,6 +1934,7 @@ geo_clip_linear_geom(const GSERIALIZED *line, const GSERIALIZED *gs,
     {
       Edge *se = (Edge *) meos_array_get_intl(sarr, i);
       intervals->count = 0;
+      meets->count = 0;
       if (se->etype == EDGE_POLYARC || se->etype == EDGE_LINEARC)
       {
         intervals_from_arc_subject(se, ctx->edge_ptrs, ctx->nedges,
@@ -1870,11 +1959,13 @@ geo_clip_linear_geom(const GSERIALIZED *line, const GSERIALIZED *gs,
       else
       {
         POINT2D pa = { se->x1, se->y1 }, pb = { se->x2, se->y2 };
-        intervals_from_points(&pa, &pb, ctx->edge_ptrs, ctx->nedges);
-        intervals_from_lines(&pa, &pb, ctx->edge_ptrs, ctx->nedges);
+        intervals_from_points(&pa, &pb, ctx->edge_ptrs, ctx->nedges, ivs);
+        intervals_from_lines(&pa, &pb, ctx->edge_ptrs, ctx->nedges, ivs,
+          mts);
         intervals_from_arcs(&pa, &pb, ctx->edge_ptrs, ctx->nedges);
         intervals_from_polygons(&pa, &pb, ctx->edge_ptrs, ctx->nedges,
-          ctx->edge_ptrs, ctx->nedges, ctx->rtree, ctx->box.xmax);
+          ctx->edge_ptrs, ctx->nedges, ctx->rtree, ctx->box.xmax, evs, ivs,
+          mts, rrs);
         const Span *iv = intervals->elems;
         int cnt = (int) intervals->count;
         Span *nm = NULL;
@@ -1925,18 +2016,19 @@ geo_clip_linear_geom(const GSERIALIZED *line, const GSERIALIZED *gs,
           Max(pa->x, pb->x), Min(pa->y, pb->y), Max(pa->y, pb->y), 0, 0, NULL,
           &query);
         int nc = rtree_search_intl(ctx->rtree, INDEX_OVERLAPS, &query,
-          rtree_results);
+          rrs);
         for (int k = 0; k < nc; k++)
           ctx->cand_edges[k] =
-            ctx->edge_ptrs[INDEX_RESULT_ID_N(rtree_results, k)];
+            ctx->edge_ptrs[INDEX_RESULT_ID_N(rrs, k)];
         sel = ctx->cand_edges; seln = nc;
       }
       intervals->count = 0;
-      intervals_from_points(pa, pb, sel, seln);
-      intervals_from_lines(pa, pb, sel, seln);
+      meets->count = 0;
+      intervals_from_points(pa, pb, sel, seln, ivs);
+      intervals_from_lines(pa, pb, sel, seln, ivs, mts);
       intervals_from_arcs(pa, pb, sel, seln);
       intervals_from_polygons(pa, pb, sel, seln, ctx->edge_ptrs,
-        ctx->nedges, ctx->rtree, ctx->box.xmax);
+        ctx->nedges, ctx->rtree, ctx->box.xmax, evs, ivs, mts, rrs);
 
       const Span *intervarr = intervals->elems;
       int count = (int) intervals->count;
@@ -1965,6 +2057,7 @@ assemble:
   meos_array_destroy(arcs);
   meos_array_destroy(intervals); intervals = NULL;
   meos_array_destroy(events); events = NULL;
+  meos_array_destroy(meets); meets = NULL;
   lwgeom_free(lw);
   geo_edge_ctx_free(ctx);
   return result;
@@ -2070,6 +2163,9 @@ edges_have_area(Edge **edges, int nedges)
 bool
 geo_intersects2d_ctx(const GSERIALIZED *gs, const void *ctxv)
 {
+  /* The per-thread arrays this function reads, read once: each reading
+   * of a per-thread variable is a lookup of the thread */
+  MeosArray *rrs = rtree_results;
   assert(gs); assert(ctxv);
   const GeoEdgeCtx *ctx = (const GeoEdgeCtx *) ctxv;
   /* An empty geometry intersects nothing, matching PostGIS ST_Intersects.
@@ -2105,10 +2201,10 @@ geo_intersects2d_ctx(const GSERIALIZED *gs, const void *ctxv)
       STBox query;
       stbox_set(true, false, false, ctx->srid, e->xmin, e->xmax, e->ymin,
         e->ymax, 0, 0, NULL, &query);
-      int nc = rtree_search_intl(ctx->rtree, INDEX_OVERLAPS, &query, rtree_results);
+      int nc = rtree_search_intl(ctx->rtree, INDEX_OVERLAPS, &query, rrs);
       for (int j = 0; j < nc; j++)
         ctx->cand_edges[j] =
-          ctx->edge_ptrs[INDEX_RESULT_ID_N(rtree_results, j)];
+          ctx->edge_ptrs[INDEX_RESULT_ID_N(rrs, j)];
       for (int j = 0; j < nc && ! result; j++)
         if (edge_intersect(e, ctx->cand_edges[j]))
           result = true;
@@ -2126,7 +2222,7 @@ geo_intersects2d_ctx(const GSERIALIZED *gs, const void *ctxv)
   if (! result && edges_have_area(ctx->edge_ptrs, ctx->nedges))
     for (int i = 0; i < n && ! result; i++)
       if (point_in_polygon_impl(ptr[i]->x1, ptr[i]->y1, ctx->edge_ptrs,
-            ctx->nedges, ctx->rtree, ctx->box.xmax, 0.0, rtree_results, true,
+            ctx->nedges, ctx->rtree, ctx->box.xmax, 0.0, rrs, true,
             NULL))
         result = true;
   if (! result && edges_have_area(ptr, n))
@@ -2478,42 +2574,15 @@ tpoint_linear_inter_geom_ctx(const Temporal *temp, const void *ctxv, bool clip)
   }
 
   SpanSet *ss;
-  if (periods->count == 0)
-  {
-    if (clip)
-      goto cleanup_return;
-    ss = temporal_time(temp);
-    result = (Temporal *) tsequenceset_from_base_tstzspanset(
-      BoolGetDatum(false), T_TBOOL, ss, STEP);
+  if (periods->count == 0 && clip)
+    goto cleanup_return;
+  ss = periods->count ? spanset_make_exp(periods->elems, periods->count,
+    periods->count, NORMALIZE, ORDER) : NULL;
+  result = clip ? temporal_restrict_tstzspanset(temp, ss, REST_AT) :
+    tbool_value_on_tstzspanset(temp, ss, true);
+  if (ss)
     pfree(ss);
-  }
-  else
-  {
-    ss = spanset_make_exp(periods->elems, periods->count,
-      periods->count, NORMALIZE, ORDER);
-    if (clip)
-      result = temporal_restrict_tstzspanset(temp, ss, REST_AT);
-    else
-    {
-      SpanSet *ss1 = temporal_time(temp);
-      Temporal *temp1 = (Temporal *) tsequenceset_from_base_tstzspanset(
-        BoolGetDatum(false), T_TBOOL, ss1, STEP);
-      Temporal *temp2 = temporal_restrict_tstzspanset(temp1, ss, REST_MINUS);
-      if (temp2)
-      {
-        Temporal *temp3 = (Temporal *) tsequenceset_from_base_tstzspanset(
-          BoolGetDatum(true), T_TBOOL, ss, STEP);
-        result = temporal_merge(temp2, temp3);
-        pfree(temp2); pfree(temp3);
-      }
-      else
-        result = (Temporal *) tsequenceset_from_base_tstzspanset(
-          BoolGetDatum(true), T_TBOOL, ss1, STEP);
-      pfree(ss1); pfree(temp1);
-    }
-    pfree(ss);
-  }
-  
+
   /* Clean up and return */
 cleanup_return:
   meos_array_destroy(events);
@@ -2601,16 +2670,19 @@ static bool
 point_geom_within(double px, double py, Edge **edges, int nedges,
   double dist, const RTree *rtree, int32_t srid, double xmax)
 {
+  /* The per-thread arrays this function reads, read once: each reading
+   * of a per-thread variable is a lookup of the thread */
+  MeosArray *rrs = rtree_results;
   const double d2 = dist * dist;
   if (rtree)
   {
     STBox query;
     stbox_set(true, false, false, srid, px - dist, px + dist, py - dist,
       py + dist, 0, 0, NULL, &query);
-    int nc = rtree_search_intl(rtree, INDEX_OVERLAPS, &query, rtree_results);
+    int nc = rtree_search_intl(rtree, INDEX_OVERLAPS, &query, rrs);
     for (int i = 0; i < nc; i++)
       if (point_edge_dist2(px, py,
-            edges[INDEX_RESULT_ID_N(rtree_results, i)]) <=
+            edges[INDEX_RESULT_ID_N(rrs, i)]) <=
           d2 + MEOS_GEOM_TOLERANCE)
         return true;
   }
@@ -2621,7 +2693,7 @@ point_geom_within(double px, double py, Edge **edges, int nedges,
         return true;
   }
   return point_in_polygon_impl(px, py, edges, nedges, rtree, xmax, 0.0,
-    rtree_results, false, NULL) ? true : false;
+    rrs, false, NULL) ? true : false;
 }
 
 /**
@@ -2634,7 +2706,7 @@ add_within_root(double t, MeosArray *ev)
   if (t > -MEOS_GEOM_TOLERANCE && t < 1.0 + MEOS_GEOM_TOLERANCE)
   {
     if (t < 0.0) t = 0.0; else if (t > 1.0) t = 1.0;
-    meos_array_add(ev, &t);
+    meos_array_add_intl(ev, &t);
   }
 }
 
@@ -2748,13 +2820,16 @@ within_roots_from_edge(double ax, double ay, double rx, double ry,
  * @param[in] rtree R-tree over @p all_edges, or NULL to scan them all @nullable
  * @param[in] srid,xmax SRID and geometry bounding-box maximum abscissa, used
  * to query @p rtree
+ * @param[in] evs,ivs The per-thread arrays #events and #intervals, which the
+ * caller reads once for all its segments
  */
 static void
 intervals_within_edges(const POINT2D *a, const POINT2D *b, Edge **sel_edges,
   int sel_nedges, Edge **all_edges, int all_nedges, double dist,
-  const RTree *rtree, int32_t srid, double xmax)
+  const RTree *rtree, int32_t srid, double xmax, MeosArray *evs,
+  MeosArray *ivs)
 {
-  events->count = 0;
+  evs->count = 0;
   const double ax = a->x, ay = a->y;
   const double rx = b->x - ax, ry = b->y - ay;
   const double seg_xmin = Min(a->x, b->x), seg_xmax = Max(a->x, b->x);
@@ -2769,24 +2844,24 @@ intervals_within_edges(const POINT2D *a, const POINT2D *b, Edge **sel_edges,
     if (e->xmax + dist < seg_xmin || e->xmin - dist > seg_xmax ||
         e->ymax + dist < seg_ymin || e->ymin - dist > seg_ymax)
       continue;
-    within_roots_from_edge(ax, ay, rx, ry, e, dist, events);
+    within_roots_from_edge(ax, ay, rx, ry, e, dist, evs);
   }
   /* Add the segment endpoints */
   double t0 = 0.0, t1 = 1.0;
-  meos_array_add(events, &t0);
-  meos_array_add(events, &t1);
+  meos_array_add_intl(evs, &t0);
+  meos_array_add_intl(evs, &t1);
 
   /* Sort and deduplicate the candidates */
-  qsort(events->elems, events->count, sizeof(double), float8_qsort_cmp);
+  qsort(evs->elems, evs->count, sizeof(double), float8_qsort_cmp);
   int newcount = 0;
-  double *ev = (double *) events->elems;
-  for (int i = 0; i < (int) events->count; i++)
+  double *ev = (double *) evs->elems;
+  for (int i = 0; i < (int) evs->count; i++)
     if (i == 0 || fabs(ev[i] - ev[newcount - 1]) > MEOS_GEOM_TOLERANCE)
       ev[newcount++] = ev[i];
-  events->count = newcount;
+  evs->count = newcount;
 
   /* Keep each sub-interval whose midpoint is within dist of the geometry */
-  for (int i = 0; i < (int) events->count - 1; i++)
+  for (int i = 0; i < (int) evs->count - 1; i++)
   {
     const double ta = ev[i], tb = ev[i + 1];
     if (tb - ta <= MEOS_GEOM_TOLERANCE)
@@ -2799,7 +2874,7 @@ intervals_within_edges(const POINT2D *a, const POINT2D *b, Edge **sel_edges,
       Span in;
       span_set(Float8GetDatum(ta), Float8GetDatum(tb), true, true,
         T_FLOAT8, T_FLOATSPAN, &in);
-      meos_array_add(intervals, &in);
+      meos_array_add_intl(ivs, &in);
     }
   }
 
@@ -2812,7 +2887,7 @@ intervals_within_edges(const POINT2D *a, const POINT2D *b, Edge **sel_edges,
    * touches. This is what keeps the distance-inclusive semantics exact and, at
    * a zero distance, matches the isolated contact points of the intersection
    * engine (which the zero-distance path delegates to anyway). */
-  for (int i = 0; i < (int) events->count; i++)
+  for (int i = 0; i < (int) evs->count; i++)
   {
     const double t = ev[i];
     const double x = ax + t * rx, y = ay + t * ry;
@@ -2822,7 +2897,7 @@ intervals_within_edges(const POINT2D *a, const POINT2D *b, Edge **sel_edges,
       Span in;
       span_set(Float8GetDatum(t), Float8GetDatum(t), true, true,
         T_FLOAT8, T_FLOATSPAN, &in);
-      meos_array_add(intervals, &in);
+      meos_array_add_intl(ivs, &in);
     }
   }
   return;
@@ -2845,7 +2920,7 @@ tpointinst_dwithin_edges(const TInstant *inst, Edge **edges, int nedges,
   Span s;
   span_set(TimestampTzGetDatum(inst->t), TimestampTzGetDatum(inst->t),
     true, true, T_TIMESTAMPTZ, T_TSTZSPAN, &s);
-  meos_array_add(periods, &s);
+  meos_array_add_intl(periods, &s);
   return;
 }
 
@@ -2857,6 +2932,12 @@ static void
 tpointseq_dwithin_edges(const TSequence *seq, Edge **edges, int nedges,
   const RTree *rtree, Edge **cand_edges, double dist, double xmax)
 {
+  /* The per-thread arrays this function reads, read once: each reading
+   * of a per-thread variable is a lookup of the thread */
+  MeosArray *evs = events;
+  MeosArray *ivs = intervals;
+  MeosArray *pds = periods;
+  MeosArray *rrs = rtree_results;
   assert(seq); assert(edges); assert(nedges > 0);
   assert(seq->temptype == T_TGEOMPOINT);
   assert(MEOS_FLAGS_LINEAR_INTERP(seq->flags));
@@ -2873,6 +2954,11 @@ tpointseq_dwithin_edges(const TSequence *seq, Edge **edges, int nedges,
   bool lower_inc = seq->period.lower_inc;
   Edge **sel_edges = edges;
   int sel_nedges = nedges;
+  /* The bounds of the periods of the exact engine of one segment */
+  int64 *exact_lo = palloc(sizeof(int64) * MOTION_EDGE_PERIODS * (nedges + 1));
+  int64 *exact_hi = palloc(sizeof(int64) * MOTION_EDGE_PERIODS * (nedges + 1));
+  MotionEdges me;
+  motion_edges_init(&me, (const Edge *const *) edges, nedges);
   /* Loop for each segment */
   for (int i = 1; i < seq->count; i++)
   {
@@ -2880,40 +2966,69 @@ tpointseq_dwithin_edges(const TSequence *seq, Edge **edges, int nedges,
     const POINT2D *b = DATUM_POINT2D_P(tinstant_value_p(inst2));
     bool upper_inc = (i < seq->count - 1) ? false : seq->period.upper_inc;
 
-    /* Filter the edges by an R-tree, expanding the query box by dist */
+    /* Filter the edges by an R-tree, querying the box of the reach of the
+     * exact engine, which holds the box of the segment grown by dist */
+    const double c0[2] = {a->x, a->y}, c1[2] = {b->x, b->y};
     if (use_index)
     {
+      double box[4];
+      motion_edges_reach_box(c0, c1, 0.0, 0.0, dist, box);
       STBox query;
-      stbox_set(true, false, false, srid, Min(a->x, b->x) - dist,
-        Max(a->x, b->x) + dist, Min(a->y, b->y) - dist,
-        Max(a->y, b->y) + dist, 0, 0, NULL, &query);
+      stbox_set(true, false, false, srid, box[0], box[1], box[2], box[3], 0,
+        0, NULL, &query);
       int cand_nedges = rtree_search_intl(rtree, INDEX_OVERLAPS, &query,
-        rtree_results);
+        rrs);
       for (int j = 0; j < cand_nedges; j++)
-        cand_edges[j] = edges[INDEX_RESULT_ID_N(rtree_results, j)];
+        cand_edges[j] = edges[INDEX_RESULT_ID_N(rrs, j)];
       sel_edges = cand_edges;
       sel_nedges = cand_nedges;
     }
 
+    /* The exact engine dates the periods in whole microseconds; a geometry
+     * it does not answer, an area an arc bounds, takes the roots below */
+    int64 D = inst2->t - inst1->t;
+    int np = motion_edges_dwithin_periods(c0, c1, 0.0, 0.0, &me,
+      use_index ? (const Edge *const *) sel_edges : NULL, sel_nedges, dist, D,
+      exact_lo, exact_hi);
+    if (np >= 0)
+    {
+      for (int j = 0; j < np; j++)
+      {
+        /* A single instant on an exclusive bound is not in the sequence */
+        if (exact_lo[j] == exact_hi[j] &&
+            ((exact_lo[j] == 0 && ! lower_inc) ||
+             (exact_hi[j] == D && ! upper_inc)))
+          continue;
+        Span s;
+        span_set(TimestampTzGetDatum(inst1->t + exact_lo[j]),
+          TimestampTzGetDatum(inst1->t + exact_hi[j]), true, true,
+          T_TIMESTAMPTZ, T_TSTZSPAN, &s);
+        meos_array_add_intl(pds, &s);
+      }
+      inst1 = inst2;
+      a = b;
+      continue;
+    }
+
     /* Reset and compute the within intervals for this segment */
-    intervals->count = 0;
+    ivs->count = 0;
     intervals_within_edges(a, b, sel_edges, sel_nedges, edges, nedges, dist,
-      rtree, srid, xmax);
+      rtree, srid, xmax, evs, ivs);
     /* The array is declared before the jump below, which would otherwise skip
      * its initializer while `next_segment` reads it */
     Span *intervarr = NULL;
-    if (intervals->count == 0)
+    if (ivs->count == 0)
       goto next_segment;
 
     /* Normalize the intervals (sort: the midpoint intervals and the isolated
      * within points are appended in two separate passes, not globally sorted) */
     int count;
-    if (intervals->count > 1)
-      intervarr = spanarr_normalize(intervals->elems, intervals->count,
+    if (ivs->count > 1)
+      intervarr = spanarr_normalize(ivs->elems, ivs->count,
         ORDER, &count);
     else
     {
-      intervarr = intervals->elems;
+      intervarr = ivs->elems;
       count = 1;
     }
 
@@ -2938,7 +3053,7 @@ tpointseq_dwithin_edges(const TSequence *seq, Edge **edges, int nedges,
           inst1->t : inst1->t + (TimestampTz) (duration * lower);
         span_set(TimestampTzGetDatum(t), TimestampTzGetDatum(t), true, true,
           T_TIMESTAMPTZ, T_TSTZSPAN, &s);
-        meos_array_add(periods, &s);
+        meos_array_add_intl(pds, &s);
       }
       else
       {
@@ -2948,16 +3063,18 @@ tpointseq_dwithin_edges(const TSequence *seq, Edge **edges, int nedges,
           inst2->t : inst1->t + (TimestampTz) (duration * upper);
         span_set(TimestampTzGetDatum(t1), TimestampTzGetDatum(t2), true, true,
           T_TIMESTAMPTZ, T_TSTZSPAN, &s);
-        meos_array_add(periods, &s);
+        meos_array_add_intl(pds, &s);
       }
     }
 
 next_segment:
-    if (intervarr && intervals->count > 1)
+    if (intervarr && ivs->count > 1)
       pfree(intervarr);
     inst1 = inst2;
     a = b;
   }
+  pfree(exact_lo);
+  pfree(exact_hi);
   return;
 }
 
@@ -3028,34 +3145,11 @@ tpoint_linear_dwithin_geom_ctx(const Temporal *temp, const void *ctxv,
   }
 
   /* Assemble the temporal Boolean over the whole time of the temporal point */
-  Temporal *result;
-  if (periods->count == 0)
-  {
-    SpanSet *ss = temporal_time(temp);
-    result = (Temporal *) tsequenceset_from_base_tstzspanset(
-      BoolGetDatum(false), T_TBOOL, ss, STEP);
+  SpanSet *ss = periods->count ? spanset_make_exp(periods->elems,
+    periods->count, periods->count, NORMALIZE, ORDER) : NULL;
+  Temporal *result = tbool_value_on_tstzspanset(temp, ss, true);
+  if (ss)
     pfree(ss);
-  }
-  else
-  {
-    SpanSet *ss = spanset_make_exp(periods->elems, periods->count,
-      periods->count, NORMALIZE, ORDER);
-    SpanSet *ss1 = temporal_time(temp);
-    Temporal *temp1 = (Temporal *) tsequenceset_from_base_tstzspanset(
-      BoolGetDatum(false), T_TBOOL, ss1, STEP);
-    Temporal *temp2 = temporal_restrict_tstzspanset(temp1, ss, REST_MINUS);
-    if (temp2)
-    {
-      Temporal *temp3 = (Temporal *) tsequenceset_from_base_tstzspanset(
-        BoolGetDatum(true), T_TBOOL, ss, STEP);
-      result = temporal_merge(temp2, temp3);
-      pfree(temp2); pfree(temp3);
-    }
-    else
-      result = (Temporal *) tsequenceset_from_base_tstzspanset(
-        BoolGetDatum(true), T_TBOOL, ss1, STEP);
-    pfree(ss1); pfree(temp1); pfree(ss);
-  }
 
   /* Clean up and return */
   meos_array_destroy(events);
@@ -3355,6 +3449,9 @@ tpoint_distance_geom_at(const POINT2D *a, const POINT2D *b, TimestampTz s0,
 static TSequence *
 tpointseq_distance_geom(const TSequence *seq, const DistGeomCtx *ctx)
 {
+  /* The per-thread arrays this function reads, read once: each reading
+   * of a per-thread variable is a lookup of the thread */
+  MeosArray *evs = events;
   assert(seq); assert(ctx); assert(ctx->nedges > 0);
   Edge **cedges = ctx->cedges;
   const int nedges = ctx->nedges, scale = ctx->k;
@@ -3404,26 +3501,26 @@ tpointseq_distance_geom(const TSequence *seq, const DistGeomCtx *ctx)
       rx = ldexp(b->x, scale) - ax, ry = ldexp(b->y, scale) - ay;
 
     /* Gather the interior turning points of the distance to every edge */
-    events->count = 0;
+    evs->count = 0;
     for (int j = 0; j < nedges; j++)
-      distance_cands_from_edge(ax, ay, rx, ry, cedges[j], events);
+      distance_cands_from_edge(ax, ay, rx, ry, cedges[j], evs);
 
     /* Sort the candidate parameters and emit an instant for each interior one
      * with the exact distance to the whole geometry */
-    qsort(events->elems, events->count, sizeof(double), float8_qsort_cmp);
-    const double *ev = (double *) events->elems;
+    qsort(evs->elems, evs->count, sizeof(double), float8_qsort_cmp);
+    const double *ev = (double *) evs->elems;
 
     /* This segment appends at most one instant per surviving candidate plus its
      * end instant */
-    if (ninsts + (int) events->count + 1 > maxinsts)
+    if (ninsts + (int) evs->count + 1 > maxinsts)
     {
-      maxinsts = Max(ninsts + (int) events->count + 1, 2 * maxinsts);
+      maxinsts = Max(ninsts + (int) evs->count + 1, 2 * maxinsts);
       instants = repalloc(instants, sizeof(TInstant *) * maxinsts);
     }
 
     const double duration = (double) (inst2->t - inst1->t);
     TimestampTz prevt = inst1->t;
-    for (int k = 0; k < (int) events->count; k++)
+    for (int k = 0; k < (int) evs->count; k++)
     {
       const double p = ev[k];
       if (! (p > 0.0 && p < 1.0))

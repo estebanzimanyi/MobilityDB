@@ -74,6 +74,22 @@ static int
 ea_spatialrel_trgeometry_geo(const Temporal *temp, const GSERIALIZED *gs,
   int (*func)(const Temporal *, const GSERIALIZED *, bool), bool ever)
 {
+  VALIDATE_TRGEOMETRY(temp, -1); VALIDATE_NOT_NULL(gs, -1);
+  /* Operands of different dimensions read the dimensions both have, as
+   * #tdistance_trgeometry_geo does */
+  const Temporal *t;
+  const GSERIALIZED *g;
+  int dims = trgeometry_geo_common_dims(temp, gs, &t, &g);
+  if (dims < 0)
+    return -1;
+  if (dims > 0)
+  {
+    int result = (t->temptype == T_TRGEOMETRY) ? ea_spatialrel_trgeometry_geo(t, g, func, ever) :
+      func(t, g, ever);
+    trgeometry_operand_free(temp, t);
+    trgeometry_operand_free(gs, g);
+    return result;
+  }
   if (! ensure_valid_trgeometry_geo(temp, gs))
     return -1;
   Temporal *tgeo = trgeometry_to_tgeometry(temp);
@@ -99,6 +115,22 @@ static int
 ea_spatialrel_geo_trgeometry(const GSERIALIZED *gs, const Temporal *temp,
   int (*func)(const GSERIALIZED *, const Temporal *, bool), bool ever)
 {
+  VALIDATE_TRGEOMETRY(temp, -1); VALIDATE_NOT_NULL(gs, -1);
+  /* Operands of different dimensions read the dimensions both have, as
+   * #tdistance_trgeometry_geo does */
+  const Temporal *t;
+  const GSERIALIZED *g;
+  int dims = trgeometry_geo_common_dims(temp, gs, &t, &g);
+  if (dims < 0)
+    return -1;
+  if (dims > 0)
+  {
+    int result = (t->temptype == T_TRGEOMETRY) ? ea_spatialrel_geo_trgeometry(g, t, func, ever) :
+      func(g, t, ever);
+    trgeometry_operand_free(temp, t);
+    trgeometry_operand_free(gs, g);
+    return result;
+  }
   if (! ensure_valid_trgeometry_geo(temp, gs))
     return -1;
   Temporal *tgeo = trgeometry_to_tgeometry(temp);
@@ -122,6 +154,21 @@ static int
 ea_spatialrel_trgeometry_trgeometry(const Temporal *temp1, const Temporal *temp2,
   int (*func)(const Temporal *, const Temporal *, bool), bool ever)
 {
+  VALIDATE_TRGEOMETRY(temp1, -1); VALIDATE_TRGEOMETRY(temp2, -1);
+  /* Operands of different dimensions read the dimensions both have, as
+   * #tdistance_trgeometry_geo does */
+  const Temporal *t1, *t2;
+  int dims = trgeometry_temporal_common_dims(temp1, temp2, &t1, &t2);
+  if (dims < 0)
+    return -1;
+  if (dims > 0)
+  {
+    int result = (t1->temptype == T_TRGEOMETRY) ? ea_spatialrel_trgeometry_trgeometry(t1, t2, func, ever) :
+      func(t1, t2, ever);
+    trgeometry_operand_free(temp1, t1);
+    trgeometry_operand_free(temp2, t2);
+    return result;
+  }
   if (! ensure_valid_trgeometry_trgeometry(temp1, temp2))
     return -1;
   /* Common-time gate: two rigid geometries sharing no instant are compared
@@ -364,10 +411,28 @@ ea_covers_trgeometry_trgeometry(const Temporal *temp1, const Temporal *temp2, bo
  * @param[in] temp Temporal rigid geometry
  * @param[in] gs Geometry
  * @param[in] ever True for the ever semantics, false for the always semantics
+ * @return 1 if the relationship holds, 0 if not, -1 on error
+ * @errval -1
  */
 int
 ea_disjoint_trgeometry_geo(const Temporal *temp, const GSERIALIZED *gs, bool ever)
 {
+  VALIDATE_TRGEOMETRY(temp, -1); VALIDATE_NOT_NULL(gs, -1);
+  /* Operands of different dimensions read the dimensions both have, as
+   * #tdistance_trgeometry_geo does */
+  const Temporal *t;
+  const GSERIALIZED *g;
+  int dims = trgeometry_geo_common_dims(temp, gs, &t, &g);
+  if (dims < 0)
+    return -1;
+  if (dims > 0)
+  {
+    int result = (t->temptype == T_TRGEOMETRY) ? ea_disjoint_trgeometry_geo(t, g, ever) :
+      ea_disjoint_tgeo_geo(t, g, ever);
+    trgeometry_operand_free(temp, t);
+    trgeometry_operand_free(gs, g);
+    return result;
+  }
   /* Ensure the validity of the arguments */
   if (! ensure_valid_trgeometry_geo(temp, gs) )
     return -1;
@@ -479,10 +544,28 @@ adisjoint_trgeometry_trgeometry(const Temporal *temp1, const Temporal *temp2)
  * @param[in] temp Temporal rigid geometry
  * @param[in] gs Geometry
  * @param[in] ever True for the ever semantics, false for the always semantics
+ * @return 1 if the relationship holds, 0 if not, -1 on error
+ * @errval -1
  */
 int
 ea_intersects_trgeometry_geo(const Temporal *temp, const GSERIALIZED *gs, bool ever)
 {
+  VALIDATE_TRGEOMETRY(temp, -1); VALIDATE_NOT_NULL(gs, -1);
+  /* Operands of different dimensions read the dimensions both have, as
+   * #tdistance_trgeometry_geo does */
+  const Temporal *t;
+  const GSERIALIZED *g;
+  int dims = trgeometry_geo_common_dims(temp, gs, &t, &g);
+  if (dims < 0)
+    return -1;
+  if (dims > 0)
+  {
+    int result = (t->temptype == T_TRGEOMETRY) ? ea_intersects_trgeometry_geo(t, g, ever) :
+      ea_intersects_tgeo_geo(t, g, ever);
+    trgeometry_operand_free(temp, t);
+    trgeometry_operand_free(gs, g);
+    return result;
+  }
   if (! ensure_valid_trgeometry_geo(temp, gs) )
     return -1;
   /* A body in linear motion meets a geometry between its poses as well, where
@@ -687,11 +770,30 @@ ea_dwithin_tdist(Temporal *tdist, double dist, bool ever)
  * @param[in] gs Geometry
  * @param[in] dist Distance
  * @param[in] ever True for the ever semantics, false for the always semantics
+ * @return 1 if the relationship holds, 0 if not, -1 on error
+ * @errval -1
  */
 int
 ea_dwithin_trgeometry_geo(const Temporal *temp, const GSERIALIZED *gs, double dist,
   bool ever)
 {
+  VALIDATE_TRGEOMETRY(temp, -1); VALIDATE_NOT_NULL(gs, -1);
+  /* Operands of different dimensions read the dimensions both have, as
+   * #tdistance_trgeometry_geo does */
+  const Temporal *t;
+  const GSERIALIZED *g;
+  int dims = trgeometry_geo_common_dims(temp, gs, &t, &g);
+  if (dims < 0)
+    return -1;
+  if (dims > 0)
+  {
+    int result = (t->temptype == T_TRGEOMETRY) ? ea_dwithin_trgeometry_geo(t, g, dist, ever) :
+      (ever ? edwithin_tgeo_geo(t, g, dist, false) :
+      adwithin_tgeo_geo(t, g, dist, false));
+    trgeometry_operand_free(temp, t);
+    trgeometry_operand_free(gs, g);
+    return result;
+  }
   if (! ensure_valid_trgeometry_geo(temp, gs) ||
       ! ensure_has_not_Z(temp->temptype, temp->flags) ||
       ! ensure_not_negative_datum(Float8GetDatum(dist), T_FLOAT8))
@@ -745,11 +847,29 @@ adwithin_trgeometry_geo(const Temporal *temp, const GSERIALIZED *gs, double dist
  * @param[in] temp1,temp2 Temporal rigid geometries
  * @param[in] dist Distance
  * @param[in] ever True for the ever semantics, false for the always semantics
+ * @return 1 if the relationship holds, 0 if not, -1 on error
+ * @errval -1
  */
 int
 ea_dwithin_trgeometry_trgeometry(const Temporal *temp1, const Temporal *temp2,
   double dist, bool ever)
 {
+  VALIDATE_TRGEOMETRY(temp1, -1); VALIDATE_TRGEOMETRY(temp2, -1);
+  /* Operands of different dimensions read the dimensions both have, as
+   * #tdistance_trgeometry_geo does */
+  const Temporal *t1, *t2;
+  int dims = trgeometry_temporal_common_dims(temp1, temp2, &t1, &t2);
+  if (dims < 0)
+    return -1;
+  if (dims > 0)
+  {
+    int result = (t1->temptype == T_TRGEOMETRY) ? ea_dwithin_trgeometry_trgeometry(t1, t2, dist, ever) :
+      (ever ? edwithin_tgeo_tgeo(t1, t2, dist, false) :
+      adwithin_tgeo_tgeo(t1, t2, dist, false));
+    trgeometry_operand_free(temp1, t1);
+    trgeometry_operand_free(temp2, t2);
+    return result;
+  }
   if (! ensure_valid_trgeometry_trgeometry(temp1, temp2) ||
       ! ensure_has_not_Z(temp1->temptype, temp1->flags) ||
       ! ensure_has_not_Z(temp2->temptype, temp2->flags) ||
@@ -818,6 +938,22 @@ static Temporal *
 tinterrel_trgeometry_geo(const Temporal *temp, const GSERIALIZED *gs,
   bool disjoint)
 {
+  VALIDATE_TRGEOMETRY(temp, NULL); VALIDATE_NOT_NULL(gs, NULL);
+  /* Operands of different dimensions read the dimensions both have, as
+   * #tdistance_trgeometry_geo does */
+  const Temporal *t;
+  const GSERIALIZED *g;
+  int dims = trgeometry_geo_common_dims(temp, gs, &t, &g);
+  if (dims < 0)
+    return NULL;
+  if (dims > 0)
+  {
+    Temporal *result = (t->temptype == T_TRGEOMETRY) ? tinterrel_trgeometry_geo(t, g, disjoint) :
+      (disjoint ? tdisjoint_tgeo_geo(t, g) : tintersects_tgeo_geo(t, g));
+    trgeometry_operand_free(temp, t);
+    trgeometry_operand_free(gs, g);
+    return result;
+  }
   if (! ensure_valid_trgeometry_geo(temp, gs))
     return NULL;
   if (MEOS_FLAGS_LINEAR_INTERP(temp->flags) && ! gserialized_is_empty(gs))
@@ -849,6 +985,22 @@ static Temporal *
 tinterrel_trgeometry_trgeometry(const Temporal *temp1, const Temporal *temp2,
   bool disjoint)
 {
+  VALIDATE_TRGEOMETRY(temp1, NULL); VALIDATE_TRGEOMETRY(temp2, NULL);
+  /* Operands of different dimensions read the dimensions both have, as
+   * #tdistance_trgeometry_geo does */
+  const Temporal *t1, *t2;
+  int dims = trgeometry_temporal_common_dims(temp1, temp2, &t1, &t2);
+  if (dims < 0)
+    return NULL;
+  if (dims > 0)
+  {
+    Temporal *result = (t1->temptype == T_TRGEOMETRY) ? tinterrel_trgeometry_trgeometry(t1, t2, disjoint) :
+      (disjoint ? tdisjoint_tgeo_tgeo(t1, t2) :
+      tintersects_tgeo_tgeo(t1, t2));
+    trgeometry_operand_free(temp1, t1);
+    trgeometry_operand_free(temp2, t2);
+    return result;
+  }
   if (! ensure_valid_trgeometry_trgeometry(temp1, temp2))
     return NULL;
   if (MEOS_FLAGS_LINEAR_INTERP(temp1->flags) ||

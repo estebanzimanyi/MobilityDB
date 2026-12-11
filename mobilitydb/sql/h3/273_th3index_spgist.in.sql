@@ -33,10 +33,9 @@
 /**
  * @file
  * @brief SP-GiST quadtree and kdtree operator classes for `th3index`
- * @details The bounding box of a `th3index` value is the spatiotemporal box of
- * its cell, and both operator classes mirror `tcbuffer_quadtree_ops` and
- * `tcbuffer_kdtree_ops` of `mobilitydb/sql/cbuffer/216_tcbuffer_indexes.in.sql`.
- * Every support function takes `(internal, internal)`, so the operator classes
+ * @details The bounding box of a `th3index` value is a spatiotemporal box, and
+ * both operator classes are those of `stbox_quadtree_ops` and
+ * `stbox_kdtree_ops` over the values of the type. Every support function takes `(internal, internal)`, so the operator classes
  * name the `stbox_spgist_config`, `stbox_quadtree_*`, `stbox_kdtree_*`,
  * `stbox_spgist_leaf_consistent` and `tspatial_spgist_compress` functions
  * directly.
@@ -56,6 +55,7 @@ CREATE OPERATOR CLASS th3index_quadtree_ops
   OPERATOR  2    &< (th3index, th3index),
   -- overlaps
   OPERATOR  3    && (th3index, tstzspan),
+  OPERATOR  3    && (th3index, tstzspanset),
   OPERATOR  3    && (th3index, stbox),
   OPERATOR  3    && (th3index, th3index),
   -- overlaps or right
@@ -66,14 +66,17 @@ CREATE OPERATOR CLASS th3index_quadtree_ops
   OPERATOR  5    >> (th3index, th3index),
   -- same
   OPERATOR  6    ~= (th3index, tstzspan),
+  OPERATOR  6    ~= (th3index, tstzspanset),
   OPERATOR  6    ~= (th3index, stbox),
   OPERATOR  6    ~= (th3index, th3index),
   -- contains
   OPERATOR  7    @> (th3index, tstzspan),
+  OPERATOR  7    @> (th3index, tstzspanset),
   OPERATOR  7    @> (th3index, stbox),
   OPERATOR  7    @> (th3index, th3index),
   -- contained by
   OPERATOR  8    <@ (th3index, tstzspan),
+  OPERATOR  8    <@ (th3index, tstzspanset),
   OPERATOR  8    <@ (th3index, stbox),
   OPERATOR  8    <@ (th3index, th3index),
   -- overlaps or below
@@ -90,24 +93,33 @@ CREATE OPERATOR CLASS th3index_quadtree_ops
   OPERATOR  12    |&> (th3index, th3index),
   -- adjacent
   OPERATOR  17    -|- (th3index, tstzspan),
+  OPERATOR  17    -|- (th3index, tstzspanset),
   OPERATOR  17    -|- (th3index, stbox),
   OPERATOR  17    -|- (th3index, th3index),
   -- overlaps or before
   OPERATOR  28    &<# (th3index, tstzspan),
+  OPERATOR  28    &<# (th3index, tstzspanset),
   OPERATOR  28    &<# (th3index, stbox),
   OPERATOR  28    &<# (th3index, th3index),
   -- strictly before
   OPERATOR  29    <<# (th3index, tstzspan),
+  OPERATOR  29    <<# (th3index, tstzspanset),
   OPERATOR  29    <<# (th3index, stbox),
   OPERATOR  29    <<# (th3index, th3index),
   -- strictly after
   OPERATOR  30    #>> (th3index, tstzspan),
+  OPERATOR  30    #>> (th3index, tstzspanset),
   OPERATOR  30    #>> (th3index, stbox),
   OPERATOR  30    #>> (th3index, th3index),
   -- overlaps or after
   OPERATOR  31    #&> (th3index, tstzspan),
+  OPERATOR  31    #&> (th3index, tstzspanset),
   OPERATOR  31    #&> (th3index, stbox),
   OPERATOR  31    #&> (th3index, th3index),
+  -- ever overlaps
+  OPERATOR  36    ?&& (th3index, stbox),
+  -- always overlaps
+  OPERATOR  37    %&& (th3index, stbox),
   -- functions
   FUNCTION  1 stbox_spgist_config(internal, internal),
   FUNCTION  2 stbox_quadtree_choose(internal, internal),
@@ -130,6 +142,7 @@ CREATE OPERATOR CLASS th3index_kdtree_ops
   OPERATOR  2    &< (th3index, th3index),
   -- overlaps
   OPERATOR  3    && (th3index, tstzspan),
+  OPERATOR  3    && (th3index, tstzspanset),
   OPERATOR  3    && (th3index, stbox),
   OPERATOR  3    && (th3index, th3index),
   -- overlaps or right
@@ -140,14 +153,17 @@ CREATE OPERATOR CLASS th3index_kdtree_ops
   OPERATOR  5    >> (th3index, th3index),
   -- same
   OPERATOR  6    ~= (th3index, tstzspan),
+  OPERATOR  6    ~= (th3index, tstzspanset),
   OPERATOR  6    ~= (th3index, stbox),
   OPERATOR  6    ~= (th3index, th3index),
   -- contains
   OPERATOR  7    @> (th3index, tstzspan),
+  OPERATOR  7    @> (th3index, tstzspanset),
   OPERATOR  7    @> (th3index, stbox),
   OPERATOR  7    @> (th3index, th3index),
   -- contained by
   OPERATOR  8    <@ (th3index, tstzspan),
+  OPERATOR  8    <@ (th3index, tstzspanset),
   OPERATOR  8    <@ (th3index, stbox),
   OPERATOR  8    <@ (th3index, th3index),
   -- overlaps or below
@@ -164,24 +180,33 @@ CREATE OPERATOR CLASS th3index_kdtree_ops
   OPERATOR  12    |&> (th3index, th3index),
   -- adjacent
   OPERATOR  17    -|- (th3index, tstzspan),
+  OPERATOR  17    -|- (th3index, tstzspanset),
   OPERATOR  17    -|- (th3index, stbox),
   OPERATOR  17    -|- (th3index, th3index),
   -- overlaps or before
   OPERATOR  28    &<# (th3index, tstzspan),
+  OPERATOR  28    &<# (th3index, tstzspanset),
   OPERATOR  28    &<# (th3index, stbox),
   OPERATOR  28    &<# (th3index, th3index),
   -- strictly before
   OPERATOR  29    <<# (th3index, tstzspan),
+  OPERATOR  29    <<# (th3index, tstzspanset),
   OPERATOR  29    <<# (th3index, stbox),
   OPERATOR  29    <<# (th3index, th3index),
   -- strictly after
   OPERATOR  30    #>> (th3index, tstzspan),
+  OPERATOR  30    #>> (th3index, tstzspanset),
   OPERATOR  30    #>> (th3index, stbox),
   OPERATOR  30    #>> (th3index, th3index),
   -- overlaps or after
   OPERATOR  31    #&> (th3index, tstzspan),
+  OPERATOR  31    #&> (th3index, tstzspanset),
   OPERATOR  31    #&> (th3index, stbox),
   OPERATOR  31    #&> (th3index, th3index),
+  -- ever overlaps
+  OPERATOR  36    ?&& (th3index, stbox),
+  -- always overlaps
+  OPERATOR  37    %&& (th3index, stbox),
   -- functions
   FUNCTION  1 stbox_spgist_config(internal, internal),
   FUNCTION  2 stbox_kdtree_choose(internal, internal),
@@ -269,7 +294,11 @@ ALTER OPERATOR FAMILY stbox_quadtree_ops USING spgist ADD
   -- strictly after
   OPERATOR  30    #>> (stbox, th3index),
   -- overlaps or after
-  OPERATOR  31    #&> (stbox, th3index);
+  OPERATOR  31    #&> (stbox, th3index),
+  -- ever overlaps
+  OPERATOR  36    ?&& (stbox, th3index),
+  -- always overlaps
+  OPERATOR  37    %&& (stbox, th3index);
 
 ALTER OPERATOR FAMILY stbox_kdtree_ops USING spgist ADD
   -- strictly left
@@ -305,6 +334,10 @@ ALTER OPERATOR FAMILY stbox_kdtree_ops USING spgist ADD
   -- strictly after
   OPERATOR  30    #>> (stbox, th3index),
   -- overlaps or after
-  OPERATOR  31    #&> (stbox, th3index);
+  OPERATOR  31    #&> (stbox, th3index),
+  -- ever overlaps
+  OPERATOR  36    ?&& (stbox, th3index),
+  -- always overlaps
+  OPERATOR  37    %&& (stbox, th3index);
 
 /******************************************************************************/

@@ -88,6 +88,8 @@ tnumber_gist_get_tbox(FunctionCallInfo fcinfo, TBox *result, MeosType type)
     s = PG_GETARG_SPAN_P(1);
     tstzspan_set_tbox(s, result);
   }
+  else if (type == T_TSTZSPANSET)
+    tstzspanset_set_tbox(PG_GETARG_SPANSET_P(1), result);
   else if (type == T_TBOX)
   {
     TBox *box = PG_GETARG_TBOX_P(1);
@@ -320,7 +322,7 @@ Tnumber_gist_consistent(PG_FUNCTION_ARGS)
 {
   GISTENTRY *entry = (GISTENTRY *) PG_GETARG_POINTER(0);
   StrategyNumber strategy = (StrategyNumber) PG_GETARG_UINT16(2);
-  Oid typid = PG_GETARG_OID(3);
+  Oid typid = gist_query_type(fcinfo);
   bool *recheck = (bool *) PG_GETARG_POINTER(4);
   TBox *key = DatumGetTboxP(entry->key), query;
   if (! key)
@@ -520,7 +522,7 @@ tbox_gist_distance(FunctionCallInfo fcinfo, bool boxcolumn)
     PG_RETURN_FLOAT8(-get_float8_infinity());
   }
 
-  double distance = distance_double(nad_tbox_tbox(key, &query),
+  double distance = distance_double(nad_tbox_tbox_intl(key, &query),
     key->span.basetype);
 
   PG_RETURN_FLOAT8(distance);

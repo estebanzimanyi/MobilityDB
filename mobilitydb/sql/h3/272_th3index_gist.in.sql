@@ -33,12 +33,13 @@
 /**
  * @file
  * @brief GiST operator class for `th3index`
- * @details The bounding box of a `th3index` value is the spatiotemporal box of
- * its cell, so the operator class stores an `stbox` and indexes the
- * topological, position and time operators through that box, as the operator
- * classes of `tgeompoint` and `tcbuffer` do. The consistent and compress
- * support functions are `Stbox_gist_consistent` and `tspatial_gist_compress`,
- * and the union, penalty, picksplit and same functions are those of `stbox`.
+ * @details The bounding box of a `th3index` value is a spatiotemporal box, so
+ * the operator class stores an `stbox` and indexes the operators of the type
+ * through that box, as the operator classes of `tgeompoint` do. The consistent
+ * and compress support functions are `Stbox_gist_consistent` and
+ * `tspatial_gist_compress`, the distance function, where the class orders by
+ * `|=|`, is `Tspatial_gist_distance`, and the union, penalty, picksplit and
+ * same functions are those of `stbox`.
  */
 
 /******************************************************************************
@@ -65,6 +66,7 @@ CREATE OPERATOR CLASS th3index_rtree_ops
   OPERATOR  2    &< (th3index, th3index),
   -- overlaps
   OPERATOR  3    && (th3index, tstzspan),
+  OPERATOR  3    && (th3index, tstzspanset),
   OPERATOR  3    && (th3index, stbox),
   OPERATOR  3    && (th3index, th3index),
   -- overlaps or right
@@ -75,14 +77,17 @@ CREATE OPERATOR CLASS th3index_rtree_ops
   OPERATOR  5    >> (th3index, th3index),
   -- same
   OPERATOR  6    ~= (th3index, tstzspan),
+  OPERATOR  6    ~= (th3index, tstzspanset),
   OPERATOR  6    ~= (th3index, stbox),
   OPERATOR  6    ~= (th3index, th3index),
   -- contains
   OPERATOR  7    @> (th3index, tstzspan),
+  OPERATOR  7    @> (th3index, tstzspanset),
   OPERATOR  7    @> (th3index, stbox),
   OPERATOR  7    @> (th3index, th3index),
   -- contained by
   OPERATOR  8    <@ (th3index, tstzspan),
+  OPERATOR  8    <@ (th3index, tstzspanset),
   OPERATOR  8    <@ (th3index, stbox),
   OPERATOR  8    <@ (th3index, th3index),
   -- overlaps or below
@@ -99,24 +104,33 @@ CREATE OPERATOR CLASS th3index_rtree_ops
   OPERATOR  12    |&> (th3index, th3index),
   -- adjacent
   OPERATOR  17    -|- (th3index, tstzspan),
+  OPERATOR  17    -|- (th3index, tstzspanset),
   OPERATOR  17    -|- (th3index, stbox),
   OPERATOR  17    -|- (th3index, th3index),
   -- overlaps or before
   OPERATOR  28    &<# (th3index, tstzspan),
+  OPERATOR  28    &<# (th3index, tstzspanset),
   OPERATOR  28    &<# (th3index, stbox),
   OPERATOR  28    &<# (th3index, th3index),
   -- strictly before
   OPERATOR  29    <<# (th3index, tstzspan),
+  OPERATOR  29    <<# (th3index, tstzspanset),
   OPERATOR  29    <<# (th3index, stbox),
   OPERATOR  29    <<# (th3index, th3index),
   -- strictly after
   OPERATOR  30    #>> (th3index, tstzspan),
+  OPERATOR  30    #>> (th3index, tstzspanset),
   OPERATOR  30    #>> (th3index, stbox),
   OPERATOR  30    #>> (th3index, th3index),
   -- overlaps or after
   OPERATOR  31    #&> (th3index, tstzspan),
+  OPERATOR  31    #&> (th3index, tstzspanset),
   OPERATOR  31    #&> (th3index, stbox),
   OPERATOR  31    #&> (th3index, th3index),
+  -- ever overlaps
+  OPERATOR  36    ?&& (th3index, stbox),
+  -- always overlaps
+  OPERATOR  37    %&& (th3index, stbox),
   -- functions
   FUNCTION  1 th3index_gist_consistent(internal, th3index, smallint, oid, internal),
   FUNCTION  2 stbox_gist_union(internal, internal),
@@ -193,6 +207,10 @@ ALTER OPERATOR FAMILY stbox_rtree_ops USING gist ADD
   -- strictly after
   OPERATOR  30    #>> (stbox, th3index),
   -- overlaps or after
-  OPERATOR  31    #&> (stbox, th3index);
+  OPERATOR  31    #&> (stbox, th3index),
+  -- ever overlaps
+  OPERATOR  36    ?&& (stbox, th3index),
+  -- always overlaps
+  OPERATOR  37    %&& (stbox, th3index);
 
 /******************************************************************************/

@@ -300,8 +300,11 @@ tpcpatch_value_n(const Temporal *temp, int n, Pcpatch **result)
 Pcpatch **
 tpcpatch_values(const Temporal *temp, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_TPCPATCH(temp, NULL); VALIDATE_NOT_NULL(count, NULL);
+  VALIDATE_TPCPATCH(temp, NULL);
   Datum *datumarr = temporal_values_p(temp, count);
   Pcpatch **result = palloc(sizeof(Pcpatch *) * *count);
   for (int i = 0; i < *count; i++)
@@ -437,10 +440,10 @@ tpcpatch_pcid(const Temporal *temp)
  * pgpointcloud patch
  * @param[in] temp Temporal value
  * @errval INT_MAX
- * @csqlfn #Tpcpatch_start_npoints()
+ * @csqlfn #Tpcpatch_start_num_points()
  */
 uint32_t
-tpcpatch_start_npoints(const Temporal *temp)
+tpcpatch_start_num_points(const Temporal *temp)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_TPCPATCH(temp, INT_MAX);
@@ -454,10 +457,10 @@ tpcpatch_start_npoints(const Temporal *temp)
  * pgpointcloud patch
  * @param[in] temp Temporal value
  * @errval INT_MAX
- * @csqlfn #Tpcpatch_end_npoints()
+ * @csqlfn #Tpcpatch_end_num_points()
  */
 uint32_t
-tpcpatch_end_npoints(const Temporal *temp)
+tpcpatch_end_num_points(const Temporal *temp)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_TPCPATCH(temp, INT_MAX);
@@ -474,10 +477,10 @@ tpcpatch_end_npoints(const Temporal *temp)
  * dense patches exceeds the range of a 32-bit one
  * @param[in] temp Temporal value
  * @errval -1
- * @csqlfn #Tpcpatch_npoints()
+ * @csqlfn #Tpcpatch_num_points()
  */
 int64
-tpcpatch_npoints(const Temporal *temp)
+tpcpatch_num_points(const Temporal *temp)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_TPCPATCH(temp, -1);
@@ -500,11 +503,11 @@ tpcpatch_npoints(const Temporal *temp)
  * temporal pgpointcloud patches
  * @param[in,out] state Current aggregate state @nullable
  * @param[in] temp Temporal pgpointcloud patch @nullable
- * @csqlfn #Tpcpatch_tnpoints_transfn()
- * @csqlaggfn #tnpointsTransition()
+ * @csqlfn #Tpcpatch_tnum_points_transfn()
+ * @csqlaggfn #tNumPointsTransition()
  */
 SkipList *
-tpcpatch_tnpoints_transfn(SkipList *state, const Temporal *temp)
+tpcpatch_tnum_points_transfn(SkipList *state, const Temporal *temp)
 {
   /* Null temporal: return state */
   if (! temp)
@@ -512,7 +515,7 @@ tpcpatch_tnpoints_transfn(SkipList *state, const Temporal *temp)
   /* Ensure the validity of the arguments */
   VALIDATE_TPCPATCH(temp, NULL);
   int count;
-  TInstant **instants = tpcpatch_transform_tnpoints(temp, &count);
+  TInstant **instants = tpcpatch_transform_tnum_points(temp, &count);
   /* Null state: create a new state */
   if (! state)
     state = temporal_skiplist_make();
@@ -531,7 +534,7 @@ tpcpatch_tnpoints_transfn(SkipList *state, const Temporal *temp)
  * @param[in,out] state Current aggregate state @nullable
  * @param[in] temp Temporal pgpointcloud patch @nullable
  * @csqlfn #Tpcpatch_tdensity_transfn()
- * @csqlaggfn #tdensityTransition()
+ * @csqlaggfn #tDensityTransition()
  */
 SkipList *
 tpcpatch_tdensity_transfn(SkipList *state, const Temporal *temp)

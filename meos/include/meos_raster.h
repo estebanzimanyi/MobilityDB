@@ -51,6 +51,14 @@
 #include <meos_geo.h>
 #include <meos_quadbin.h>
 
+/* The functions declared below are the MEOS API, which the MobilityDB
+ * extension exports as libmeos does, so that another extension loaded in the
+ * backend can call them; every other function of the extension stays hidden */
+#if defined(__GNUC__) && ! defined(_WIN32) && ! defined(__CYGWIN__)
+#pragma GCC visibility push(default)
+#endif
+
+
 /*****************************************************************************/
 
 /**
@@ -95,6 +103,7 @@ extern Raquet *raquet_from_wkb(const uint8_t *wkb, size_t size);
 extern Raquet *raquet_from_hexwkb(const char *hexwkb);
 extern uint8_t *raquet_as_wkb(const Raquet *rq, uint8_t variant, size_t *size_out);
 extern char *raquet_as_hexwkb(const Raquet *rq, uint8_t variant, size_t *size_out);
+extern char *raquet_as_coveragejson(const Raquet *rq, size_t *size_out);
 
 /* Constructor functions for Raquet tiles */
 
@@ -104,6 +113,8 @@ extern Raquet *raquet_make(Quadbin quadbin, int32 width, int32 height,
 extern Raquet *raquet_copy(const Raquet *rq);
 extern Raquet *raquet_read(const char *path, Quadbin quadbin);
 extern Raquet *raquet_read_bytes(const uint8_t *data, size_t size, Quadbin quadbin);
+extern Raquet *raquet_from_row(Quadbin block, const uint8_t *data, size_t size,
+  const char *metadata, int band);
 
 /* Accessor functions for Raquet tiles */
 
@@ -223,11 +234,24 @@ typedef struct
   double max;           /**< Largest of their values */
   double mean;          /**< Running mean of their values */
   double q;             /**< Running sum of squared deviations from the mean */
+  int32 scale;          /**< Power of two the sum, the mean and the deviations
+                             are divided by, 0 unless the values reach 2^448 */
 } RasterStatsState;
 
 /* Input and output functions for PostGIS rasters */
 
 extern Raster *raster_from_wkb(const uint8_t *wkb, size_t size);
+extern char *raster_as_coveragejson(const Raster *rast, size_t *size_out);
+extern uint8_t *raster_as_gdal(const Raster *rast, const char *format,
+  text **options, int count, int32_t srid, size_t *size_out);
+extern uint8_t *raster_as_tiff(const Raster *rast, text **options, int count,
+  int32_t srid, size_t *size_out);
+extern uint8_t *raster_as_png(const Raster *rast, text **options, int count,
+  size_t *size_out);
+extern uint8_t *raster_as_jpeg(const Raster *rast, text **options, int count,
+  size_t *size_out);
+extern Raster *raster_from_gdal(const uint8_t *data, size_t size,
+  int32_t srid);
 extern Raster *raster_from_hexwkb(const char *hexwkb);
 extern uint8_t *raster_as_wkb(const Raster *rast, uint8_t variant, size_t *size_out);
 extern char *raster_as_hexwkb(const Raster *rast, uint8_t variant, size_t *size_out);
@@ -272,6 +296,9 @@ extern bool bandstats_mean(const BandStats *stats, double *result);
 extern bool bandstats_stddev(const BandStats *stats, double *result);
 extern bool bandstats_min(const BandStats *stats, double *result);
 extern bool bandstats_max(const BandStats *stats, double *result);
+extern BandStats *bandstats_in(const char *str);
+extern char *bandstats_out(const BandStats *stats, size_t *size_out);
+extern BandStats *bandstats_copy(const BandStats *stats);
 
 /* Processing functions for PostGIS rasters */
 
@@ -373,6 +400,13 @@ extern STBox *raquet_to_stbox(const Raquet *rq);
 
 extern STBox *raster_to_stbox(const Raster *rast);
 
+/* Comparison functions for PostGIS rasters, which have an equality and no order */
+
+extern bool raster_eq(const Raster *rast1, const Raster *rast2);
+extern bool raster_ne(const Raster *rast1, const Raster *rast2);
+extern uint32 raster_hash(const Raster *rast);
+extern uint64 raster_hash_extended(const Raster *rast, uint64 seed);
+
 /* Comparison functions for Raquet tiles */
 
 extern int raquet_cmp(const Raquet *rq1, const Raquet *rq2);
@@ -382,6 +416,7 @@ extern bool raquet_lt(const Raquet *rq1, const Raquet *rq2);
 extern bool raquet_le(const Raquet *rq1, const Raquet *rq2);
 extern bool raquet_ge(const Raquet *rq1, const Raquet *rq2);
 extern bool raquet_gt(const Raquet *rq1, const Raquet *rq2);
+extern uint8_t *raquet_sortkey(const Raquet *rq, size_t *size);
 
 /* Sampling functions */
 
@@ -418,10 +453,58 @@ extern Temporal *raster_tile_value_quadbin(const Temporal *traj,
   const uint8_t *pixels, size_t pixels_size, int32 width, int32 height,
   Quadbin quadbin, MeosPixType pixtype, double nodata, bool has_nodata);
 
+extern char *tfloat_as_coveragejson(const Temporal *temp,
+  const Temporal *traj, size_t *size_out);
 extern Temporal *raster_tile_value(const Temporal *traj, const Raquet *rq);
 extern Temporal *raster_tile_value_array(const Temporal *traj,
   const Raquet **rqarr, int count);
+extern Temporal *raster_tile_at_value(const Temporal *traj, const Raquet *rq,
+  const Span *vspan);
+extern Temporal *raster_tile_minus_value(const Temporal *traj,
+  const Raquet *rq, const Span *vspan);
+extern int eraster_tile_value(const Temporal *traj, const Raquet *rq,
+  const Span *vspan);
+extern int araster_tile_value(const Temporal *traj, const Raquet *rq,
+  const Span *vspan);
+extern Temporal *raster_tile_at_value_array(const Temporal *traj,
+  const Raquet **rqarr, int count, const Span *vspan);
+extern Temporal *raster_tile_minus_value_array(const Temporal *traj,
+  const Raquet **rqarr, int count, const Span *vspan);
+extern int eraster_tile_value_array(const Temporal *traj,
+  const Raquet **rqarr, int count, const Span *vspan);
+extern int araster_tile_value_array(const Temporal *traj,
+  const Raquet **rqarr, int count, const Span *vspan);
+
+/* Reading of a raster series: each raster read over the part of the
+ * trajectory within its validity period */
+
+extern Temporal *raster_value_series(const Temporal *traj,
+  const Raster **rasts, const Span *spans, int count, int band);
+extern Temporal *raster_at_value_series(const Temporal *traj,
+  const Raster **rasts, const Span *spans, int count, int band,
+  const Span *vspan);
+extern Temporal *raster_minus_value_series(const Temporal *traj,
+  const Raster **rasts, const Span *spans, int count, int band,
+  const Span *vspan);
+extern int eraster_value_series(const Temporal *traj, const Raster **rasts,
+  const Span *spans, int count, int band, const Span *vspan);
+extern int araster_value_series(const Temporal *traj, const Raster **rasts,
+  const Span *spans, int count, int band, const Span *vspan);
+extern Temporal *raster_tile_value_series(const Temporal *traj,
+  const Raquet **rqarr, const Span *spans, int count);
+extern Temporal *raster_tile_at_value_series(const Temporal *traj,
+  const Raquet **rqarr, const Span *spans, int count, const Span *vspan);
+extern Temporal *raster_tile_minus_value_series(const Temporal *traj,
+  const Raquet **rqarr, const Span *spans, int count, const Span *vspan);
+extern int eraster_tile_value_series(const Temporal *traj,
+  const Raquet **rqarr, const Span *spans, int count, const Span *vspan);
+extern int araster_tile_value_series(const Temporal *traj,
+  const Raquet **rqarr, const Span *spans, int count, const Span *vspan);
 
 /*****************************************************************************/
+
+#if defined(__GNUC__) && ! defined(_WIN32) && ! defined(__CYGWIN__)
+#pragma GCC visibility pop
+#endif
 
 #endif /* __MEOS_RASTER_H__ */

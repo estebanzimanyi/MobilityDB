@@ -39,7 +39,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include <h3api.h>
+#include <h3/h3api.h>
 #include <meos.h>
 #include <meos_geo.h>
 
@@ -137,6 +137,14 @@
  * installed header carries inline */
 #include "h3_ext_defs.in.h"
 
+/* The functions declared below are the MEOS API, which the MobilityDB
+ * extension exports as libmeos does, so that another extension loaded in the
+ * backend can call them; every other function of the extension stays hidden */
+#if defined(__GNUC__) && ! defined(_WIN32) && ! defined(__CYGWIN__)
+#pragma GCC visibility push(default)
+#endif
+
+
 extern H3Index h3index_from_wkb(const uint8_t *wkb, size_t size);
 extern H3Index h3index_from_hexwkb(const char *hexwkb);
 extern uint8_t *h3index_as_wkb(H3Index cell, uint8_t variant, size_t *size_out);
@@ -152,7 +160,7 @@ extern uint32_t h3index_get_resolution(H3Index cell);
 
 /* Hierarchy */
 
-extern H3Index h3index_cell_to_parent(H3Index cell, uint32_t parent_resolution);
+extern H3Index h3index_cell_to_parent(H3Index cell, uint32_t resolution);
 
 /* Geometry (lon/lat, SRID 4326) */
 
@@ -254,9 +262,9 @@ extern Temporal *th3index_is_pentagon(const Temporal *temp);
 extern Temporal *th3index_cell_to_parent_next(const Temporal *temp);
 extern Temporal *th3index_cell_to_center_child(const Temporal *temp, int32 resolution);
 extern Temporal *th3index_cell_to_center_child_next(const Temporal *temp);
-extern Temporal *th3index_cell_to_child_pos(const Temporal *temp, int32 parent_res);
+extern Temporal *th3index_cell_to_child_pos(const Temporal *temp, int32 resolution);
 extern Temporal *th3index_child_pos_to_cell(const Temporal *child_pos,
-  const Temporal *parent, int32 child_res);
+  const Temporal *parent, int32 resolution);
 
 /*****************************************************************************
  * Lat/Lng conversion
@@ -315,9 +323,10 @@ extern Set    *h3index_cell_to_cover(H3Index cell,          int32 resolution);
 extern STBox  *h3index_to_stbox(H3Index cell);
 extern STBox  *h3index_timestamptz_to_stbox(H3Index cell, TimestampTz t);
 extern STBox  *h3index_tstzspan_to_stbox(H3Index cell, const Span *s);
-extern int     ever_eq_h3indexset_th3index(const Set *cells,
-                                                  const Temporal *th3idx);
+extern int ever_eq_h3indexset_th3index(const Set *cells, const Temporal *th3idx);
+extern int always_eq_h3indexset_th3index(const Set *cells, const Temporal *th3idx);
 extern int ever_eq_th3index_h3indexset(const Temporal *th3idx, const Set *cells);
+extern int always_eq_th3index_h3indexset(const Temporal *th3idx, const Set *cells);
 
 /*****************************************************************************
  * Directed edges
@@ -358,5 +367,9 @@ extern Temporal *th3index_local_ij_to_cell(const Temporal *origin,
 extern Temporal *th3index_edge_length(const Temporal *temp);
 extern Temporal *tgeogpoint_great_circle_distance(const Temporal *a,
   const Temporal *b);
+
+#if defined(__GNUC__) && ! defined(_WIN32) && ! defined(__CYGWIN__)
+#pragma GCC visibility pop
+#endif
 
 #endif /* __MEOS_H3_H__ */

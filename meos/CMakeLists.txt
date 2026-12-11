@@ -136,6 +136,30 @@ if (NOT MEOS)
   include_directories(SYSTEM "${CMAKE_SOURCE_DIR}/postgis/libpgcommon")
 endif()
 
+# MEOS computes on 128-bit integers: the exact arithmetic of its geometry
+# and the correctly rounded trigonometry vendored under core-math/, whose sin,
+# cos and atan2 take the C23 _BitInt(128) where the compiler has it and
+# __int128 otherwise. The test below compiles that same choice. A compiler
+# with neither, GCC on a 32-bit target or MSVC's cl.exe, cannot build MEOS;
+# on Windows clang-cl has __int128 in the MSVC environment
+include(CheckCSourceCompiles)
+check_c_source_compiles("
+#if (defined(__clang__) && __clang_major__ >= 14) || \
+  (defined(__GNUC__) && __GNUC__ >= 14 && __BITINT_MAXWIDTH__ && \
+   __BITINT_MAXWIDTH__ >= 128)
+typedef unsigned _BitInt(128) u128;
+#else
+typedef unsigned __int128 u128;
+#endif
+int main(void) { u128 a = 3; a <<= 100; return (int) (a >> 100) - 3; }"
+  MEOS_HAS_UINT128)
+if(NOT MEOS_HAS_UINT128)
+  message(FATAL_ERROR "MEOS needs a compiler with an unsigned 128-bit integer "
+    "(__int128 or _BitInt(128)), which GCC and Clang have on 64-bit targets; "
+    "GCC on a 32-bit target and MSVC's cl.exe have none (on Windows, use "
+    "MinGW-w64 GCC or clang-cl)")
+endif()
+
 # MEOS
 include_directories("include")
 add_subdirectory("src")
@@ -178,6 +202,52 @@ endif()
 # MEOS
 set(MEOS_OBJECTS "$<TARGET_OBJECTS:temporal>")
 set(MEOS_OBJECTS ${MEOS_OBJECTS} "$<TARGET_OBJECTS:geo>")
+
+# The correctly rounded trigonometry vendored under core-math/, built as the
+# vendored ryu is (postgis/ryu/CMakeLists.txt): an object library whose
+# symbols stay out of the dynamic table of the shared library
+add_library(coremath OBJECT
+  "${CMAKE_SOURCE_DIR}/core-math/src/binary64/sin/sin.c"
+  "${CMAKE_SOURCE_DIR}/core-math/src/binary64/cos/cos.c"
+  "${CMAKE_SOURCE_DIR}/core-math/src/binary64/sinpi/sinpi.c"
+  "${CMAKE_SOURCE_DIR}/core-math/src/binary64/cospi/cospi.c"
+  "${CMAKE_SOURCE_DIR}/core-math/src/binary64/atan2/atan2.c")
+# sin and cos round with __builtin_roundeven, which GCC lowers to a call to
+# the C23 roundeven where the target has no instruction for it; the Windows
+# C runtime lacks roundeven, and meos_roundeven.c supplies it there
+set(CMAKE_REQUIRED_LIBRARIES m)
+check_c_source_compiles("
+#include <math.h>
+int main(void) { volatile double x = 2.5; return (int) __builtin_roundeven(x) - 2; }"
+  MEOS_HAS_ROUNDEVEN)
+unset(CMAKE_REQUIRED_LIBRARIES)
+if(NOT MEOS_HAS_ROUNDEVEN)
+  message(STATUS "Supplying roundeven, which the C library lacks, to core-math/")
+  target_sources(coremath PRIVATE
+    "${CMAKE_SOURCE_DIR}/meos/src/temporal/meos_roundeven.c")
+endif()
+# core-math/ raises and tests the floating-point exceptions it names; <fenv.h>
+# defines the macro of an exception only where the target supports it, and
+# WebAssembly supports none, so Emscripten defines none of them. A macro the
+# target lacks names the empty set of exceptions, which the functions of
+# <fenv.h> raise and report as none, the meaning C gives an unsupported one
+include(CheckSymbolExists)
+foreach(_fe FE_INVALID FE_INEXACT FE_OVERFLOW FE_UNDERFLOW)
+  check_symbol_exists(${_fe} "fenv.h" MEOS_HAS_${_fe})
+  if(NOT MEOS_HAS_${_fe})
+    message(STATUS "Stating ${_fe}, which <fenv.h> lacks, as no exception to core-math/")
+    target_compile_definitions(coremath PRIVATE ${_fe}=0)
+  endif()
+endforeach()
+# For the same reason the STDC FENV_ACCESS pragma of core-math/ has no
+# floating-point environment to enable on WebAssembly, and Emscripten's clang
+# ignores it with a warning; the pragma keeps its meaning on every other target
+if(EMSCRIPTEN)
+  target_compile_options(coremath PRIVATE "-Wno-ignored-pragmas")
+endif()
+set_property(TARGET coremath PROPERTY C_VISIBILITY_PRESET hidden)
+set_property(TARGET coremath PROPERTY POSITION_INDEPENDENT_CODE ON)
+set(MEOS_OBJECTS ${MEOS_OBJECTS} "$<TARGET_OBJECTS:coremath>")
 if(CBUFFER)
   message(STATUS "Including circular buffers")
   set(MEOS_OBJECTS ${MEOS_OBJECTS} "$<TARGET_OBJECTS:cbuffer>")
@@ -189,6 +259,91 @@ endif()
 if(H3)
   message(STATUS "Including temporal H3 index objects")
   set(MEOS_OBJECTS ${MEOS_OBJECTS} "$<TARGET_OBJECTS:h3>")
+  # The core library of H3 vendored under h3lib/, built as core-math/ is: an
+  # object library whose symbols stay out of the dynamic table of MEOS, which
+  # also loads libh3, its public names prefixed by H3_PREFIX and its internal
+  # ones by meos/src/h3/h3lib_names.h, included before every source, so that
+  # a static libmeos links beside a static libh3, and its h3api.h configured
+  # with the release H3_REQUIRED_VERSION names. h3_vertex.c reads
+  # its integer addressing for the vertices of decision D8 of the cell walks
+  set(H3LIB_DIR "${CMAKE_SOURCE_DIR}/h3lib")
+  string(REPLACE "." ";" _h3_parts "${H3_REQUIRED_VERSION}")
+  list(GET _h3_parts 0 H3_VERSION_MAJOR)
+  list(GET _h3_parts 1 H3_VERSION_MINOR)
+  list(GET _h3_parts 2 H3_VERSION_PATCH)
+  configure_file("${H3LIB_DIR}/include/h3api.h.in"
+    "${CMAKE_BINARY_DIR}/h3lib/h3api.h" @ONLY)
+  file(GLOB _h3lib_srcs "${H3LIB_DIR}/lib/*.c")
+  # faceijk.c and vertex.c are read through h3_vertex.c, which includes them
+  # for their tables and their static functions
+  list(REMOVE_ITEM _h3lib_srcs "${H3LIB_DIR}/lib/faceijk.c"
+    "${H3LIB_DIR}/lib/vertex.c")
+  add_library(h3core OBJECT ${_h3lib_srcs}
+    "${CMAKE_SOURCE_DIR}/meos/src/h3/h3_vertex.c")
+  target_include_directories(h3core BEFORE PRIVATE
+    "${CMAKE_BINARY_DIR}/h3lib" "${H3LIB_DIR}/include" "${H3LIB_DIR}/lib")
+  target_compile_definitions(h3core PRIVATE H3_PREFIX=meos_)
+  set(H3LIB_NAMES "${CMAKE_SOURCE_DIR}/meos/src/h3/h3lib_names.h")
+  if(MSVC)
+    target_compile_options(h3core PRIVATE "/FI${H3LIB_NAMES}")
+  else()
+    target_compile_options(h3core PRIVATE -include "${H3LIB_NAMES}")
+  endif()
+  if(NOT MSVC)
+    # The vendored sources compare signed and unsigned integers
+    set_source_files_properties(${_h3lib_srcs} PROPERTIES
+      COMPILE_OPTIONS "-Wno-sign-compare")
+  endif()
+  set_property(TARGET h3core PROPERTY C_VISIBILITY_PRESET hidden)
+  set_property(TARGET h3core PROPERTY POSITION_INDEPENDENT_CODE ON)
+  set(MEOS_OBJECTS ${MEOS_OBJECTS} "$<TARGET_OBJECTS:h3core>")
+  # The decimal literals of the constants of the grid D8 reads exactly, read
+  # from the vendored sources themselves: the center and the azimuth of the
+  # first axis of each face (faceCenterPoint, faceAxesAzRadsCII of faceijk.c),
+  # the gnomonic length of the unit (RES0_U_GNOMONIC of constants.h) and the
+  # turn of the centers of a Class III resolution (M_AP7_ROT_RADS)
+  file(READ "${H3LIB_DIR}/lib/faceijk.c" _fijk)
+  string(REGEX MATCH "faceCenterPoint\\[NUM_ICOSA_FACES\\] = {([^;]*)};"
+    _m "${_fijk}")
+  string(REGEX MATCHALL "-?[0-9]+\\.[0-9]+" _centers "${CMAKE_MATCH_1}")
+  string(REGEX MATCH "faceAxesAzRadsCII\\[NUM_ICOSA_FACES\\]\\[3\\] = {([^;]*)};"
+    _m "${_fijk}")
+  string(REGEX MATCHALL "-?[0-9]+\\.[0-9]+" _axes "${CMAKE_MATCH_1}")
+  file(READ "${H3LIB_DIR}/include/constants.h" _consts)
+  string(REGEX MATCH "#define RES0_U_GNOMONIC ([0-9.]+)" _m "${_consts}")
+  set(_gnomonic "${CMAKE_MATCH_1}")
+  string(REGEX MATCH "#define M_AP7_ROT_RADS ([0-9.]+)" _m "${_consts}")
+  set(_ap7 "${CMAKE_MATCH_1}")
+  list(LENGTH _centers _nc)
+  list(LENGTH _axes _na)
+  if(NOT _nc EQUAL 60 OR NOT _na EQUAL 60 OR NOT _gnomonic OR NOT _ap7)
+    message(FATAL_ERROR "The constants of the grid are not found in h3lib/")
+  endif()
+  set(_lit "/* Generated by meos/CMakeLists.txt from h3lib/lib/faceijk.c and\n"
+    " * h3lib/include/constants.h: the decimal literals of the grid of H3 */\n"
+    "static const char *const H3_FACE_CENTER[20][3] = {\n")
+  foreach(_f RANGE 19)
+    math(EXPR _i "${_f} * 3")
+    math(EXPR _j "${_i} + 1")
+    math(EXPR _k "${_i} + 2")
+    list(GET _centers ${_i} _x)
+    list(GET _centers ${_j} _y)
+    list(GET _centers ${_k} _z)
+    string(APPEND _lit "  { \"${_x}\", \"${_y}\", \"${_z}\" },\n")
+  endforeach()
+  string(APPEND _lit "};\nstatic const char *const H3_FACE_AXIS[20] = {\n")
+  foreach(_f RANGE 19)
+    math(EXPR _i "${_f} * 3")
+    list(GET _axes ${_i} _a)
+    string(APPEND _lit "  \"${_a}\",\n")
+  endforeach()
+  string(APPEND _lit
+    "};\nstatic const char H3_RES0_U_GNOMONIC[] = \"${_gnomonic}\";\n"
+    "static const char H3_AP7_ROT_RADS[] = \"${_ap7}\";\n")
+  # Apart from the configured h3api.h, which the first-party sources, built
+  # on libh3, must not read
+  file(WRITE "${CMAKE_BINARY_DIR}/h3lit/h3lib_literals.h" "${_lit}")
+  target_include_directories(h3 PRIVATE "${CMAKE_BINARY_DIR}/h3lit")
 endif()
 if(NPOINT)
   message(STATUS "Including network points")

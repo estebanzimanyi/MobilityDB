@@ -1,0 +1,606 @@
+-------------------------------------------------------------------------------
+-- distance
+-------------------------------------------------------------------------------
+SELECT round(distance(geometry 'Point(1 0)', pose 'Pose(Point(4 0),0)'), 6);
+ round 
+-------
+     3
+(1 row)
+
+SELECT round(nearestApproachDistance(stbox 'STBOX X((1,-1),(3,1))', pose 'Pose(Point(4 0),0)'), 6);
+ round 
+-------
+     1
+(1 row)
+
+SELECT round(distance(pose 'Pose(Point(4 0),0)', geometry 'Point(1 0)'), 6);
+ round 
+-------
+     3
+(1 row)
+
+SELECT round(nearestApproachDistance(pose 'Pose(Point(4 0),0)', stbox 'STBOX X((1,-1),(3,1))'), 6);
+ round 
+-------
+     1
+(1 row)
+
+SELECT round(stbox 'STBOX X((1,-1),(3,1))' |=| pose 'Pose(Point(4 0),0)', 6);
+ round 
+-------
+     1
+(1 row)
+
+SELECT round(pose 'Pose(Point(4 0),0)' |=| stbox 'STBOX X((1,-1),(3,1))', 6);
+ round 
+-------
+     1
+(1 row)
+
+SELECT round(distance(pose 'Pose(Point(0 0),0)', pose 'Pose(Point(3 4),0)'), 6);
+ round 
+-------
+     5
+(1 row)
+
+SELECT round(geometry 'Point(1 0)' <-> pose 'Pose(Point(4 0),0)', 6);
+ round 
+-------
+     3
+(1 row)
+
+\set VERBOSITY terse
+SELECT round(stbox 'STBOX X((1,-1),(3,1))' <-> pose 'Pose(Point(4 0),0)', 6);
+ERROR:  operator does not exist: stbox <-> pose at character 44
+\set VERBOSITY default
+SELECT round(pose 'Pose(Point(4 0),0)' <-> geometry 'Point(1 0)', 6);
+ round 
+-------
+     3
+(1 row)
+
+\set VERBOSITY terse
+SELECT round(pose 'Pose(Point(4 0),0)' <-> stbox 'STBOX X((1,-1),(3,1))', 6);
+ERROR:  operator does not exist: pose <-> stbox at character 40
+\set VERBOSITY default
+SELECT round(pose 'Pose(Point(0 0),0)' <-> pose 'Pose(Point(3 4),0)', 6);
+ round 
+-------
+     5
+(1 row)
+
+SELECT round(pose 'Pose(Point(0 0),0)' <-> pose 'Pose(Point(0 0),0)', 6);
+ round 
+-------
+     0
+(1 row)
+
+SELECT round(pose 'Pose(Point(0 0),0.5)' <-> pose 'Pose(Point(3 4),1.5)', 6);
+ round 
+-------
+     5
+(1 row)
+
+SELECT round(pose 'SRID=5676;Pose(Point(0 0),0)' <-> pose 'SRID=5676;Pose(Point(3 4),0)', 6);
+ round 
+-------
+     5
+(1 row)
+
+SELECT round(pose 'Pose(Point(0 0 0), 1, 0, 0, 0)' <-> pose 'Pose(Point(3 4 12), 1, 0, 0, 0)', 6);
+ round 
+-------
+    13
+(1 row)
+
+SELECT round(posechain 'PoseChain(Pose(Point(0 0 0), 1, 0, 0, 0))' <-> posechain 'PoseChain(Pose(Point(3 4 12), 1, 0, 0, 0))', 6);
+ round 
+-------
+    13
+(1 row)
+
+SELECT round(nearestApproachDistance(tpose 'Pose(Point(0 0 0), 1, 0, 0, 0)@2001-01-01', tpose 'Pose(Point(3 4 12), 1, 0, 0, 0)@2001-01-01'), 6);
+ round 
+-------
+    13
+(1 row)
+
+SELECT round(pose 'SRID=4326;GeodPose(Point(0 0 0), 1, 0, 0, 0)' <-> pose 'SRID=4326;GeodPose(Point(0 0 100), 1, 0, 0, 0)', 6);
+ round 
+-------
+     0
+(1 row)
+
+SELECT round(pose 'SRID=4326;GeodPose(Point(0 0), 0)' <-> pose 'SRID=4326;GeodPose(Point(1 0), 0)', 3);
+   round    
+------------
+ 111319.491
+(1 row)
+
+SELECT round(nearestApproachDistance(tpose 'SRID=4326;GeodPose(Point(0 0), 0)@2001-01-01', tpose 'SRID=4326;GeodPose(Point(1 0), 0)@2001-01-01'), 3);
+   round    
+------------
+ 111319.491
+(1 row)
+
+SELECT round(pose 'Pose(Point(0 0 0), 1, 0, 0, 0)' <-> geometry 'Point(3 4 12)', 6);
+ round 
+-------
+    13
+(1 row)
+
+SELECT round(nearestApproachDistance(tpose 'Pose(Point(0 0 0), 1, 0, 0, 0)@2001-01-01', geometry 'Point(3 4 12)'), 6);
+ round 
+-------
+    13
+(1 row)
+
+SELECT round(pose 'Pose(Point(0 0 0), 1, 0, 0, 0)' |=| stbox 'STBOX Z((3,4,12),(3,4,12))', 6);
+ round 
+-------
+    13
+(1 row)
+
+SELECT round(nearestApproachDistance(tpose 'Pose(Point(0 0 0), 1, 0, 0, 0)@2001-01-01', stbox 'STBOX Z((3,4,12),(3,4,12))'), 6);
+ round 
+-------
+    13
+(1 row)
+
+SELECT round(posechain 'PoseChain(Pose(Point(0 0 0), 1, 0, 0, 0))' <-> geometry 'Point(3 4 12)', 6);
+ round 
+-------
+    13
+(1 row)
+
+-- A geodetic pose and a geography, measured on the surface
+SELECT round(pose 'GeodPose(Point(0 0), 0)' <-> geography 'Point(1 0)', 3);
+   round    
+------------
+ 111319.491
+(1 row)
+
+SELECT round(geography 'Point(1 0)' <-> pose 'GeodPose(Point(0 0), 0)', 3);
+   round    
+------------
+ 111319.491
+(1 row)
+
+SELECT round(distance(pose 'GeodPose(Point(8 47 1500), 1, 0, 0, 0)', geography 'Point(8.5 47.2 0)'), 3);
+   round   
+-----------
+ 43989.739
+(1 row)
+
+SELECT round(tpose '[GeodPose(Point(0 0), 0)@2001-01-01, GeodPose(Point(2 0), 0)@2001-01-03]' <-> geography 'Point(1 1)', 3);
+                                                            round                                                            
+-----------------------------------------------------------------------------------------------------------------------------
+ [156899.568@Mon Jan 01 00:00:00 2001 PST, 110574.389@Tue Jan 02 00:00:00 2001 PST, 156899.568@Wed Jan 03 00:00:00 2001 PST]
+(1 row)
+
+SELECT round(tDistance(geography 'Point(1 1)', tpose '[GeodPose(Point(0 0), 0)@2001-01-01, GeodPose(Point(2 0), 0)@2001-01-03]'), 3);
+                                                            round                                                            
+-----------------------------------------------------------------------------------------------------------------------------
+ [156899.568@Mon Jan 01 00:00:00 2001 PST, 110574.389@Tue Jan 02 00:00:00 2001 PST, 156899.568@Wed Jan 03 00:00:00 2001 PST]
+(1 row)
+
+SELECT round(nearestApproachDistance(tpose '[GeodPose(Point(0 0), 0)@2001-01-01, GeodPose(Point(2 0), 0)@2001-01-03]', geography 'Point(1 1)'), 3);
+   round    
+------------
+ 110574.389
+(1 row)
+
+SELECT round(tpose '[GeodPose(Point(0 0), 0)@2001-01-01, GeodPose(Point(2 0), 0)@2001-01-03]' |=| geography 'Point(1 1)', 3);
+   round    
+------------
+ 110574.389
+(1 row)
+
+SELECT asText(nearestApproachInstant(tpose '[GeodPose(Point(0 0), 0)@2001-01-01, GeodPose(Point(2 0), 0)@2001-01-03]', geography 'Point(1 1)'), 3);
+                       astext                        
+-----------------------------------------------------
+ GeodPose(POINT(1 0),0)@Tue Jan 02 00:00:00 2001 PST
+(1 row)
+
+SELECT ST_AsText(shortestLine(tpose '[GeodPose(Point(0 0), 0)@2001-01-01, GeodPose(Point(2 0), 0)@2001-01-03]', geography 'Point(1 1)')::geometry, 3);
+      st_astext      
+---------------------
+ LINESTRING(1 0,1 1)
+(1 row)
+
+SELECT ST_AsText(shortestLine(tpose '[Pose(Point(0 0 0), 1, 0, 0, 0)@2001-01-01, Pose(Point(2 0 0), 1, 0, 0, 0)@2001-01-03]', geometry 'Point(1 3 4)'), 3);
+         st_astext          
+----------------------------
+ LINESTRING Z (1 0 0,1 3 4)
+(1 row)
+
+SELECT round(posechain 'PoseChain(GeodPose(Point(0 0), 0))' <-> geography 'Point(1 0)', 3);
+   round    
+------------
+ 111319.491
+(1 row)
+
+SELECT round(nearestApproachDistance(tposechain '[PoseChain(GeodPose(Point(0 0), 0))@2001-01-01, PoseChain(GeodPose(Point(2 0), 0))@2001-01-03]', geography 'Point(1 1)'), 3);
+   round    
+------------
+ 110574.389
+(1 row)
+
+-- A geodetic pose reads SRID 4326 where no SRID is stated, and a stated one holds
+SELECT srid(pose 'GeodPose(Point(0 0), 0)');
+ srid 
+------
+ 4326
+(1 row)
+
+SELECT srid(tpose 'GeodPose(Point(0 0), 0)@2001-01-01');
+ srid 
+------
+ 4326
+(1 row)
+
+SELECT srid(pose 'SRID=4979;GeodPose(Point(0 0 0), 1, 0, 0, 0)');
+ srid 
+------
+ 4979
+(1 row)
+
+SELECT srid(tpose 'SRID=4979;[GeodPose(Point(0 0 0), 1, 0, 0, 0)@2001-01-01]');
+ srid 
+------
+ 4979
+(1 row)
+
+SELECT srid(pose 'Pose(Point(0 0), 0)');
+ srid 
+------
+    0
+(1 row)
+
+-- The pose of a geography and the geography of a pose
+SELECT asText(geodpose(geography 'Point(1 2)', 0.5));
+          astext          
+--------------------------
+ GeodPose(POINT(1 2),0.5)
+(1 row)
+
+SELECT asText(geodpose(geography 'Point(1 2 3)', 1, 0, 0, 0));
+              astext               
+-----------------------------------
+ GeodPose(POINT Z (1 2 3),1,0,0,0)
+(1 row)
+
+SELECT asText(geodpose(geography 'Point(1 2 3)', yaw := 0, pitch := 0, roll := 0));
+              astext               
+-----------------------------------
+ GeodPose(POINT Z (1 2 3),1,0,0,0)
+(1 row)
+
+SELECT ST_AsEWKT(pose 'GeodPose(Point(1 2), 0.5)'::geography);
+      st_asewkt       
+----------------------
+ SRID=4326;POINT(1 2)
+(1 row)
+
+SELECT ST_AsEWKT(pose 'Pose(Point(1 2), 0.5)'::geography);
+      st_asewkt       
+----------------------
+ SRID=4326;POINT(1 2)
+(1 row)
+
+SELECT ST_AsEWKT(pose 'SRID=4326;Pose(Point(1 2 3), 1, 0, 0, 0)'::geography);
+       st_asewkt        
+------------------------
+ SRID=4326;POINT(1 2 3)
+(1 row)
+
+SELECT ST_AsEWKT(pose 'GeodPose(Point(1 2), 0.5)'::geometry);
+      st_asewkt       
+----------------------
+ SRID=4326;POINT(1 2)
+(1 row)
+
+SELECT ST_AsEWKT(pose 'Pose(Point(1 2), 0.5)'::geometry);
+ st_asewkt  
+------------
+ POINT(1 2)
+(1 row)
+
+SELECT pose 'GeodPose(Point(1 2), 0.5)'::geometry = geography(pose 'GeodPose(Point(1 2), 0.5)')::geometry;
+ ?column? 
+----------
+ t
+(1 row)
+
+SELECT asText(pose('Point(1 1)', -1.5));
+        astext         
+-----------------------
+ Pose(POINT(1 1),-1.5)
+(1 row)
+
+SELECT pose 'SRID=3857;Pose(Point(1 2), 0.5)'::geography;
+ERROR:  Only lon/lat coordinate systems are supported
+-- A planar pose and a geography, two SRIDs
+SELECT pose 'SRID=4326;Pose(Point(0 0), 0)' <-> geography 'SRID=4326;Point(1 0)';
+ERROR:  Operation on mixed planar and geodetic coordinates
+SELECT pose 'SRID=4979;GeodPose(Point(0 0 0), 1, 0, 0, 0)' <-> geography 'SRID=4326;Point(1 0)';
+ERROR:  Operation on mixed SRID
+SELECT round(pose 'SRID=4326;GeodPose(Point(0 0), 0)' <-> geometry 'SRID=4326;Point(1 0)', 6);
+ERROR:  Operation on mixed planar and geodetic coordinates
+SELECT round(nearestApproachDistance(tpose 'SRID=4326;GeodPose(Point(0 0), 0)@2001-01-01', geometry 'SRID=4326;Point(1 0)'), 6);
+ERROR:  Operation on mixed planar and geodetic coordinates
+SELECT round(pose 'SRID=4326;GeodPose(Point(0 0), 0)' |=| stbox 'SRID=4326;GEODSTBOX X((1,0),(1,0))', 3);
+   round    
+------------
+ 111319.491
+(1 row)
+
+SELECT round(nearestApproachDistance(tpose 'SRID=4326;GeodPose(Point(0 0), 0)@2001-01-01', stbox 'SRID=4326;GEODSTBOX X((1,0),(1,0))'), 3);
+   round    
+------------
+ 111319.491
+(1 row)
+
+SELECT asText(round(tpose 'SRID=4326;GeodPose(Point(0 0), 0)@2001-01-01' <-> pose 'SRID=4326;GeodPose(Point(1 0), 0)', 3));
+                 astext                  
+-----------------------------------------
+ 111319.491@Mon Jan 01 00:00:00 2001 PST
+(1 row)
+
+SELECT round(nearestApproachDistance(tpose 'Pose(Point(0 0 0), 1, 0, 0, 0)@2001-01-01', pose 'Pose(Point(3 4 12), 1, 0, 0, 0)'), 6);
+ round 
+-------
+    13
+(1 row)
+
+SELECT round(nearestApproachDistance(tpose 'SRID=4326;GeodPose(Point(0 0), 0)@2001-01-01', pose 'SRID=4326;GeodPose(Point(1 0), 0)'), 3);
+   round    
+------------
+ 111319.491
+(1 row)
+
+-- Empty geometry and NULL arguments
+SELECT round(geometry 'Point empty' <-> pose 'Pose(Point(4 0),0)', 6);
+ round 
+-------
+      
+(1 row)
+
+SELECT round(pose 'Pose(Point(4 0),0)' <-> geometry 'Point empty', 6);
+ round 
+-------
+      
+(1 row)
+
+SELECT NULL::geometry <-> pose 'Pose(Point(4 0),0)';
+ ?column? 
+----------
+         
+(1 row)
+
+\set VERBOSITY terse
+SELECT pose 'Pose(Point(4 0),0)' <-> NULL::stbox;
+ERROR:  operator does not exist: pose <-> stbox at character 34
+\set VERBOSITY default
+SELECT NULL::pose <-> pose 'Pose(Point(4 0),0)';
+ ?column? 
+----------
+         
+(1 row)
+
+-- Errors
+SELECT pose 'SRID=5676;Pose(Point(0 0),0)' <-> pose 'Pose(Point(3 4),0)';
+ERROR:  Operation on mixed SRID
+SELECT geometry 'SRID=5676;Point(1 0)' <-> pose 'Pose(Point(4 0),0)';
+ERROR:  Operation on mixed SRID
+-------------------------------------------------------------------------------
+-- tDistance
+-------------------------------------------------------------------------------
+SELECT round(tDistance(geometry 'Point(1 0)', tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]'), 6);
+                                              round                                               
+--------------------------------------------------------------------------------------------------
+ [1@Mon Jan 01 00:00:00 2001 PST, 0@Tue Jan 02 00:00:00 2001 PST, 3@Fri Jan 05 00:00:00 2001 PST]
+(1 row)
+
+SELECT round(tDistance(pose 'Pose(Point(1 0),0)', tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]'), 6);
+                                              round                                               
+--------------------------------------------------------------------------------------------------
+ [1@Mon Jan 01 00:00:00 2001 PST, 0@Tue Jan 02 00:00:00 2001 PST, 3@Fri Jan 05 00:00:00 2001 PST]
+(1 row)
+
+SELECT round(tDistance(tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]', geometry 'Point(1 0)'), 6);
+                                              round                                               
+--------------------------------------------------------------------------------------------------
+ [1@Mon Jan 01 00:00:00 2001 PST, 0@Tue Jan 02 00:00:00 2001 PST, 3@Fri Jan 05 00:00:00 2001 PST]
+(1 row)
+
+SELECT round(tDistance(tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]', pose 'Pose(Point(1 0),0)'), 6);
+                                              round                                               
+--------------------------------------------------------------------------------------------------
+ [1@Mon Jan 01 00:00:00 2001 PST, 0@Tue Jan 02 00:00:00 2001 PST, 3@Fri Jan 05 00:00:00 2001 PST]
+(1 row)
+
+SELECT round(tDistance(
+  tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]',
+  tpose '[Pose(Point(0 2),0)@2001-01-01, Pose(Point(4 2),0)@2001-01-05]'), 6);
+                              round                               
+------------------------------------------------------------------
+ [2@Mon Jan 01 00:00:00 2001 PST, 2@Fri Jan 05 00:00:00 2001 PST]
+(1 row)
+
+-------------------------------------------------------------------------------
+-- nearestApproachInstant
+-------------------------------------------------------------------------------
+SELECT asText(nearestApproachInstant(geometry 'Point(2 0)', tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]'));
+                     astext                      
+-------------------------------------------------
+ Pose(POINT(2 0),0)@Wed Jan 03 00:00:00 2001 PST
+(1 row)
+
+SELECT asText(nearestApproachInstant(pose 'Pose(Point(2 0),0)', tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]'));
+                     astext                      
+-------------------------------------------------
+ Pose(POINT(2 0),0)@Wed Jan 03 00:00:00 2001 PST
+(1 row)
+
+SELECT asText(nearestApproachInstant(tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]', geometry 'Point(2 0)'));
+                     astext                      
+-------------------------------------------------
+ Pose(POINT(2 0),0)@Wed Jan 03 00:00:00 2001 PST
+(1 row)
+
+SELECT asText(nearestApproachInstant(tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]', pose 'Pose(Point(2 0),0)'));
+                     astext                      
+-------------------------------------------------
+ Pose(POINT(2 0),0)@Wed Jan 03 00:00:00 2001 PST
+(1 row)
+
+SELECT asText(nearestApproachInstant(
+  tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]',
+  tpose '[Pose(Point(0 2),0)@2001-01-01, Pose(Point(4 2),0)@2001-01-05]'));
+                     astext                      
+-------------------------------------------------
+ Pose(POINT(0 0),0)@Mon Jan 01 00:00:00 2001 PST
+(1 row)
+
+-------------------------------------------------------------------------------
+-- nearestApproachDistance
+-------------------------------------------------------------------------------
+SELECT round(nearestApproachDistance(geometry 'Point(2 0)', tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]'), 6);
+ round 
+-------
+     0
+(1 row)
+
+SELECT round(nearestApproachDistance(stbox 'STBOX X((1,-1),(3,1))', tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]'), 6);
+ round 
+-------
+     0
+(1 row)
+
+SELECT round(nearestApproachDistance(pose 'Pose(Point(2 0),0)', tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]'), 6);
+ round 
+-------
+     0
+(1 row)
+
+SELECT round(nearestApproachDistance(tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]', geometry 'Point(2 0)'), 6);
+ round 
+-------
+     0
+(1 row)
+
+SELECT round(nearestApproachDistance(tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]', stbox 'STBOX X((1,-1),(3,1))'), 6);
+ round 
+-------
+     0
+(1 row)
+
+SELECT round(nearestApproachDistance(tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]', pose 'Pose(Point(2 0),0)'), 6);
+ round 
+-------
+     0
+(1 row)
+
+-- A box carrying a period measures the part of the temporal pose inside it
+SELECT round(nearestApproachDistance(tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]', stbox 'STBOX XT(((10,-1),(12,1)),[2001-01-01, 2001-01-03])'), 6);
+ round 
+-------
+     8
+(1 row)
+
+SELECT round(nearestApproachDistance(stbox 'STBOX XT(((10,-1),(12,1)),[2001-01-01, 2001-01-03])', tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]'), 6);
+ round 
+-------
+     8
+(1 row)
+
+-- The same box with no period measures the whole temporal pose
+SELECT round(nearestApproachDistance(tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]', stbox 'STBOX X((10,-1),(12,1))'), 6);
+ round 
+-------
+     6
+(1 row)
+
+-- No part of the temporal pose is inside the period
+SELECT round(nearestApproachDistance(tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]', stbox 'STBOX XT(((10,-1),(12,1)),[2001-02-01, 2001-02-02])'), 6);
+ round 
+-------
+      
+(1 row)
+
+SELECT round(nearestApproachDistance(
+  tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]',
+  tpose '[Pose(Point(0 2),0)@2001-01-01, Pose(Point(4 2),0)@2001-01-05]'), 6);
+ round 
+-------
+     2
+(1 row)
+
+-------------------------------------------------------------------------------
+-- shortestLine
+-------------------------------------------------------------------------------
+SELECT ST_AsText(shortestLine(geometry 'Point(2 0)', tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]'));
+      st_astext      
+---------------------
+ LINESTRING(2 0,2 0)
+(1 row)
+
+SELECT ST_AsText(shortestLine(pose 'Pose(Point(2 0),0)', tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]'));
+      st_astext      
+---------------------
+ LINESTRING(2 0,2 0)
+(1 row)
+
+SELECT ST_AsText(shortestLine(tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]', geometry 'Point(2 0)'));
+      st_astext      
+---------------------
+ LINESTRING(2 0,2 0)
+(1 row)
+
+SELECT ST_AsText(shortestLine(tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]', pose 'Pose(Point(2 0),0)'));
+      st_astext      
+---------------------
+ LINESTRING(2 0,2 0)
+(1 row)
+
+SELECT ST_AsText(shortestLine(
+  tpose '[Pose(Point(0 0),0)@2001-01-01, Pose(Point(4 0),0)@2001-01-05]',
+  tpose '[Pose(Point(0 2),0)@2001-01-01, Pose(Point(4 2),0)@2001-01-05]'));
+      st_astext      
+---------------------
+ LINESTRING(0 0,0 2)
+(1 row)
+
+-------------------------------------------------------------------------------
+-- Table queries
+-------------------------------------------------------------------------------
+SELECT COUNT(*) FROM tbl_tpose2d t1, tbl_tpose2d t2
+WHERE tDistance(t1.temp, t2.temp) IS NOT NULL LIMIT 10;
+ count 
+-------
+   104
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tpose2d t1, tbl_tpose2d t2
+WHERE nearestApproachInstant(t1.temp, t2.temp) IS NOT NULL LIMIT 10;
+ count 
+-------
+   104
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tpose2d t1, tbl_tpose2d t2
+WHERE nearestApproachDistance(t1.temp, t2.temp) IS NOT NULL LIMIT 10;
+ count 
+-------
+   104
+(1 row)
+
+SELECT COUNT(*) FROM tbl_tpose2d t1, tbl_tpose2d t2
+WHERE shortestLine(t1.temp, t2.temp) IS NOT NULL LIMIT 10;
+ count 
+-------
+   104
+(1 row)
+
+-------------------------------------------------------------------------------

@@ -1134,7 +1134,7 @@ node_search(const RTree *rtree, const RTreeNode *node, IndexSearchOp op,
       if (leaf_consistent(rtree, RTREE_NODE_BBOX_N(node, i), query, op))
       {
         int64 id = node->ids[i];
-        meos_array_add(result, &id);
+        meos_array_add_intl(result, &id);
       }
     }
     else
@@ -1188,7 +1188,7 @@ node_search_overlaps_stbox(const RTreeNode *node, const STBox *query, bool x,
     if (leaf)
     {
       int64 id = node->ids[i];
-      meos_array_add(result, &id);
+      meos_array_add_intl(result, &id);
     }
     else
       node_search_overlaps_stbox(node->nodes[i], query, x, z, t, result);
@@ -1243,7 +1243,7 @@ node_search_contain_stbox(const RTreeNode *node, const STBox *query,
           stbox_contains_axes(query, key, x, z, t))
       {
         int64 id = node->ids[i];
-        meos_array_add(result, &id);
+        meos_array_add_intl(result, &id);
       }
     }
     else if (contains ? stbox_contains_axes(key, query, x, z, t) :
@@ -1314,7 +1314,7 @@ node_search_tbox(const RTreeNode *node, const TBox *query, IndexSearchOp op,
             tbox_contains_axes(query, key, x, t)))
       {
         int64 id = node->ids[i];
-        meos_array_add(result, &id);
+        meos_array_add_intl(result, &id);
       }
     }
     else if ((op == INDEX_CONTAINS) ? tbox_contains_axes(key, query, x, t) :
@@ -1372,8 +1372,8 @@ node_join(const RTree *rtree1, const RTreeNode *node1, const void *box1,
         {
           int64 id1 = node1->ids[i];
           int64 id2 = node2->ids[j];
-          meos_array_add(result, &id1);
-          meos_array_add(result, &id2);
+          meos_array_add_intl(result, &id1);
+          meos_array_add_intl(result, &id2);
         }
       }
     }
@@ -1893,32 +1893,32 @@ rtree_part_load(RTree *rtree, const void *boxes, const int64 *ids, int count)
  * is found the id will be returned. The bounding box will be copied into the
  * RTRee.
  * @param[in] rtree The RTree previously initialized
- * @param[in] box The bounding box to be inserted
+ * @param[in] bbox The bounding box to be inserted
  * @param[in] id The id of the box being inserted
  */
 bool
-rtree_insert(RTree *rtree, void *box, int64 id)
+rtree_insert(RTree *rtree, void *bbox, int64 id)
 {
   /* Ensure the validity of the arguments */
-  if (! ensure_not_null((void *) rtree) || ! ensure_not_null((void *) box))
+  if (! ensure_not_null((void *) rtree) || ! ensure_not_null((void *) bbox))
     return false;
 
-  rtree = rtree_part(rtree, box);
+  rtree = rtree_part(rtree, bbox);
   while (1)
   {
     if (! rtree->root)
     {
       RTreeNode *new_root = node_make(RTREE_LEAF, rtree->bboxsize);
       if (rtree->dims < 0)
-        rtree_set_axes(rtree, box);
+        rtree_set_axes(rtree, bbox);
       rtree->root = new_root;
-      memcpy(rtree->box, box, rtree->bboxsize);
+      memcpy(rtree->box, bbox, rtree->bboxsize);
     }
     bool split = false;
-    node_insert(rtree, &rtree->box, rtree->root, box, id, &split);
+    node_insert(rtree, &rtree->box, rtree->root, bbox, id, &split);
     if (! split)
     {
-      rtree->bbox_expand(box, &rtree->box);
+      rtree->bbox_expand(bbox, &rtree->box);
       return true;
     }
     RTreeNode *new_root = node_make(RTREE_INNER, rtree->bboxsize);
@@ -2075,7 +2075,7 @@ rtree_join(const RTree *rtree1, const RTree *rtree2, IndexSearchOp op,
       if (part1->root && part2->root)
         node_join(part1, part1->root, NULL, part2, part2->root, NULL, op,
           result);
-  return meos_array_count(result) / 2;
+  return meos_array_count_intl(result) / 2;
 }
 
 /**
@@ -2267,7 +2267,7 @@ rtree_search_temporal_dedup(const RTree *rtree, IndexSearchOp op,
     for (int j = 0; j < nhits; j++)
     {
       int64 id = INDEX_RESULT_ID_N(hits, j);
-      meos_array_add(raw, &id);
+      meos_array_add_intl(raw, &id);
     }
   }
   pfree(boxes);
@@ -2278,7 +2278,7 @@ rtree_search_temporal_dedup(const RTree *rtree, IndexSearchOp op,
    * caller's own row identifier, so a set sized to the largest id allocates in
    * proportion to a value the caller chooses and reaches gigabytes on an
    * ordinary sparse id space. */
-  int nraw = meos_array_count(raw);
+  int nraw = meos_array_count_intl(raw);
   if (nraw > 0)
   {
     int64 *ids = palloc((size_t) nraw * sizeof(int64));
@@ -2287,11 +2287,11 @@ rtree_search_temporal_dedup(const RTree *rtree, IndexSearchOp op,
     qsort(ids, (size_t) nraw, sizeof(int64), rtree_id_cmp);
     for (int i = 0; i < nraw; i++)
       if (i == 0 || ids[i] != ids[i - 1])
-        meos_array_add(result, &ids[i]);
+        meos_array_add_intl(result, &ids[i]);
     pfree(ids);
   }
   meos_array_destroy(raw);
-  return meos_array_count(result);
+  return meos_array_count_intl(result);
 }
 
 /*****************************************************************************
@@ -2320,7 +2320,7 @@ rtree_search_temporal_dedup(const RTree *rtree, IndexSearchOp op,
  * spatiotemporal boxes the distance is spatial and, when both boxes carry a
  * time dimension, infinite if their time extents are disjoint (mirroring
  * #nad_stbox_stbox); for temporal boxes the same holds through
- * #nad_tbox_tbox; for spans it is the one-dimensional gap.
+ * #nad_tbox_tbox_intl; for spans it is the one-dimensional gap.
  * @param[in] rtree The RTree providing the box type
  * @param[in] query,box Bounding boxes of type @p rtree->bboxtype
  */
@@ -2328,7 +2328,7 @@ static double
 rtree_bbox_distance(const RTree *rtree, const void *query, const void *box)
 {
   if (rtree->bboxtype == T_TBOX)
-    return distance_double(nad_tbox_tbox((const TBox *) query,
+    return distance_double(nad_tbox_tbox_intl((const TBox *) query,
       (const TBox *) box), ((const TBox *) query)->span.basetype);
   /* An index orders a box whose distance raises an error last, as it orders
    * a box sharing no time with the query, whose distance is DBL_MAX.
@@ -2462,7 +2462,8 @@ nn_heap_pop(RTreeNNCursor *cursor)
  *
  * As for #rtree_search, the query box is validated here, at the entry point,
  * so that every distance the traversal computes can assume it.
- * @param[in] rtree The RTree to query
+ * @param[in] rtree The RTree to query, which the cursor reads until it is
+ * closed @borrowed
  * @param[in] query The query bounding box of type @p rtree->bboxtype and of
  * the SRID the tree holds
  * @return A cursor to be freed with #rtree_nn_cursor_close
@@ -2568,7 +2569,7 @@ rtree_nn_cursor_next(RTreeNNCursor *cursor, int64 *id_out, double *dist_out)
 /**
  * @ingroup meos_temporal_box_index
  * @brief Close a nearest-neighbour cursor and free its resources
- * @param[in] cursor The cursor to close; @p NULL is ignored @nullable
+ * @param[in] cursor The cursor to close; @p NULL is ignored @nullable @freed
  */
 void
 rtree_nn_cursor_close(RTreeNNCursor *cursor)
@@ -2704,7 +2705,7 @@ rtree_height(const RTree *rtree)
 /**
  * @ingroup meos_temporal_box_index
  * @brief Frees an RTree
- * @param[in] rtree The RTree to free
+ * @param[in] rtree The RTree to free @freed
  */
 void
 rtree_free(RTree *rtree)

@@ -18,7 +18,9 @@
 > `manifest.d/accessor_families.yaml`), loaded and merged by `generate.py`'s
 > `load_manifest()`. **Three machine checks** keep this map honest: `--coverage`
 > (every `.in.sql` under `mobilitydb/sql/` is either GOVERNED or listed in
-> `coverage_exceptions.txt`; the exception list is a ratchet that may only shrink).
+> `coverage_exceptions.txt`; the exception list is a ratchet that may only shrink, apart from
+> the deprecated aliases of the 1.3 names, `048_temporal_deprecated`, `079_tgeo_deprecated`
+> and `324_tnpoint_deprecated`, listed apart and removed in MobilityDB 1.5).
 > ⛔ Governed is wider than NAMED: a `*_families` entry names its path in `file:`,
 > while a `subtypes:` entry names none and emit mode DERIVES the path from the
 > entry's bin plus the behaviour's offset. `manifest_files()` therefore runs that
@@ -84,7 +86,8 @@ Temporal<T>              temporal_type      = ALL temporal types
   | where the SRID lives | families | `SRID` | `setSRID` | `transform` |
   |---|---|---|---|---|
   | stored in the value | tgeo, tcbuffer, tpose, tposechain | ✓ | ✓ | ✓ |
-  | inherited from a table | tnpoint (`ways`), tpcpoint/tpcpatch (`pointcloud_schemas`) | ✓ | — | — |
+  | inherited from a table | tnpoint (`ways`) | ✓ | — | — |
+  | inherited from the schema of a pcid | tpcpoint/tpcpatch (`pointcloud_schemas`) | ✓ | — | `transform(·, pcid integer)` |
   | imposed by the specification | th3index, tquadbin, ts2cell | — | — | — |
 
   ⭐ **The pointcloud table is `pointcloud_schemas`, stated in SQL.** `mobilitydb/sql/pointcloud/399_pointcloud_schemas.in.sql`
@@ -96,7 +99,9 @@ Temporal<T>              temporal_type      = ALL temporal types
 
   ⛔ So an absent `setSRID`/`transform` is the PROPERTY of an inherited or imposed reference
   system, never a parity gap: nothing per value can be set or transformed when the value
-  holds its SRID by reference. `th3index`/`tquadbin`/`ts2cell` declare NONE of the three and are
+  holds its SRID by reference. A point cloud value holds a pcid, so it is moved into the schema
+  of another pcid, which states the target SRID: `transform(·, pcid integer)` reprojects into it,
+  and no `transform(·, srid integer)` exists for it. `th3index`/`tquadbin`/`ts2cell` declare NONE of the three and are
   members, which is what shows membership carries no obligation.
 - **`posechain`** is a base type carrying a nested chain of reference frames.
   Its own surface is `550_posechain.in.sql` and its set type is
@@ -124,8 +129,8 @@ Temporal<T>              temporal_type      = ALL temporal types
   sharing their outermost frame.
   Its distance is the one of the temporal pose its composition gives:
   `560_tposechain_distance.in.sql` is written by the `distance` template, as
-  `110_tpose_distance.in.sql` is, and `566_tposechain_indexes.in.sql` by the
-  `indexes` template, with the classes of `posechainset`. Its ever/always
+  `110_tpose_distance.in.sql` is, and `572_tposechain_gist.in.sql` and
+  `573_tposechain_spgist.in.sql` by the `gist` and `spgist` templates, with the classes of `posechainset`. Its ever/always
   spatial relationships are those of the temporal geometry point of its composed
   pose: `562_tposechain_spatialrels.in.sql` is written by the `spatialrels`
   template, as `320_tnpoint_spatialrels.in.sql` is, its ever intersects and
@@ -191,34 +196,45 @@ into CI (`check-codegen.yml`, `--validate`/`--check`). It has **two output modes
   region of the stanza's `file` (`templates/boxbox.c.tmpl`): the topological
   operations of `manifest.d/boxtopops.yaml`, then the position operations of its
   axes, and per span side of the stanza those of the side and the box in either
-  order, the position ones on the side's axes. `tbox` writes the 49 wrappers of
-  `tbox.c` (the box with itself, a number span and a timestamptz span), `stbox` the
-  21 of `stbox.c` and `tpcbox` the 21 of `tpcbox.c`. The SQL functions and
+  order, the position ones on the side's axes. `tbox` writes the 67 wrappers of
+  `tbox.c` (the box with itself, a number span, a timestamptz span and a timestamptz span
+  set), `stbox` the 57 of `stbox.c` (the box with itself, a timestamptz span and a
+  timestamptz span set) and `tpcbox` the 21 of `tpcbox.c`. The SQL functions and
   operators over them are a region of the stanza's `sqlfile`
-  (`templates/boxbox.sql.tmpl`): the 85 of `021_tbox`, the 21 of `051_stbox` and
+  (`templates/boxbox.sql.tmpl`): the 107 of `021_tbox`, the 61 of `051_stbox` and
   the 21 of `410_tpcbox`, a number span side declared over `intspan`,
-  `bigintspan` and `floatspan`. A box type with a `tempsql:` stanza has the SQL of
+  `bigintspan` and `floatspan`; a box type with a timestamptz span side adds after
+  its topological functions the four of `templates/timedist.sql.tmpl`, its time
+  distance to a timestamptz span and span set in both orders, with no operator,
+  since `<->` with a temporal operand is the temporal distance. A box type with a `tempsql:` stanza has the SQL of
   its temporal-by-box topological wrappers in a region of the stanza's `file`
   (`templates/tempbox.sql.tmpl`): per temporal type of `temps:`, per operation of
   `boxtopops.yaml` and per group of `groups:`, the functions over the group's
   `[left, right, C suffix, axes]` pairs and then their operators; and the SQL of
   its position wrappers in a region of its `posfile`: per temporal type and per
   pair, the functions of the position operations of `boxposops.yaml` on the
-  pair's axes and then their operators. `tstzspan` writes the 60 statements of
-  `tbool` and `ttext` in `033_temporal_topops` and their 48 in
-  `034_temporal_posops`, `tbox` the 210 of `tint`, `tbigint` and `tfloat` in
-  `033_temporal_topops` and their 240 in `034_temporal_posops`. A box bounding
+  pair's axes and then their operators; a temporal type the stanza pairs with a
+  timestamptz span ends with the four functions of `templates/timedist.sql.tmpl`.
+  `tstzspan` writes the 108 statements of
+  `tbool` and `ttext` in `033_temporal_topops` and their 80 in
+  `034_temporal_posops`, `tbox` the 282 of `tint`, `tbigint` and `tfloat` in
+  `033_temporal_topops` and their 288 in `034_temporal_posops`. A box type naming a
+  `spanset:` (`tstzspan` names `tstzspanset`) writes beside each pair holding the
+  box the pair holding the span set in its place, and its `spansetside:` states
+  the C wrappers of the span set side, answered on the span bounding the span
+  set (`boxop_temporal_tstzspanset`); the ever and always overlaps of its
+  temporal types and their index operator classes take the span set as well. A box bounding
   temporal types whose SQL lives in several files states a list of stanzas:
-  `tstzspan` adds the 30 statements of `tjsonb` in `460_tjsonb_topops` and its
-  24 in `462_tjsonb_posops`, its `opnames` naming contains and contained `#@>`
+  `tstzspan` adds the 54 statements of `tjsonb` in `460_tjsonb_topops` and its
+  40 in `462_tjsonb_posops`, its `opnames` naming contains and contained `#@>`
   and `<@#`, the operators `meos_catalog.h` gives JSON. `stbox` states two
-  stanzas over its time span, its box and the temporal type itself: the 100
-  statements of `tgeometry` and `tgeography` in `061_tgeo_topops` and their 152
-  in `062_tgeo_posops`, and the 100 of `tgeompoint` and `tgeogpoint` in
-  `061_tpoint_topops` and their 152 in `062_tpoint_posops`; a temporal type's
+  stanzas over its time span, its box and the temporal type itself: the 148
+  statements of `tgeometry` and `tgeography` in `061_tgeo_topops` and their 184
+  in `062_tgeo_posops`, and the 148 of `tgeompoint` and `tgeogpoint` in
+  `061_tpoint_topops` and their 184 in `062_tpoint_posops`; a temporal type's
   `axes` keeps of each pair the axes it lists, the geodetic types `[t]`. `tpcbox`
-  states one over its time span, its box and the temporal type itself: the 100
-  statements of `tpcpoint` and `tpcpatch` in `436_tpc_topops` and their 224 in
+  states one over its time span, its box and the temporal type itself: the 148
+  statements of `tpcpoint` and `tpcpatch` in `436_tpc_topops` and their 256 in
   `437_tpc_posops`. A box type naming a
   `nadfile:` has its nearest approach distance wrappers
   there (`templates/nadops.c.tmpl`): the base value of its `nadbase:` by the
@@ -292,6 +308,103 @@ into CI (`check-codegen.yml`, `--validate`/`--check`). It has **two output modes
   spatiotemporal boxes. The median centroid of the quad-tree pick-split and the
   compress functions stay beside the region, written by hand, since they read
   the fields of the box and the temporal types of the family.
+  The box splitters of a temporal family -- the boxes of the instants or
+  segments of a value, those of `n` boxes and those of `n` instants or segments
+  each, at the instant, sequence, sequence set and temporal levels -- take
+  their bodies from the `boxsplit:` axis (`manifest.d/boxsplit.yaml`): each row
+  renders `templates/boxsplit.c.tmpl` into the region between its
+  `GENERATED-BOXSPLIT-BEGIN/END` markers in `temporal_boxops.c` (`temporal`,
+  `tnumber`), `tgeo_boxops.c`, `trgeo_boxops.c` and `tpc_boxops.c`. A row
+  states its box type and the prefixes of its functions, its validation and
+  its doxygen groups, and three primitives the template calls: the box of an
+  instant, the box of the segments between two instants of a sequence and
+  the box of a whole sequence. A row whose boxes read a value of the whole
+  temporal value threads it through every function as a context, as the
+  reference geometry of a temporal rigid geometry. Every box a splitter
+  returns lies within the bounding box of its value, bound inclusivity
+  included. The same rows render the merge twins of the public splitters,
+  `merge_n` and `merge_each_n`, which hand the boxes of the instants or
+  segments to `bbox_merge_n` and `bbox_merge_each_n` with the box type, the
+  function growing a box and the size function the row states, and
+  `merge_query`, which validates the query box of the subject's own box type
+  through the row's `QVALID` call and hands the boxes to `bbox_merge_query`
+  with the size of a box for that query, the row's `MQSIZE`; a point cloud
+  box merges through those of the spatiotemporal box it begins with.
+  Each public splitter and merge has its internal twin `<bare>_intl`, defined
+  directly above it, which an index calls: it asserts what the public one
+  tests.
+  The multi-entry operator classes of the extension `mobilitydb_mest` (the
+  access methods `mgist` and `mspgist` of the extension mest) are generated
+  for every partner of a box type stating `mestsplits` in `boxtypes.yaml` and
+  every subtype stating its own: one class per tree (R-tree, quad-tree, k-d
+  tree) and per split, written into `mobilitydb/mest/<family>/`, the file
+  cloning the GiST or SP-GiST file of the type (`render_mestopclass`,
+  `render_mestfile`, `templates/mestfile.sql.tmpl`, the functions every class
+  takes in `templates/mestcommon.sql.tmpl`). A class keys a value by the boxes
+  of its pieces, and holds the members of the GiST or SP-GiST class of its
+  type that a value answers when every key answers it (`MEST_STRATEGIES`: the
+  position operators, contained by, the same box, the nearest approach
+  distance, the ever and always overlaps). A class whose box carries flags
+  (`MEST_WHOLE_BOXES`: a tbox, an stbox, a tpcbox) also keys the box of the
+  whole value, flagged as a structure of its own (`mest_keys_whole`), and
+  holds the members that key answers (`MEST_WHOLE_STRATEGIES`: overlaps,
+  contains, adjacent, and the same box, which it answers exactly); a class of
+  a temporal value keyed by spans keys the pieces alone, which answer the same
+  box as contained by. The extraction methods of
+  the splits come from `templates/boxmest.c.tmpl` into the
+  `GENERATED-BOXMEST-BEGIN/END` regions of the `mestfile` a row of
+  `boxsplit.yaml` names, the `{KEYS}` slot naming `mest_keys` or
+  `mest_keys_whole` by the box, and the consistent methods, twins of those of
+  the type rechecking every leaf, from `templates/mestconsistent.c.tmpl` into
+  the `GENERATED-MESTCONSISTENT` region of the multi-entry file of the family
+  defining each original; the twin of a box carrying flags keeps the
+  template's `TIER` block, where a key answers only the strategies of its own
+  tier (`mest_key_answers`), and the twin of a span its `PIECES` block, which
+  reads the same span as contained by (`mest_pieces_scankeys`), as the inner
+  consistent twins of the SP-GiST classes of a span do
+  (`mest_inner_consistent`). The tier of every strategy is stated once in
+  `manifest.d/meststrategies.yaml`, from which the generator derives
+  `MEST_STRATEGIES`, `MEST_WHOLE_STRATEGIES` and `MEST_VALUE_STRATEGIES` and
+  renders `mest_key_answers` and `mest_pieces_strategy`
+  (`templates/mesttiers.c.tmpl`, the `GENERATED-MESTTIERS` region of
+  `temporal_mest.c`).
+  The multi-entry classes of the sets and span sets come from their GiST and
+  SP-GiST classes (`MEST_VALUE_FILES`, `render_valuemestfile`), into
+  `mobilitydb/mest/temporal/012_spanset_m*.in.sql` and `013_set_m*.in.sql`,
+  which load first and so declare the twins of the span the later files take:
+  a class per class and per split (`MEST_VALUE_SPLITS`), keyed by the spans of
+  the elements or the components of a value and by its extent, flagged
+  `MEOS_FLAG_WHOLE` (`Set_mest_*split`, `Spanset_mest_*split`,
+  `mest_span_keys_whole`), holding the members of `MEST_VALUE_STRATEGIES` its
+  class holds, the distance included, which the manifest states as answered by
+  the extent (`values: whole`). An ordered scan reads the key of the extent
+  alone and a scan that is not ordered the keys of the pieces alone
+  (`mest_span_key_answers`), whose twins answer the contains as the overlaps
+  and the equals as contained by (`mest_pieces_strategy`); the distance twin
+  (`mest_distance`, the `GIST-DISTANCE` chunk of the template) places a key of
+  the pieces at the maximum distance, and the union, penalty, picksplit and
+  same methods of mgist and the choose and picksplit methods of mspgist are
+  twins of the span methods keeping the keys of the extents and of the pieces
+  in subtrees of their own (`mest_structure`, `Span_mgist_union` and its
+  siblings in `temporal_mest.c`). `render_valuemesttest` writes their tests,
+  `mobilitydb/test/mest/sql/01[23]_<type>_mest_tbl.sql`, the distance rows
+  reading the nearest values with and without a qual.
+  `render_tpcmesttest` writes the multi-entry test of the temporal point
+  clouds, `mobilitydb/test/mest/sql/439_tpc_mest_tbl.sql`: every class of
+  `tpcpoint` and `tpcpatch` (`MEST_TPC_FILES`) answering the members of the
+  class of the segment split of the R-tree with a right argument of a fixture.
+  `render_mestcontroltest` writes the control of these tests,
+  `mobilitydb/test/mest/sql/000_mest_control_tbl.sql`: for one type of each kind
+  of key (`MEST_CONTROL_TYPES`: tbool, tgeompoint, intspanset), the class of its
+  segment split and a control class, the same class whose consistent method is
+  that of the single-entry class, which reads a key as the whole value; with the
+  template and the comparison of every multi-entry test, the class answers as
+  the scan and the control does not, so the comparison is shown to notice a
+  class answering wrongly.
+  `templates/mestindextest.sql.tmpl` writes the multi-entry test of each index
+  test, `mobilitydb/test/mest/sql/<nnn>_<temp>_mest[3d]_tbl.sql`, one column
+  per tree and split; an index test states per dimension the tile its
+  fixtures take (`mesttiles`).
   The index operator classes of a box type are the regions between its
   `GENERATED-BOXOPCLASS-BEGIN/END` markers, one per class of its `opclasses:`
   stanza in `boxtypes.yaml` (`templates/boxopclass.sql.tmpl`): every strategy of
@@ -303,7 +416,7 @@ into CI (`check-codegen.yml`, `--validate`/`--check`). It has **two output modes
   `074_tpoint_spgist`, and `tpcbox` its three in `439_tpc_gist` and
   `440_tpc_spgist`, its SP-GiST classes over the functions of `stbox`.
   A family a build can leave out adds its temporal type to the classes of
-  `stbox` in its own index file: the `{BOXMEMBERS}` token of the `indexes`,
+  `stbox` in its own index file: the `{BOXMEMBERS}` token of the
   `gist` and `spgist` templates writes, by `render_boxmembers`, one
   `ALTER OPERATOR FAMILY` per class of the file's access method, carrying every
   strategy whose axis the subtype's `boxmembers:` lists in `subtypes.yaml`
@@ -324,7 +437,7 @@ No manifest entry carries a comment block of its own. The three cell index famil
 state their `details` once, through a YAML anchor on the first of them.
 
 **A `positions:` entry only means a slot is reserved** (`manifest.d/positions.yaml`:
-compops, spatialfuncs, topops, posops, distance, aggfuncs, spatialrels, indexes,
+compops, spatialfuncs, topops, posops, distance, aggfuncs, spatialrels,
 gist, spgist). **A behaviour is *generated* for a given family only if the family
 lists it in its `subtypes:` entry's `files:`** (`manifest.d/subtypes.yaml`) **and a
 matching `templates/<behaviour>.sql.tmpl` exists** — or, for `aggfuncs`, if the
@@ -341,7 +454,12 @@ no subtype currently routes `aggfuncs` through the `subtypes:` track. Live templ
 | indextrees (C) | `rtree_create.c.tmpl` + `sptree_create.c.tmpl` | **GENERATED** (the constructors of the in-memory trees, one per box type) |
 | boxgist (C) | `boxgist.c.tmpl` | **GENERATED** (the GiST support functions of `tbox`, `stbox` and `tpcbox`, one set per box type) |
 | boxspgist (C) | `boxspgist.c.tmpl` | **GENERATED** (the SP-GiST support functions of `tbox` and `stbox`, one set per box type; `tpcbox` is indexed by those of `stbox`) |
-| gist / spgist / indexes | `gist/spgist/indexes.sql.tmpl` | **GENERATED** (index infra) — the three templates write the family's operator classes through the `{TEMPOPCLASS_RTREE}`, `{TEMPOPCLASS_QUADTREE}` and `{TEMPOPCLASS_KDTREE}` tokens, which `render_tempopclass` fills from `boxstrategies.yaml` with every strategy whose axis the family's `boxmembers:` lists, the Z-axis strategies 32-35 included when it lists `z`, and with its `distwith:` types on the nearest approach distance. `indexes.sql.tmpl` also declares the family's own consistent and distance support functions, `{TEMP}_gist_consistent` and `{TEMP}_gist_distance`, each over the implementation the spatiotemporal families share. Both it and `gist.sql.tmpl` carry `FUNCTION 11 stbox_gist_sortsupport(internal)`, so an opclass a family is born with builds its index by sorting the entries rather than inserting them one at a time. Under the additive flag `setindex` the three templates also write the GiST and SP-GiST classes of the family's set of base values, keyed by the `stbox` the set stores and rechecked on the set, in the temporal type's index file, since a set file's end belongs to its whole-file generated regions; `setmetric` adds the `<->` ordering operator where the set has a distance |
+| boxsplit (C) | `boxsplit.c.tmpl` | **GENERATED** (the box splitters of `temporal`, `tnumber`, `tgeo`, `trgeometry` and `tpointcloud` and their merge twins, one set per row) |
+| boxmest (C) | `boxmest.c.tmpl` | **GENERATED** (the multi-entry extraction methods of each split of a box splitter row, in its `mestfile`) |
+| mestconsistent (C) | `mestconsistent.c.tmpl` | **GENERATED** (the consistent twins of the multi-entry classes, rechecking every leaf, in the multi-entry file of each family) |
+| mest classes | `mestfile.sql.tmpl` + `mestcommon.sql.tmpl` | **GENERATED** (the multi-entry classes of the extension `mobilitydb_mest`, one per tree and split) |
+| mest tests | `mestindextest.sql.tmpl` | **GENERATED** (one multi-entry test per index test and dimension, a column per tree and split) |
+| gist / spgist | `gist/spgist.sql.tmpl` | **GENERATED** (index infra) — the two templates write the family's operator classes through the `{TEMPOPCLASS_RTREE}`, `{TEMPOPCLASS_QUADTREE}` and `{TEMPOPCLASS_KDTREE}` tokens, which `render_tempopclass` fills from `boxstrategies.yaml` with every strategy whose axis the family's `boxmembers:` lists, the Z-axis strategies 32-35 included when it lists `z`, and with its `distwith:` types on the nearest approach distance. `gist.sql.tmpl` also declares the family's own consistent support function, `{TEMP}_gist_consistent`, and, under the flag `knn` that `render` reads from the axes of the class (a `dist` axis in `boxmembers:`), its distance support function `{TEMP}_gist_distance`, each over the implementation the spatiotemporal families share; it carries `FUNCTION 11 stbox_gist_sortsupport(internal)`, so an opclass a family is born with builds its index by sorting the entries rather than inserting them one at a time. Under the additive flag `setindex` the two templates also write the GiST and SP-GiST classes of the family's set of base values, keyed by the `stbox` the set stores and rechecked on the set, in the temporal type's index file, since a set file's end belongs to its whole-file generated regions; `setmetric` adds the `<->` ordering operator where the set has a distance |
 | aggfuncs | `aggregates.sql.tmpl` | **GENERATED** — whole-file per family via the separate `aggregate_families` axis (§4b), not the `subtypes:` track |
 | spatialfuncs | — | reserved position, **HAND** |
 | distance | `distance.sql.tmpl` | **GENERATED** for `tpose` (`110_tpose_distance`) and `tposechain` (`560_tposechain_distance`); the temporal numbers' `036_tnumber_distance` the temporal geometries' `064_tgeo_distance`, the temporal points' `064_tpoint_distance`, the temporal rigid geometries' `164_trgeo_distance`, the temporal circular buffers' `210_tcbuffer_distance`, the temporal network points' `312_tnpoint_distance`, the temporal point clouds' `438_tpc_distance` and the temporal point cloud points' `447_tpcpoint_distance` are generated by the `distance_families` axis (§7); every other family's distance file is hand-written |
@@ -355,6 +473,15 @@ under which `posops.sql.tmpl` declares the Z operators; the operator classes car
 strategies 32-35 keeps those predicates as a FILTER: the operator resolves, the plan never
 uses the index, and nothing errors — so the omission is invisible without reading `pg_amop`.
 
+**The ever and always overlaps are the `ever` axis, strategies 36 (`?&&`) and 37 (`%&&`), and no
+`boxmembers:` or partner lists it.** `_ever_overlaps_box` in `generate.py` derives it from the
+comparison surface: a temporal type whose `compops_families` entry or subtype states `overlaps`
+carries both strategies against the box it declares them with, in its own classes
+(`render_tempopclass`), in the classes of that box (`render_boxopclass`) and in the members a
+family adds to the classes of `stbox` (`render_boxmembers`). The index answers them as `&&` on the
+boxes, lossily, and the operator rechecks every row; `index_strategy_op` maps both to
+`INDEX_OVERLAPS`. The form of two temporal values has no strategy and stays a filter.
+
 **The operator classes of the temporal geometries, points and point clouds** are the
 `GENERATED-TEMPOPCLASS` regions of `073_tgeo_gist`, `074_tgeo_spgist`, `073_tpoint_gist`,
 `074_tpoint_spgist`, `439_tpc_gist` and `440_tpc_spgist`, one per class of each partner of
@@ -364,12 +491,42 @@ states the support functions their classes share.
 
 **The operator classes of the temporal numbers, booleans, texts and JSONB values** are the
 `GENERATED-TEMPOPCLASS` regions of `043_temporal_gist`, `044_temporal_spgist` and
-`466_tjsonb_indexes`, written the same way from the partners of `tbox` and `tstzspan`. A
+`466_tjsonb_gist` and `467_tjsonb_spgist`, written the same way from the partners of `tbox` and `tstzspan`. A
 temporal number's classes also take its `valspan` (`intspan`, `bigintspan`, `floatspan`) on
 every strategy but the time ones; a type the time span bounds alone carries the topological and
 time strategies against the span and itself, and `opnames` gives `tjsonb` its `#@>` and `<@#`,
 since `@>` and `<@` state the containment of its JSONB values. No temporal type's index
 operator class is written by hand.
+
+**The index tests of the temporal types are generated from the same classes**
+(`manifest.d/indextests.yaml`, `render_indextest`, `templates/indextest.sql.tmpl`). The rows of
+a test are the members of the R-tree class of its type, read by `_indextest_class` from the
+partner of its box as the class itself is written, or from `render_family_tempopclass` over the
+`stbox`: each operator with each right argument it declares, the commutated form against a
+period or a box through the `comm` of `boxtopops.yaml` and `boxposops.yaml` (renamed back
+through the type's `opnames`), the nearest-approach distances where the class orders by one, and
+the ever and always overlaps. Under each of the GiST, quad-tree and k-d tree indexes every row
+answers what the scan gives, from a plan that probes the index. A type keyed by an `stbox` takes
+`templates/indextest_tables.sql.tmpl`, a type keyed by its period
+`templates/indextest_tables_span.sql.tmpl`, the same tables without the boxes of space, and a
+temporal number keyed by a `tbox` `templates/indextest_tables_tbox.sql.tmpl`, its boxes of values
+alone and the spans of its values (`valspan`) in place of those of space; a family
+with values in two and three dimensions has one test per dimension
+(`<nnn>_<fam>_indexes_tbl` and `<nnn>_<fam>_indexes3d_tbl`), and a family of several types one
+test per type at the number of the family (`044_tbool`, `044_ttext`, `044_tint`, `044_tfloat`,
+as `074_tgeompoint` and `074_tgeometry`). Generated: tgeompoint, tgeogpoint, tgeometry and
+tgeography (2D and 3D), tcbuffer, tpose (2D and 3D), trgeometry (2D and 3D), tnpoint, th3index,
+tquadbin, ts2cell, tposechain, tjsonb, tbool, ttext, tint, tbigint and tfloat.
+The counts of th3index hold because every build
+reads the one H3 release MobilityDB supports (`H3_REQUIRED_VERSION`), on whose vertices the box
+of a cell is read. Written by hand: `074_tgeo` and `074_tpoint`, which keep what the generated
+tests of the temporal geometries and points do not state (the selectivity of a commuted
+operator, an empty geometry, the function forms of the position operators, the comparisons, the
+quad-tree node of identical values, the inclusivity of the bounds of a node, the boxes of several
+structures, the columns of boxes, the nearest neighbours of a geography and the exclusion
+constraints); and `044_temporal`, which keeps the B-tree
+comparisons of the base types, the function forms of `ttext` (`overlaps`, `contains`, `before`,
+...) and the structure of the trees.
 
 **`topops.sql.tmpl`/`posops.sql.tmpl` serve two independent manifest tracks** that
 happen to share a template name: the `topop_families`/`posop_families` axes (§9,
@@ -380,11 +537,13 @@ entry.
 
 Every `topops.sql.tmpl` section declares its functions and then the operators over
 them, in both of its divider-separated blocks: the `tstzspan` block declares two
-functions and their two operators, and the `stbox` block declares three functions —
+functions and their two operators, as does its `tstzspanset` block, and the `stbox` block declares three functions —
 `op(stbox, {TEMP})`, `op({TEMP}, stbox)`, `op({TEMP}, {TEMP})` — and then their three
 operators. A `CREATE OPERATOR` names a `PROCEDURE` that must already exist, so the
 functions lead; grouping them keeps one shape for both blocks and matches the
-committed temporal geometry and temporal point files.
+committed temporal geometry and temporal point files. The section ends with the
+four functions of `templates/timedist.sql.tmpl`, the time distance of `{TEMP}` to a
+timestamptz span and span set in both orders, which have no operator.
 
 **Temporal spatial relationships (`tempspatialrel_families:`)** — a third,
 standalone whole-file axis (no `positions:` slot, no `subtypes:` participation) for
@@ -477,15 +636,15 @@ tgeometry (`172_trgeo_tempspatialrels`).
 | `<sect1>` | MEOS prefix | generated? | canonical generator / notes |
 |---|---|---|---|
 | Input and Output | `temporal_` | ✓ **GEN** | **two sub-families**, both full coverage (`--gaps`: `io_families` 20/20, `representation_families` 20/20): (a) **type I/O** `<type>_in`/`_out`/`_recv`/`_send` — `io_type.sql.tmpl` + `io_families`, **14 entries** (temporal, geo, tpoint, cbuffer, npoint, pose, posechain, rgeo, h3, quadbin, s2cell, pointcloud, pointcloud_patch, json). (b) **canonical representations** — `asText`/`asEWKT`/`asBinary`/`asEWKB`/`asHexWKB`/`asMFJSON` + the `From*` constructors — `representations.sql.tmpl` + `representation_families`, **24 entries**: the same 14 temporal families plus the ten base-value entries `npoint_base`, `nsegment_base`, `pose_base`, `posechain_base`, `cbuffer_base`, `raquet_base`, `raster_base`, `quadbin_base`, `s2cell_base`, `tpcbox_base`, whose representations belong to the base type rather than to its temporal type |
-| Constructors | `temporal_` | ✓ **GEN** | `constructors.sql.tmpl` + `constructor_families`, **14 entries** all `reference: true` (temporal, cbuffer, geo, h3, json, npoint, pose, posechain, quadbin, rgeo, s2cell, tpcpatch, tpcpoint, tpoint). The pose entry also names `tpose(tgeompoint, tfloat)` in an `fns:` block, the one constructor of the axis a template does not shape |
+| Constructors | `temporal_` | ✓ **GEN** | `constructors.sql.tmpl` + `constructor_families`, **14 entries** all `reference: true` (temporal, cbuffer, geo, h3, json, npoint, pose, posechain, quadbin, rgeo, s2cell, tpcpatch, tpcpoint, tpoint). The pose entry also names `tpose(tgeompoint, tfloat)` in an `fns:` block, the one constructor of the axis a template does not shape. `interp:` is the default interpolation of a family's constructors and `span_interp:` whether its span forms take one: `linear` and true for tpoint, npoint, tpcpoint, pose, posechain and cbuffer; `linear` and false for rgeo; `step` and true for geo; `step` and false for h3, quadbin, s2cell, json and tpcpatch |
 | Conversions | `temporal_` | ◐ PARTIAL | `conversions.sql.tmpl` + `conversion_families`, **9 entries** (temporal, cbuffer, h3, json, npoint, pose, quadbin, rgeo, s2cell) — `--gaps`: `conversion_families` 16/20, missing tposechain, tgeography, tpcpoint, tpcpatch. `geo`/`tpoint` have no dedicated entry: their conversion surface is already named as the RETURNS/argument type of other families' declarations (e.g. rgeo's `tgeometry(trgeometry)`) |
 | Accessors | `temporal_` | ✓ **GEN** | `accessors.sql.tmpl` multi-base renderer from base `022_temporal.in.sql` — the value/time/generic set for ALL families (§4c); per-family value shape = manifest `types:` tokens. A few interleaved/positional accessors stay hand per family |
-| Transformations | `temporal_` | ✓ **GEN** | `transformations.sql.tmpl` + `transformation_families`, **14 entries** all `reference: true` (same family set as Constructors) — shiftTime/scaleTime, setInterp, tprecision, tsample. ⛔ `tsample` and `tprecision` are NOT the same surface and the manifest is the record of which family carries which: **`tsample` 10** (temporal, cbuffer, h3, json, npoint, pose, posechain, quadbin, tpcpatch, tpcpoint) against **`tprecision` 7** (temporal, cbuffer, h3, pose, posechain, quadbin, rgeo). `tsample` SELECTS the value holding at a bin boundary, so it applies to every temporal type; `tprecision` SYNTHESIZES one value per bin as a time-weighted average, so it applies only where the value type carries such an average — `ensure_has_twavg_temptype()` in `meos/src/temporal/temporal_analytics.c` is the kernel's own list. A family in the first set and not the second is either a gap to close or an exception to argue; the per-type table sits under §4b |
+| Transformations | `temporal_` | ✓ **GEN** | `transformations.sql.tmpl` + `transformation_families`, **14 entries** all `reference: true` (same family set as Constructors) — the subtype casts `<T>Inst(<T>)`, `<T>Seq(<T>)` and `<T>SeqSet(<T>)` keeping the interpolation of the value and `<T>Seq(<T>, text)` and `<T>SeqSet(<T>, text)` stating it, every one STRICT (`_xform_cast_fns`, and the `fns:` of the temporal family, whose SeqSet takes an interpolation for tfloat alone; `seqset_notext` keeps the one-argument SeqSet alone), shiftTime/scaleTime, setInterp, tprecision, tsample, and the occurrences of a recurring value occurrence/occurrenceOrigins/occurrences, whose return types other than the temporal type sit in `_XFORM_RET`, and whose table function `occurrences` states `SUPPORT temporal_occurrences_supportfn` through `_XFORM_SUPPORT` and the `{SUPPORT}` slot of the template, the hand-declared geo, tpoint and npoint stating it alike (11 families list them after shiftScaleTime; geo, tpoint and npoint, whose shifts are hand-owned sections outside the manifest's anchors, declare them by hand beside their shiftScaleTime). ⛔ `tsample` and `tprecision` are NOT the same surface and the manifest is the record of which family carries which: **`tsample` 10** (temporal, cbuffer, h3, json, npoint, pose, posechain, quadbin, tpcpatch, tpcpoint) against **`tprecision` 7** (temporal, cbuffer, h3, pose, posechain, quadbin, rgeo). `tsample` SELECTS the value holding at a bin boundary, so it applies to every temporal type; `tprecision` SYNTHESIZES one value per bin as a time-weighted average, so it applies only where the value type carries such an average — `ensure_has_twavg_temptype()` in `meos/src/temporal/temporal_analytics.c` is the kernel's own list. A family in the first set and not the second is either a gap to close or an exception to argue; the per-type table sits under §4b |
 | Modifications | `temporal_` | ✓ **GEN** | `modifications.sql.tmpl` + `modification_families`, **14 entries** all `reference: true` (same family set) — appendInstant, insert, update, merge |
 | Restrictions | `temporal_` | ✓ **GEN** | `restrictions.sql.tmpl` + `restriction_families`, **14 entries** all `reference: true` (same family set) — atValue(s)/minusValue(s), atTime/minusTime, atSpan(set), atTbox |
 | **Bounding Box Operators** | `temporal_`/`tnumber_` | ✓ **GEN** | `topops.sql.tmpl` (`&&`,`@>`,`<@`,`~=`,`-\|-`) + `posops.sql.tmpl` (`<<`,`>>`,`&<`,`&>`,`<<#`,`#>>`…), both via the `subtypes:` track (§3), + `boxops.c.tmpl` box types `tstzspan`,`tbox`, whose `tempsql` stanzas write the SQL of `tbool`, `tint`, `tbigint`, `tfloat` and `ttext` through `tempbox.sql.tmpl` |
 | Comparisons → Traditional | (btree) | ✓ **GEN** | `comparisons.sql.tmpl` + `comparison_families` (13 temporal-type entries: temporal, geo, tpoint, cbuffer, h3, json, npoint, pointcloud, pointcloud_patch, pose, posechain, quadbin, rgeo) — `=`,`<>`,`<`,`>`,`<=`,`>=` + `cmp` + the `<type>_btree_ops` opclass; `--gaps`: `comparison_families` 20/20, full coverage. The hash tail of the same files (`hash`/`hashExtended` + the `<type>_hash_ops` opclass) is `hash_families` — the same 13 entries. ⛔ Each hash entry's LEADING `lit` is the bare `/****/` divider standing between the B-tree opclass and the hash block, because a region starts at the divider preceding its `begin` anchor: without that divider the hash region reaches back to the comparison banner and the entry has to carry the comparison section too; `--gaps`: `hash_families` 20/20, full coverage |
-| Comparisons → **Ever/Always** | `temporal_` | ✓ **GEN** | `compops.sql.tmpl` + one shared `render_compops_body` engine, fed by two manifest tracks: `compops_families` (multi-pair families — temporal's 5 base types on one generic base/temporal C symbol per op, tgeo/tpoint's geometry+geography pair on one generic geo/tgeo C symbol per op) and the `subtypes:` `compops` behaviour (every one-pair family — cbuffer, jsonb, quadbin, h3index, s2cell, npoint, pose, trgeometry, pcpoint, pcpatch). `eEqual`/`aEqual`/`eNotEqual`/`aNotEqual` + `?=`/`%=`/`?<>`/`%<>` (all 3 arg directions); a pair whose temporal type the catalog's `torder_type` holds (temporal's int/bigint/float/text) additionally gets `eLessThan…aGreaterEqual` + `?<…%>=`. A `compops_families` `pairs:` entry names only its `temp` type — `base` is never hand-paired alongside it; `render_compops` derives it from `catalog_temptype_basetype()`, read from meos_catalog.c's own `MEOS_RELTYPE_CATALOG[...].temptype_basetype` field, the same table `temptype_basetype()` reads at runtime for these functions' MEOS entry point. This makes a mismatched pair (`temp: tfloat` naming `base: integer`, which would render `tGreaterThan(tfloat, integer)` while the C entry point still derives float8 from the temp type alone) unrepresentable — the generator raises if a pair still carries a `base:` key |
+| Comparisons → **Ever/Always** | `temporal_` | ✓ **GEN** | `compops.sql.tmpl` + one shared `render_compops_body` engine, fed by two manifest tracks: `compops_families` (multi-pair families — temporal's 5 base types on one generic base/temporal C symbol per op, tgeo/tpoint's geometry+geography pair on one generic geo/tgeo C symbol per op) and the `subtypes:` `compops` behaviour (every one-pair family — cbuffer, jsonb, quadbin, h3index, s2cell, npoint, pose, trgeometry, pcpoint, pcpatch). `eEqual`/`aEqual`/`eNotEqual`/`aNotEqual` + `?=`/`%=`/`?<>`/`%<>` (all 3 arg directions); a pair whose temporal type the catalog's `torder_type` holds (temporal's int/bigint/float/text) additionally gets `eLessThan…aGreaterEqual` + `?<…%>=`. Each ever or always operator declares its `COMMUTATOR` (`_compops_ea_commutator`): `?=`, `?<>`, `%=`, `%<>`, `?&&` and `%&&` commute with themselves, an order comparison with its converse (`?<` with `?>`, `%<=` with `%>=`). A `compops_families` entry stating `overlaps: true` (temporal, tgeo, tpoint) additionally gets `eOverlaps`/`aOverlaps` + `?&&`/`%&&` in the 3 directions, with the box of its type in place of the base type, read by `_compops_box` from the partners of `manifest.d/boxtypes.yaml` as the index operator classes read it (`tstzspan` for tbool and ttext, `tbox` for the temporal numbers, `stbox` for the temporal geos; a subtype's box is read the same way, `tstzspan` for tjsonb); the temporal side of a C symbol with a box is `_compops_box_tside`, the narrower of the family's `tempsym` and the box's `tside` (`tnumber_tbox`, `temporal_tstzspan`, `tgeo_stbox`), and two temporal values keep the family's `tempsym`; no operator negates them and they have no temporal form. A `subtypes:` entry states them the same way, `overlaps: true` for the 3 directions (tpose, tcbuffer, tnpoint, tjsonb) or `overlaps: box` for the 2 directions with a box (trgeometry, tpcpoint, tpcpatch, tposechain, tquadbin, th3index, ts2cell), its box being the one the partners of the box axis name (`tpcbox` for tpcpoint and tpcpatch) or else `stbox` when its `boxmembers` carry the topological axis, as `render_family_tempopclass` reads them. A `subtypes:` entry stating `eqset: true` (th3index, tquadbin, ts2cell) additionally gets `eEqual`/`aEqual` + `?=`/`%=` against a set of its base values in the 2 directions with one temporal value, the set taking the place of the base type in the SQL and the C symbol (`Ever_eq_h3indexset_th3index`, `Always_eq_h3indexset_th3index`), read by `_base_set` from the `setfamilies:` table; each operator is its own commutator and states no NEGATOR. A `compops_families` `pairs:` entry names only its `temp` type — `base` is never hand-paired alongside it; `render_compops` derives it from `catalog_temptype_basetype()`, read from meos_catalog.c's own `MEOS_RELTYPE_CATALOG[...].temptype_basetype` field, the same table `temptype_basetype()` reads at runtime for these functions' MEOS entry point. This makes a mismatched pair (`temp: tfloat` naming `base: integer`, which would render `tGreaterThan(tfloat, integer)` while the C entry point still derives float8 from the temp type alone) unrepresentable — the generator raises if a pair still carries a `base:` key |
 | Comparisons → Temporal | `temporal_` | ✓ **GEN** | same engine as Ever/Always above — renders `tEqual`/`tNotEqual`/`tLessThan`/`tGreaterThan`/`tLessEqual`/`tGreaterEqual` → `#=`/`#<>`/`#<`/`#>`/`#<=`/`#>=` in the same pass, not a separate template |
 | Miscellaneous | `temporal_` | ✗ HAND | |
 
@@ -541,10 +700,10 @@ Two more reference chapters carry inherited surface:
 | chapter → `<sect1>` | prefix | generated? | notes |
 |---|---|---|---|
 | `temporal_types_aggregation.xml` → Aggregation | `temporal_`/`tnumber_` | ✓ **GEN** | `aggregates.sql.tmpl` + `aggregate_families`, **13 entries** all `reference: true`, `whole_file: true` (temporal, cbuffer, geo, json, npoint, pointcloud, pose, posechain, rgeo, tpoint, th3index, quadbin, ts2cell) — tCount/extent/tMin/tMax/tSum/tAvg/merge/appendInstant; `--gaps`: 20/20, full coverage. Every family declares an aggregate under its MobilityDB name alone, the cell index families included; DuckDB, Spark and Flink call the eleven whose name a function also holds `<name>Agg`, the `@altsqlfn` of their transition wrapper |
-| → Indexing | (index) | ✓ **GEN** | GiST/SP-GiST via `gist/spgist/indexes.sql.tmpl` |
+| → Indexing | (index) | ✓ **GEN** | GiST/SP-GiST via `gist/spgist.sql.tmpl` |
 | → Statistics and Selectivity | (selectivity) | ✗ HAND | |
 | `temporal_types_analytics.xml` → Simplification / Reduction / Similarity / Extended Kalman Filter / Splitting | `temporal_`/`tgeo_` | ✗ HAND | analytics; no template |
-| `temporal_types_analytics.xml` → Multidimensional Tiling | `temporal_`/`tgeo_` | ✓ **GEN** | `tiling.sql.tmpl` + `tiling_families`, **30 entries**: 23 `reference: true` (geo, tpoint, cbuffer, json, json_boxops, npoint, tpcpoint, tpcpatch, tpc_boxops, pose, posechain, rgeo, tgeo_tile, trgeo_tile, tpoint_tile, tpose_tile, tpcpoint_tile, temporal, th3index, th3index_boxops, quadbin, quadbin_boxops, s2cell_boxops) and seven writing the `GENERATED-TILING` split region of a boxops file (temporal_splits, geo_splits, tpoint_splits, pose_splits, rgeo_splits, cbuffer_splits, npoint_splits). The entry names sit at four granularities — family (`geo`, `npoint`), per-FILE tile split (`tgeo_tile`, `tpose_tile`), per-FILE boxops split (`json_boxops`, `tpc_boxops`, `th3index_boxops`, `quadbin_boxops`) and per-FILE split functions (`geo_splits`). Every `splitN<Box>`/`splitEachN<Box>` of a boxops file is a `splits` stanza: its types, its box kinds (`spans`, `tboxes`, `stboxes`) and, per kind, the C prefix of a type with kernels of its own (`Trgeometry`, `Geo`) |
+| `temporal_types_analytics.xml` → Multidimensional Tiling | `temporal_`/`tgeo_` | ✓ **GEN** | `tiling.sql.tmpl` + `tiling_families`, **30 entries**: 23 `reference: true` (geo, tpoint, cbuffer, json, json_boxops, npoint, tpcpoint, tpcpatch, tpc_boxops, pose, posechain, rgeo, tgeo_tile, trgeo_tile, tpoint_tile, tpose_tile, tpcpoint_tile, temporal, th3index, th3index_boxops, quadbin, quadbin_boxops, s2cell_boxops) and seven writing the `GENERATED-TILING` split region of a boxops file (temporal_splits, geo_splits, tpoint_splits, pose_splits, rgeo_splits, cbuffer_splits, npoint_splits). The entry names sit at four granularities — family (`geo`, `npoint`), per-FILE tile split (`tgeo_tile`, `tpose_tile`), per-FILE boxops split (`json_boxops`, `tpc_boxops`, `th3index_boxops`, `quadbin_boxops`) and per-FILE split functions (`geo_splits`). Every `splitN<Box>`/`splitEachN<Box>` of a boxops file, with its merge twins `mergeN<Box>`/`mergeEachN<Box>`, is a `splits` stanza: its types, its box kinds (`spans`, `tboxes`, `stboxes`, `tpcboxes`) and, per kind, the C prefix of a type with kernels of its own (`Trgeometry`, `Geo`) |
 
 #### `tprecision` — which types carry a time-weighted average, and why the rest do not
 
@@ -780,7 +939,7 @@ Pattern: per-family typmod semantics (npoint ways-SRID, pointcloud `pcid`) are l
 | Spatial Rel. → **Ever/Always** | `tspatial_`/`tgeo_` | ✓ **GEN** (SQL) | the SQL wrapper file is `subtypes:`-track-generated for the cast-delegated families (th3index, tquadbin, ts2cell, tnpoint, tpose, tposechain — `spatialrels.sql.tmpl`) and `spatialrel_families`-generated for the native families tgeo, tpoint, cbuffer and rgeo (`impl: native`, `spatialrels_native.sql.tmpl`) — `--gaps`: `spatialrel_families` 14/14; the underlying C ever/always kernel is separately generated for geo, cbuffer and rgeo via `spatialrel_families` (§3). Not generated: the C wrappers outside the `GENERATED-SPATIALRELS` regions, the array pairs (`*_tgeoarr_tgeoarr`) of geo |
 | Spatial Rel. → Spatiotemporal | `tspatial_` (`tempspatialrels`) | ✓ **GEN** | `tempspatialrels.sql.tmpl`/`tempspatialrels_native.sql.tmpl` + `tempspatialrel_families` (§3) — `--gaps`: `tempspatialrel_families` 14/14, full `tspatial`-class coverage. Native impl (own C kernel): cbuffer, tgeo, tpoint, their C wrappers generated for geo, cbuffer and rgeo via the `temporal` entries of `spatialrel_families` (§3) but five `tDwithin` bodies. Cast impl: a family whose values are positions converts to the temporal geometry point its geometry names (tpose, tposechain, tnpoint, tpcpoint), while an area-valued family converts its boundary to tgeometry (tquadbin, trgeometry, tpcpatch) and a geodetic cell family to the tgeography of its boundary, relating two cells by `tDisjoint`/`tIntersects` (th3index, ts2cell) |
 
-Index infra (`gist`/`spgist`/`indexes`) is generated but is not a doc `<sect1>`.
+Index infra (`gist`/`spgist`) is generated but is not a doc `<sect1>`.
 
 ### 5a. `TCellIndex<T>` (DGGS cell-index) — the descriptor-factored intermediate
 
@@ -849,20 +1008,20 @@ plain = the file exists but is still hand-maintained.
 
 | family | compops | spatialfuncs | topops | posops | distance | aggfuncs | spatialrels | tempsp.rels | idx / gist·spgist | boxops |
 |---|---|---|---|---|---|---|---|---|---|---|
-| cbuffer (200) | **204** | 205 | **208** | **209** | 210 | **211** | 212 | **214** | **216** | 207 |
-| npoint (300) | **304** | 306 | **308** | **309** | 312 | **314** | **320** | **322** | **316** | 307 |
-| pose (100) | **104** | 105 | **108** | **109** | **110** | **111** | **112** | **114** | **116** | 107 |
-| posechain (550) | **554** | 555 | **558** | **559** | **560** | **561** | **562** | **564** | **566** | — |
-| rgeo (150) | **154** | 156 | **161** | **162** | 164 | **168** | 170 | **172** | **173** | 160 |
+| cbuffer (200) | **204** | 205 | **208** | **209** | 210 | **211** | 212 | **214** | **222**·**223** | 207 |
+| npoint (300) | **304** | 306 | **308** | **309** | 312 | **314** | **320** | **322** | **322**·**323** | 307 |
+| pose (100) | **104** | 105 | **108** | **109** | **110** | **111** | **112** | **114** | **122**·**123** | 107 |
+| posechain (550) | **554** | 555 | **558** | **559** | **560** | **561** | **562** | **564** | **572**·**573** | — |
+| rgeo (150) | **154** | 156 | **161** | **162** | 164 | **168** | 170 | **172** | **173**·**174** | 160 |
 | h3 (250) | **254** | 255 | **258** | **259** | — | **261** | **262** | **264** | **272**·**273** | **257** |
 | quadbin (350) | **354** | 355 | **358** | **359** | — | **361** | **362** | **364** | **372**·**373** | **357** |
 | s2cell (600) | **604** | 605 | **608** | **609** | — | **611** | **612** | **614** | **622**·**623** | **607** |
 
 Reading the table:
 - **`compops`/`topops`/`posops`/`idx` are generated for every derived family** via the `subtypes:` `files:` track (§3): cbuffer and
-  rgeo (`[compops, topops, posops, indexes]`), npoint (`[compops, posops, topops,
-  spatialrels, indexes]`), pose (`[compops, topops, posops,
-  distance, indexes]`), posechain (`[compops, topops, posops, distance, spatialrels, indexes]`) and h3,
+  rgeo (`[compops, topops, posops, gist, spgist]`), npoint (`[compops, posops, topops,
+  spatialrels, gist, spgist]`), pose (`[compops, topops, posops,
+  distance, gist, spgist]`), posechain (`[compops, topops, posops, distance, spatialrels, gist, spgist]`) and h3,
   quadbin, s2cell (`[compops, posops, topops, spatialrels, gist, spgist]` — the three
   cell families declare one and the same list).
 - **`aggfuncs` is generated for cbuffer, npoint, pose, posechain, rgeo, h3, quadbin,
@@ -898,10 +1057,11 @@ Reading the table:
   `tnpoint::tgeompoint` / `tpose::tgeompoint` / `tposechain::tpose::tgeompoint` /
   `tpcpoint::tgeompoint` cast for the four point families, a
   `tpcpatch::tgeometry` cast for the patch. ⛔ `native_ever_intersects` is the
-  additive flag a family sets when its type file already declares
-  `eIntersects(<temp>, geometry)` over a kernel that reads the value directly —
-  `tpcpatch` walks the points of each instant and short-circuits — so the emitted
-  file covers 35 of the 36 cells and leaves that one where it is. cbuffer 212
+  additive flag a family sets when a MEOS kernel of its own answers
+  `eIntersects(<temp>, geometry)`: that one cell is emitted over the C wrapper
+  `Eintersects_<temp>_geo` in place of the cast. `tpcpatch` walks the points of
+  each instant and short-circuits; `tpcpoint` converts the value to its temporal
+  geometry point and answers as that type does, over every subtype. cbuffer 212
   and rgeo 170 stay hand — even though their underlying **C** ever/always kernel
   dispatch is generated (next bullet).
   ⛔ A family whose VALUES are positions carries `point_target: true`, the additive
@@ -1301,9 +1461,9 @@ whole body is generator-governed by a `span_families` entry:
 
 | class | type | ops | indexes | aggfuncs |
 |---|---|---|---|---|
-| `Set<T>` | `001_set` | `002_set_ops` (regions ✓ via the set axes) | `013_set_indexes` ✓ | shares `015` ✓ |
-| `Span<T>` | `003_span` ✓ | `005_span_ops` ✓ | `011_span_indexes` ✓ | `015_span_aggfuncs` ✓ |
-| `SpanSet<T>` | `007_spanset` ✓ | `009_spanset_ops` ✓ | `012_spanset_indexes` ✓ | shares `015` ✓ |
+| `Set<T>` | `001_set` | `002_set_ops` (regions ✓ via the set axes) | `013_set_gist`·`013_set_spgist` ✓ | shares `015` ✓ |
+| `Span<T>` | `003_span` ✓ | `005_span_ops` ✓ | `011_span_gist`·`011_span_spgist` ✓ | `015_span_aggfuncs` ✓ |
+| `SpanSet<T>` | `007_spanset` ✓ | `009_spanset_ops` ✓ | `012_spanset_gist`·`012_spanset_spgist` ✓ | shares `015` ✓ |
 
 plus the 10 per-family set files that instantiate `Set<T>` for the plug-in base
 types: `geo/050_geoset` · `pose/101_poseset` · `cbuffer/201_cbufferset` ·
@@ -1332,8 +1492,8 @@ flags the per-surface set axes implement as deployment gates.
 ### 9.7 What the `span_families:` axis encodes
 
 One entry per template file (`003_span`, `005_span_ops`, `007_spanset`,
-`009_spanset_ops`, `011_span_indexes`, `012_spanset_indexes`,
-`015_span_aggfuncs`, `013_set_indexes`), rendered by `render_spanfile()`
+`009_spanset_ops`, `011_span_gist`, `011_span_spgist`, `012_spanset_gist`,
+`012_spanset_spgist`, `015_span_aggfuncs`, `013_set_gist`, `013_set_spgist`), rendered by `render_spanfile()`
 (`generate.py`) over the entry's `blocks:`; the region is the whole file body
 from `begin:` to EOF.
 
@@ -1594,7 +1754,7 @@ catalog-driven binding, a call to a symbol declared only in a private header —
 `trgeometry_merge` failure exactly. ⇒ If a binding needs the operation, the fix is a
 PUBLIC MEOS entry point, never a re-tag of the internal one.
 
-⭐ **THE ONLY DEFECT THIS CENSUS FINDS IS THE 8 WHERE THE TWO SIGNALS DISAGREE**, and
+⭐ **THE ONLY DEFECT THIS CENSUS FINDS IS THE 3 WHERE THE TWO SIGNALS DISAGREE**, and
 the shape of each says the GROUP is right and the HEADER is wrong — every one carries
 an internal calling convention that no public entry point would expose:
 
@@ -1603,9 +1763,8 @@ an internal calling convention that no public entry point would expose:
 | `acontains_tgeo_tgeo` | `meos_geo.h` | returns `int` 1/0/-1, the three-valued internal convention |
 | `atouches_tcbuffer_tcbuffer` | `meos_cbuffer.h` | same three-valued `int` |
 | `tnumber_avg_value` | `meos.h` | returns a bare `double` |
-| `trgeometry_restrict_timestamptz` `_tstzset` `_tstzspan` `_tstzspanset` `_values` | `meos_rgeo.h` | take an `atfunc` boolean; the public faces are the `*_at_*` / `*_minus_*` pair |
 
-⇒ The alignment is to move those 8 declarations to `meos_internal*.h`, NOT to
+⇒ The alignment is to move those 3 declarations to `meos_internal*.h`, NOT to
 re-group them. ⛔ That is an API-surface change — a consumer including the public
 umbrella today can call them — so it is a user decision, not a sweep. The catalog
 already answers `internal` for all 8, so no rule-following binding emits them.

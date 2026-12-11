@@ -305,7 +305,7 @@ SELECT stbox(pose 'Pose(Point(1 1),0.3)', tstzspan '[2001-01-01,2001-01-02]');
 				<listitem xml:id="pose_geography">
 					<indexterm significance="normal"><primary><varname>::</varname></primary></indexterm>
 					<para>Convert a pose, planar or geodetic, into a geography point</para>
-					<para>The conversions follow the rule of <xref linkend="geo_geog_convert"/>.</para>
+					<para>The conversions follow the rule of <link linkend="geo_geog_convert"><varname>geomset::geogset</varname></link>.</para>
 					<programlisting role="syntax" xml:space="preserve" format="linespecific">
 {pose,posechain}::geogpoint
 </programlisting>
@@ -400,6 +400,7 @@ SELECT asText(round(ARRAY[pose(ST_Point(1.123456789,1.123456789), 0.123456789),
 SRID({pose,posechain}) &#8594; integer
 setSRID({pose,posechain},integer) &#8594; {pose,posechain}
 </programlisting>
+<para>The SRID is set as <link linkend="geo_srid"><varname>setSRID</varname></link> sets it on a geometry: a negative SRID is set as the unknown SRID 0 and an SRID beyond the reserved range is folded into it. The invalid SRID is refused.</para>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT SRID(pose 'Pose(SRID=5676;Point(1 1), 0.3)');
 -- 5676
@@ -984,7 +985,7 @@ SELECT asText(tpose(tgeompoint '[POINT(1 1)@2001-01-01, POINT(2 2)@2001-01-02)',
 
 	<sect1 xml:id="tpose_conversions">
 		<title>Conversions</title>
-		<para>A temporal pose value can be converted to and from a temporal point, which is a temporal geometry point or a temporal geography point whatever the kind of the pose, see <xref linkend="geo_geog_convert"/>. This can be done using an explicit <varname>CAST</varname> or using the <varname>::</varname> notation. Converting a temporal pose to the temporal point type of the other reference frame raises an error. A null value is returned if any of the composing geometry point values cannot be converted into a <varname>pose</varname> value.</para>
+		<para>A temporal pose value can be converted to and from a temporal point, which is a temporal geometry point or a temporal geography point whatever the kind of the pose, see <link linkend="geo_geog_convert"><varname>geomset::geogset</varname></link>. This can be done using an explicit <varname>CAST</varname> or using the <varname>::</varname> notation. Converting a temporal pose to the temporal point type of the other reference frame raises an error. A null value is returned if any of the composing geometry point values cannot be converted into a <varname>pose</varname> value.</para>
 		<itemizedlist>
 			<listitem xml:id="tpose_tgeompoint">
 				<indexterm significance="normal"><primary><varname>::</varname></primary></indexterm>
@@ -1472,6 +1473,26 @@ SELECT asEWKT(atValue(tposechain '{PoseChain(Pose(Point(1 1), 0.5))@2001-01-01,
 -- {PoseChain(Pose(POINT(2 2),0.5))@2001-01-02}
 </programlisting>
 			</listitem>
+
+			<listitem xml:id="tposechain_atStbox">
+				<indexterm significance="normal"><primary><varname>atStbox</varname></primary></indexterm>
+				<indexterm significance="normal"><primary><varname>minusStbox</varname></primary></indexterm>
+				<para>Restrict a temporal pose chain to (the complement of) a spatiotemporal box</para>
+				<programlisting role="syntax" xml:space="preserve" format="linespecific">
+atStbox(tposechain,stbox,borderInc boolean=true) &#8594; tposechain
+minusStbox(tposechain,stbox,borderInc boolean=true) &#8594; tposechain
+</programlisting>
+				<para>A chain lies in a box at a time when any of its joints lies in it, as the bounding box of a chain covers every joint. The first link moves linearly between two instants, and a joint composed of more than one link is held at its value of each instant until the next, as the conversion of a chain to a temporal pose holds its composed pose.</para>
+				<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT asText(atStbox(tposechain '[PoseChain(Pose(Point(-5 0), 0), Pose(Point(0 20), 0))@2001-01-01,
+  PoseChain(Pose(Point(5 0), 0), Pose(Point(0 20), 0))@2001-01-02]', stbox 'STBOX X((-1,-1),(1,1))'));
+/* {[PoseChain(Pose(POINT(-1 0),0),Pose(POINT(0 20),0))@2001-01-01 09:36:00,
+   PoseChain(Pose(POINT(1 0),0),Pose(POINT(0 20),0))@2001-01-01 14:24:00]} */
+SELECT asText(atStbox(tposechain 'PoseChain(Pose(Point(0 0), 0), Pose(Point(10 0), 0))@2001-01-01',
+  stbox 'STBOX X((4,-1),(6,1))'));
+-- NULL
+</programlisting>
+			</listitem>
 		</itemizedlist>
 	</sect1>
 
@@ -1486,6 +1507,7 @@ SELECT asEWKT(atValue(tposechain '{PoseChain(Pose(Point(1 1), 0.5))@2001-01-01,
 SRID({tpose,tposechain}) &#8594; integer
 setSRID({tpose,tposechain},integer) &#8594; {tpose,tposechain}
 </programlisting>
+<para>The SRID is set as <link linkend="geo_srid"><varname>setSRID</varname></link> sets it on a geometry, an SRID beyond the reserved range being folded into it, and the values and the bounding box take that one SRID. The invalid SRID is refused, and so is the unknown SRID 0, which a negative SRID is read as.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT SRID(tpose 'SRID=5676;
   [Pose(Point(0 0),1)@2001-01-01, Pose(Point(1 1),2)@2001-01-02)'));
@@ -1845,6 +1867,42 @@ SELECT tpose '[Pose(Point(1 1), 0.2)@2001-01-01,
 </programlisting>
 			</listitem>
 
+			<listitem xml:id="tpose_ever_always_overlaps">
+				<indexterm significance="normal"><primary><varname>?&amp;&amp;</varname></primary></indexterm>
+				<indexterm significance="normal"><primary><varname>%&amp;&amp;</varname></primary></indexterm>
+				<para>Ever and always overlaps</para>
+				<programlisting role="syntax" xml:space="preserve" format="linespecific">
+{stbox,tpose} {?&amp;&amp;, %&amp;&amp;} {stbox,tpose} → boolean
+tposechain {?&amp;&amp;, %&amp;&amp;} stbox → boolean
+stbox {?&amp;&amp;, %&amp;&amp;} tposechain → boolean
+</programlisting>
+				<para>Whether the value lies in a spatiotemporal box at some instant, or at every instant at which it is defined, as <link linkend="ttype_ever_always_overlaps"><varname>?&amp;&amp;</varname> and <varname>%&amp;&amp;</varname></link> state it for the temporal geometries; the bounding box of a pose is its position, so two temporal poses overlap at an instant where their positions are equal, whatever their orientations. A temporal pose chain lies in a box when any of its joints does, as <link linkend="tposechain_atStbox"><varname>atStbox</varname></link> restricts it.</para>
+				<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT tpose '[Pose(Point(0 0), 0)@2001-01-01 00:00,
+  Pose(Point(10 10), 0)@2001-01-01 10:00]' ?&amp;&amp;
+  stbox 'STBOX XT(((8,0),(10,2)),[2001-01-01 00:00, 2001-01-01 10:00])';
+-- false
+SELECT tpose '[Pose(Point(0 0), 0)@2001-01-01 00:00,
+  Pose(Point(10 10), 0)@2001-01-01 10:00]' &amp;&amp;
+  stbox 'STBOX XT(((8,0),(10,2)),[2001-01-01 00:00, 2001-01-01 10:00])';
+-- true
+SELECT tpose '[Pose(Point(0 0), 0)@2001-01-01 00:00,
+  Pose(Point(10 10), 0)@2001-01-01 10:00]' ?&amp;&amp;
+  stbox 'STBOX XT(((4,4),(6,6)),[2001-01-01 04:00, 2001-01-01 06:00])';
+-- true
+SELECT tpose '[Pose(Point(0 0), 0)@2001-01-01 00:00,
+  Pose(Point(10 10), 0)@2001-01-01 10:00]' %&amp;&amp;
+  stbox 'STBOX X((0,0),(9,9))';
+-- false
+SELECT tpose '[Pose(Point(1 1), 0.2)@2001-01-01, Pose(Point(1 1), 0.4)@2001-01-03]' ?&amp;&amp;
+  tpose '[Pose(Point(1 1), 0.6)@2001-01-01, Pose(Point(1 1), 0.8)@2001-01-03]';
+-- true
+SELECT tposechain 'PoseChain(Pose(Point(0 0), 0), Pose(Point(10 0), 0))@2001-01-01' ?&amp;&amp;
+  stbox 'STBOX X((-1,-1),(1,1))';
+-- true
+</programlisting>
+			</listitem>
+
 			<listitem xml:id="tpose_tcomp">
 				<indexterm significance="normal"><primary><varname>::</varname></primary></indexterm>
 				<para>Temporal comparisons</para>
@@ -2082,10 +2140,10 @@ CREATE INDEX Trips_Trip_SPGist_Idx ON Trips USING SPGist(Trip);
 					<indexterm significance="normal"><primary><varname>poseFromGeoPose</varname></primary></indexterm>
 					<para>Convert to or from the OGC GeoPose v1.0 JSON encoding (Basic-Quaternion, Basic-YPR or Advanced conformance class)</para>
 					<programlisting role="syntax" xml:space="preserve" format="linespecific">
-asGeoPose(pose,conformance integer=0,maxdecimaldigits integer=-1) → text
+asGeoPose(pose,conformance integer=0,maxdecimaldigits integer=15) → text
 poseFromGeoPose(text) → pose
 </programlisting>
-					<para>The <varname>conformance</varname> argument selects the output class: <varname>0</varname> = Basic-Quaternion (default, lossless), <varname>1</varname> = Basic-YPR (yaw, pitch, roll in degrees, ZYX intrinsic Tait-Bryan), <varname>2</varname> = Advanced. The <varname>maxdecimaldigits</varname> argument is the number of significant digits to keep in the JSON numbers; <varname>-1</varname> uses json-c's lossless default. The input function auto-detects the conformance class from the JSON keys, where a <varname>frameSpecification</varname> member implies Advanced, a <varname>quaternion</varname> member implies Basic-Quaternion, and an <varname>angles</varname> member implies Basic-YPR. The Basic classes carry the position in a <varname>position</varname> member and leave the frame implicit. The Advanced class has no position member: it names its outer frame explicitly, and the pose sits at the origin of that frame, so the two encodings of one pose read back equal. Every class mandates a geographic outer frame, so the pose must be geodetic; a planar pose is rejected at the conversion boundary, as is a projected SRID.</para>
+					<para>The <varname>conformance</varname> argument selects the output class: <varname>0</varname> = Basic-Quaternion (default, lossless), <varname>1</varname> = Basic-YPR (yaw, pitch, roll in degrees, ZYX intrinsic Tait-Bryan), <varname>2</varname> = Advanced. The <varname>maxdecimaldigits</varname> argument can be used to set the maximum number of decimal places in the output of floating point values (default 15). The input function auto-detects the conformance class from the JSON keys, where a <varname>frameSpecification</varname> member implies Advanced, a <varname>quaternion</varname> member implies Basic-Quaternion, and an <varname>angles</varname> member implies Basic-YPR. The Basic classes carry the position in a <varname>position</varname> member and leave the frame implicit. The Advanced class has no position member: it names its outer frame explicitly, and the pose sits at the origin of that frame, so the two encodings of one pose read back equal. Every class mandates a geographic outer frame, so the pose must be geodetic; a planar pose is rejected at the conversion boundary, as is a projected SRID.</para>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT asGeoPose(pose 'Geodpose(Point(8 47 1500), 0.707107, 0, 0, 0.707107)', 0, 6);
 /* {"position":{"lat":47,"lon":8,"h":1500},"quaternion":{"x":0,"y":0,"z":0.707107,
@@ -2353,7 +2411,7 @@ SELECT asEWKT(round(applyPose(pose 'Pose(Point(1 0 0), 1, 0, 0, 0)',
 					<indexterm significance="normal"><primary><varname>tposeFromGeoPose</varname></primary></indexterm>
 					<para>Convert a temporal pose to or from its OGC GeoPose v1.0 encoding</para>
 					<programlisting role="syntax" xml:space="preserve" format="linespecific">
-asGeoPose(tpose,conformance integer=0,maxdecimaldigits integer=-1) → text
+asGeoPose(tpose,conformance integer=0,maxdecimaldigits integer=15) → text
 tposeFromGeoPose(text) → tpose
 </programlisting>
 					<para>The conformance class follows from the value. A single instant is a Basic document carrying its <varname>validTime</varname>; a sequence or sequence set is a Composite Sequence Series, of the Regular class when the instants are equally spaced by a whole number of milliseconds and of the Irregular class otherwise. The <varname>conformance</varname> argument chooses the orientation encoding of a Basic document, as it does for a <varname>pose</varname>, and has no effect on a Series, whose inner frames carry a quaternion and offer no such choice. A Series states its outer frame once, as the local tangent plane East-North-Up frame at the position of the first pose, and gives each pose as an inner frame holding its translation from that tangent point, in metres, and its rotation relative to that frame's basis. Times are <varname>GeoPose_Instant</varname> values, that is Unix time in integer milliseconds, which is what the standard requires of every time position it defines. Sub-millisecond sampling is therefore not carried; the MF-JSON encoding, which the standard behind it types as a datetime string, does carry it. The transition model reports the interpolation. Linear interpolation is the standard's <varname>interpolate</varname> model and step and discrete interpolation are its <varname>none</varname> model; since those two identifiers cannot tell step from discrete apart, the model's <varname>parameters</varname> name the interpolation with the same words the MF-JSON encoding uses.</para>
@@ -2441,7 +2499,7 @@ SELECT asGeoPose(tpose '[Pose(Point(8 47), 0)@2026-01-01,
 					<indexterm significance="normal"><primary><varname>asGeoPoseStream</varname></primary></indexterm>
 					<para>Write a temporal pose as an OGC GeoPose Stream</para>
 					<programlisting role="syntax" xml:space="preserve" format="linespecific">
-asGeoPoseStream(tpose,maxdecimaldigits integer=-1) → text
+asGeoPoseStream(tpose,maxdecimaldigits integer=15) → text
 </programlisting>
 					<para>A stream carries the frames of an Irregular Series while stating neither how many poses there are nor when they end, since more may arrive. The standard writes it as a <varname>header</varname>, holding the transition model and the outer frame, and a <varname>streamElements</varname> array holding one element per pose. The outer frame is the local tangent plane East-North-Up frame at the position of the first pose, so the header and every element speak of one tangent point. This function writes a value already held whole; <link linkend="tpose_geopose_stream_parts"><varname>asGeoPoseStreamHeader</varname></link> and <varname>asGeoPoseStreamElement</varname> write the same two documents a piece at a time.</para>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">
@@ -2460,8 +2518,8 @@ SELECT asGeoPoseStream(tpose 'Geodpose(Point(0 0 0), 1, 0, 0, 0)@2026-01-01', 6)
 					<indexterm significance="normal"><primary><varname>asGeoPoseStreamElement</varname></primary></indexterm>
 					<para>Write the OGC GeoPose StreamHeader of a temporal pose, or the StreamElement of one of its instants</para>
 					<programlisting role="syntax" xml:space="preserve" format="linespecific">
-asGeoPoseStreamHeader(tpose,maxdecimaldigits integer=-1) → text
-asGeoPoseStreamElement(tpose,tpose,maxdecimaldigits integer=-1) → text
+asGeoPoseStreamHeader(tpose,maxdecimaldigits integer=15) → text
+asGeoPoseStreamElement(tpose,tpose,maxdecimaldigits integer=15) → text
 </programlisting>
 					<para>These are the two documents a stream engine writes one at a time: the header once, then an element for each instant as it arrives. The second argument of <varname>asGeoPoseStreamElement</varname> is an instant of the first, and the element states its frame against the outer frame the header anchors at the first pose, so the documents are the members of the stream <varname>asGeoPoseStream</varname> writes whole.</para>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">
@@ -2492,7 +2550,7 @@ SELECT asGeoPoseStreamElement(tpose '[Geodpose(Point(0 0 0), 1, 0, 0, 0)@2026-01
 					<indexterm significance="normal"><primary><varname>tposechainFromGeoPose</varname></primary></indexterm>
 					<para>Write or read an OGC GeoPose Composite Chain document</para>
 					<programlisting role="syntax" xml:space="preserve" format="linespecific">
-asGeoPose(tposechain,maxdecimaldigits integer=-1) &#8594; text
+asGeoPose(tposechain,maxdecimaldigits integer=15) &#8594; text
 tposechainFromGeoPose(text) &#8594; tposechain
 </programlisting>
 					<para>A Chain document is an outer frame and a sequence of transformations reaching a final innermost frame, which is what a pose chain holds. The document names the LTP-ENU frame tangent at the outer link's position and one transformation per link: the first takes that tangent frame to the outer link's own frame, and each later one is the link as it is stored, read in the axes of its parent. The document carries one valid time, so it is written from a single instant; <link linkend="tposechain_atTime"><varname>atTime</varname></link> obtains one from a longer value. Its frame chain holds at least two frames, so a chain of one link has no Chain document. The Chain class names its two frames <varname>/Extrinsic/LTP-ENU</varname> and <varname>/Intrinsic/Translate-Rotate</varname>, where the Advanced, Series and Stream classes name the same two frames <varname>LTP-ENU</varname> and <varname>RotateTranslate</varname>. A document is written with the pair its own class uses, and either pair is accepted on reading.</para>
@@ -2514,7 +2572,7 @@ SELECT asGeoPose(tposechain 'SRID=4326;
 					<indexterm significance="normal"><primary><varname>asGeoPose</varname></primary></indexterm>
 					<para>Write an OGC GeoPose Composite Graph document</para>
 					<programlisting role="syntax" xml:space="preserve" format="linespecific">
-asGeoPose(tposechain[],maxdecimaldigits integer=-1) &#8594; text
+asGeoPose(tposechain[],maxdecimaldigits integer=15) &#8594; text
 </programlisting>
 					<para>A Graph document is a set of frames and the transformations between them, which several pose chains sharing their outermost frame hold. The frame list names the LTP-ENU frame tangent at that outermost link followed by the links of every chain, and the transform list names the parent and the child of each edge by their position in that list. The edges carry no transformation of their own; it lives in the frames they name. The document carries one valid time, so it is written from chains read at one and the same instant; <link linkend="tposechain_atTime"><varname>atTime</varname></link> obtains them from longer values. Its frame list holds at least two frames, which one link of one chain already gives beside the tangent frame.</para>
 					<programlisting language="sql" xml:space="preserve" format="linespecific">

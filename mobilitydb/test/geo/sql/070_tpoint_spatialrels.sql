@@ -1,0 +1,814 @@
+-------------------------------------------------------------------------------
+-- eContains
+-------------------------------------------------------------------------------
+
+SELECT eContains(geometry 'Point(1 1)', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT eContains(geometry 'Point(1 1)', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}');
+SELECT eContains(geometry 'Point(1 1)', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]');
+SELECT eContains(geometry 'Point(1 1)', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}');
+
+SELECT eContains(geometry 'Linestring(1 1,3 3)', tgeompoint '[Point(4 2)@2001-01-01, Point(2 4)@2001-01-02]');
+SELECT eContains(geometry 'Linestring(1 1,3 3,1 1)', tgeompoint '[Point(4 2)@2001-01-01, Point(2 4)@2001-01-02]');
+SELECT eContains(geometry 'Polygon((1 1,1 3,3 3,3 1,1 1))', tgeompoint '[Point(0 1)@2001-01-01, Point(4 1)@2001-01-02]');
+SELECT eContains(geometry 'Polygon((1 1,1 3,3 3,3 1,1 1))', tgeompoint '[Point(1 4)@2001-01-01, Point(4 1)@2001-01-02]');
+
+SELECT eContains(geometry 'Point empty', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT eContains(geometry 'Point empty', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}');
+SELECT eContains(geometry 'Point empty', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]');
+SELECT eContains(geometry 'Point empty', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}');
+
+
+-- A geography contains a temporal geography point where the point lies inside
+-- it and not on its boundary, exactly on the degrees: the path across the
+-- meridian edge of the square meets the edge at noon and is inside after it,
+-- the path along the equator runs along the edge, and the path along the
+-- meridian 5 is inside the hole at noon
+SELECT eContains(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint '[Point(-5 5)@2001-01-01, Point(5 5)@2001-01-02]');
+SELECT aContains(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint '[Point(-5 5)@2001-01-01, Point(5 5)@2001-01-02]');
+SELECT eContains(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint '[Point(-5 0)@2001-01-01, Point(5 0)@2001-01-02]');
+SELECT aContains(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint '[Point(2 2)@2001-01-01, Point(8 8)@2001-01-02]');
+SELECT aContains(geography 'Polygon((0 0,10 0,10 10,0 10,0 0),(4 4,4 6,6 6,6 4,4 4))', tgeogpoint '[Point(5 2)@2001-01-01, Point(5 8)@2001-01-02]');
+SELECT eContains(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint 'Point(10 5)@2001-01-01');
+SELECT eContains(geography 'Point empty', tgeogpoint 'Point(1 1)@2001-01-01');
+
+/* Errors */
+SELECT eContains(geometry 'SRID=5676;Point(1 1)', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT eContains(geometry 'Point(1 1 1)', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT eContains(geometry 'Point(1 1)', tgeompoint 'Point(1 1 1)@2001-01-01');
+-- A geography that is not polygonal contains a moving point only where the
+-- point travels along it, which no exact kernel decides
+SELECT eContains(geography 'Linestring(0 0,10 0)', tgeogpoint '[Point(5 -1)@2001-01-01, Point(5 1)@2001-01-02]');
+
+-------------------------------------------------------------------------------
+-- eCovers, aCovers
+-------------------------------------------------------------------------------
+
+SELECT eCovers(geometry 'Point(1 1)', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT eCovers(geometry 'Point(1 1)', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}');
+SELECT eCovers(geometry 'Point(1 1)', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]');
+SELECT eCovers(geometry 'Point(1 1)', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}');
+
+SELECT eCovers(geometry 'Linestring(1 1,3 3)', tgeompoint '[Point(4 2)@2001-01-01, Point(2 4)@2001-01-02]');
+SELECT eCovers(geometry 'Polygon((1 1,1 3,3 3,3 1,1 1))', tgeompoint '[Point(1 4)@2001-01-01, Point(4 1)@2001-01-02]');
+
+-- The point crosses the polygon between two instants and neither of them is
+-- inside it, so the relationship holds over the segment although it holds at
+-- no instant. It agrees with the ever intersects, a geometry covering a point
+-- exactly when it intersects it
+SELECT eCovers(geometry 'Polygon((-1 -1,-1 1,1 1,1 -1,-1 -1))', tgeompoint '[Point(-5 0)@2001-01-01, Point(5 0)@2001-01-02]');
+SELECT eIntersects(geometry 'Polygon((-1 -1,-1 1,1 1,1 -1,-1 -1))', tgeompoint '[Point(-5 0)@2001-01-01, Point(5 0)@2001-01-02]');
+-- The same crossing under step interpolation, where the point holds the value
+-- of the first instant over the segment and so never enters the polygon
+SELECT eCovers(geometry 'Polygon((-1 -1,-1 1,1 1,1 -1,-1 -1))', tgeompoint 'Interp=Step;[Point(-5 0)@2001-01-01, Point(5 0)@2001-01-02]');
+
+-- The always semantics over a geometry that is not convex: both instants are
+-- covered and the segment between them leaves through the mouth
+SELECT aCovers(geometry 'Polygon((-5 -5,-5 5,5 5,5 3,-3 3,-3 -3,5 -3,5 -5,-5 -5))', tgeompoint '[Point(4 4)@2001-01-01, Point(4 -4)@2001-01-02]');
+SELECT aCovers(geometry 'Polygon((-9 -9,-9 9,9 9,9 -9,-9 -9))', tgeompoint '[Point(-5 0)@2001-01-01, Point(5 0)@2001-01-02]');
+
+SELECT eCovers(geometry 'Point empty', tgeompoint 'Point(1 1)@2001-01-01');
+
+-- A geography covers a temporal geography point exactly on the degrees, its
+-- edges the great-circle arcs between its vertices: the top edge of the
+-- square rises to about 10.0374230459107 at longitude 5, so a position one
+-- ulp under it is covered and one ulp above it is not, and the boundary of a
+-- hole is covered
+SELECT eCovers(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint 'Point(5 10.03742304591071)@2001-01-01');
+SELECT eCovers(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint 'Point(5 10.037423045910714)@2001-01-01');
+SELECT aCovers(geography 'Polygon((0 0,10 0,10 10,0 10,0 0),(4 4,4 6,6 6,6 4,4 4))', tgeogpoint 'Point(4 5)@2001-01-01');
+SELECT aCovers(geography 'Polygon((0 0,10 0,10 10,0 10,0 0),(4 4,4 6,6 6,6 4,4 4))', tgeogpoint 'Point(5 5)@2001-01-01');
+-- The point crosses the square between two instants and neither of them is
+-- inside it
+SELECT eCovers(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint '[Point(-5 5)@2001-01-01, Point(15 5)@2001-01-02]');
+SELECT aCovers(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint '[Point(-5 5)@2001-01-01, Point(15 5)@2001-01-02]');
+SELECT eCovers(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint 'Interp=Step;[Point(-5 5)@2001-01-01, Point(15 5)@2001-01-02]');
+SELECT aCovers(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint '[Point(2 2)@2001-01-01, Point(8 8)@2001-01-02]');
+-- The point leaves the square from its edge, covered at its first instant
+SELECT eCovers(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint '[Point(10 5)@2001-01-01, Point(20 5)@2001-01-02]');
+SELECT aCovers(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint '[Point(10 5)@2001-01-01, Point(20 5)@2001-01-02]');
+SELECT eCovers(geography 'Point empty', tgeogpoint 'Point(1 1)@2001-01-01');
+
+/* Errors */
+SELECT eCovers(geometry 'SRID=5676;Point(1 1)', tgeompoint 'Point(1 1)@2001-01-01');
+-- A geography that is not polygonal covers a moving point only where the
+-- point travels along it, which no exact kernel decides
+SELECT eCovers(geography 'Linestring(0 0,10 0)', tgeogpoint '[Point(5 -1)@2001-01-01, Point(5 1)@2001-01-02]');
+
+-------------------------------------------------------------------------------
+-- eDisjoint
+-------------------------------------------------------------------------------
+
+SELECT eDisjoint(geometry 'Point(1 1)', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT eDisjoint(geometry 'Point(1 1)', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}');
+SELECT eDisjoint(geometry 'Point(1 1)', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]');
+SELECT eDisjoint(geometry 'Point(1 1)', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}');
+
+SELECT eDisjoint(geometry 'Point empty', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT eDisjoint(geometry 'Point empty', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}');
+SELECT eDisjoint(geometry 'Point empty', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]');
+SELECT eDisjoint(geometry 'Point empty', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}');
+
+SELECT eDisjoint(geometry 'Point(1 1 1)', tgeompoint 'Point(1 1 1)@2001-01-01');
+SELECT eDisjoint(geometry 'Point(1 1 1)', tgeompoint '{Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03}');
+SELECT eDisjoint(geometry 'Point(1 1 1)', tgeompoint '[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03]');
+SELECT eDisjoint(geometry 'Point(1 1 1)', tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}');
+
+SELECT eDisjoint(geometry 'Point Z empty', tgeompoint 'Point(1 1 1)@2001-01-01');
+SELECT eDisjoint(geometry 'Point Z empty', tgeompoint '{Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03}');
+SELECT eDisjoint(geometry 'Point Z empty', tgeompoint '[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03]');
+SELECT eDisjoint(geometry 'Point Z empty', tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}');
+
+SELECT eDisjoint(tgeompoint 'Point(1 1)@2001-01-01',  geometry 'Point(1 1)');
+SELECT eDisjoint(tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}',  geometry 'Point(1 1)');
+SELECT eDisjoint(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]',  geometry 'Point(1 1)');
+SELECT eDisjoint(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}',  geometry 'Point(1 1)');
+
+SELECT eDisjoint(tgeompoint 'Point(1 1)@2001-01-01',  geometry 'Point empty');
+SELECT eDisjoint(tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}',  geometry 'Point empty');
+SELECT eDisjoint(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]',  geometry 'Point empty');
+SELECT eDisjoint(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}',  geometry 'Point empty');
+
+SELECT eDisjoint(tgeompoint 'Point(1 1 1)@2001-01-01',  geometry 'Point(1 1 1)');
+SELECT eDisjoint(tgeompoint '{Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03}',  geometry 'Point(1 1 1)');
+SELECT eDisjoint(tgeompoint '[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03]',  geometry 'Point(1 1 1)');
+SELECT eDisjoint(tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}',  geometry 'Point(1 1 1)');
+
+SELECT eDisjoint(tgeompoint 'Point(1 1 1)@2001-01-01',  geometry 'Point Z empty');
+SELECT eDisjoint(tgeompoint '{Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03}',  geometry 'Point Z empty');
+SELECT eDisjoint(tgeompoint '[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03]',  geometry 'Point Z empty');
+SELECT eDisjoint(tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}',  geometry 'Point Z empty');
+SELECT aContains(geometry 'Point empty', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]');
+SELECT eCovers(geometry 'Point empty', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]');
+SELECT aCovers(geometry 'Point empty', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]');
+SELECT aDisjoint(geometry 'Point empty', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]');
+SELECT aIntersects(geometry 'Point empty', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]');
+SELECT aDisjoint(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]', geometry 'Point empty');
+SELECT aIntersects(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]', geometry 'Point empty');
+SELECT aDwithin(geometry 'Point empty', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]', 1);
+SELECT aDwithin(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]', geometry 'Point empty', 1);
+
+SELECT eDisjoint(geometry 'Point(1 1)', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}');
+SELECT eDisjoint(geometry 'Point(1 1 1)', tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}');
+SELECT eDisjoint(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}',  geometry 'Point(1 1)');
+SELECT eDisjoint(tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}',  geometry 'Point(1 1 1)');
+
+-- Mixed 2D/3D
+SELECT eDisjoint(geometry 'Point(1 1 1)', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT eDisjoint(tgeompoint 'Point(1 1 1)@2001-01-01', geometry 'Point(1 1)');
+
+-- Coverage
+SELECT eDisjoint(geometry 'Polygon((0 0,0 2,2 2,2 0,0 0))', tgeompoint '{Point(0 0)@2001-01-01, Point(0 2)@2001-01-02}');
+SELECT eDisjoint(geometry 'Polygon((0 0,0 2,2 2,2 0,0 0))', tgeompoint '[Point(0 0)@2001-01-01, Point(0 2)@2001-01-02]');
+SELECT eDisjoint(geometry 'Polygon((0 0,0 2,2 2,2 0,0 0))', tgeompoint '{[Point(0 0)@2001-01-01, Point(0 2)@2001-01-02],[Point(0 2)@2001-01-03, Point(0 0)@2001-01-04]}');
+SELECT eDisjoint(geometry 'Polygon((0 0,0 2,2 2,2 0,0 0))', tgeompoint '{Point(3 3)@2001-01-01, Point(4 4)@2001-01-02}');
+SELECT eDisjoint(tgeompoint 'Interp=Step;[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02]', tgeompoint '[Point(2 2)@2001-01-01, Point(1 1)@2001-01-02]');
+
+/* Errors */
+SELECT eDisjoint(geometry 'SRID=5676;Point(1 1)', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT eDisjoint(tgeompoint 'Point(1 1)@2001-01-01', geometry 'SRID=5676;Point(1 1)');
+
+-------------------------------------------------------------------------------
+-- eIntersects
+-------------------------------------------------------------------------------
+
+------------------------
+-- Geo x Temporal
+------------------------
+-- 2D
+SELECT eIntersects(geometry 'Point(1 1)', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT eIntersects(geometry 'Point(1 1)', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}');
+SELECT eIntersects(geometry 'Point(1 1)', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]');
+SELECT eIntersects(geometry 'Point(1 1)', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}');
+-- A temporal point that stands still meets the point it stands on, and no other
+SELECT eIntersects(geometry 'Point(1 1)', tgeompoint '[Point(1 1)@2001-01-01, Point(1 1)@2001-01-02]');
+SELECT eIntersects(geometry 'Point(1 1)', tgeompoint '[Point(1 1)@2001-01-01, Point(1 1)@2001-01-02, Point(1 1)@2001-01-03]');
+SELECT eIntersects(geometry 'MultiPoint(1 1,2 2)', tgeompoint '[Point(1 1)@2001-01-01, Point(1 1)@2001-01-02]');
+SELECT eDisjoint(geometry 'Point(1 1)', tgeompoint '[Point(1 1)@2001-01-01, Point(1 1)@2001-01-02]');
+SELECT eIntersects(geometry 'Point(2 2)', tgeompoint '[Point(1 1)@2001-01-01, Point(1 1)@2001-01-02]');
+-- Standing still for one segment and moving on the next
+SELECT eIntersects(geometry 'Point(1 1)', tgeompoint '[Point(1 1)@2001-01-01, Point(1 1)@2001-01-02, Point(3 3)@2001-01-03]');
+-- A point one unit in the last place off an end of a segment, off its line by
+-- 1.4e-10, is never met, as the restriction to it is empty; a point the
+-- segment holds is met where the restriction finds it
+SELECT eIntersects(tgeompoint 'SRID=3857;[Point(11766753.807779608 2430297.6148758945)@2020-06-01 10:03:15.693069+00, Point(11766749.172422219 2430311.880690344)@2020-06-01 10:03:16.464495+00)', geometry 'SRID=3857;Point(11766753.807779608 2430297.614875895)');
+SELECT atValue(tgeompoint 'SRID=3857;[Point(11766753.807779608 2430297.6148758945)@2020-06-01 10:03:15.693069+00, Point(11766749.172422219 2430311.880690344)@2020-06-01 10:03:16.464495+00)', geometry 'SRID=3857;Point(11766753.807779608 2430297.614875895)');
+SELECT eIntersects(tgeompoint 'SRID=3857;[Point(11766753.255648725 2430299.3141184947)@2020-06-01 17:09:13.432584+00, Point(11766753.807779608 2430297.6148758945)@2020-06-01 17:09:13.554138+00]', geometry 'SRID=3857;Point(11766753.807779608 2430297.614875895)');
+SELECT atValue(tgeompoint 'SRID=3857;[Point(11766753.255648725 2430299.3141184947)@2020-06-01 17:09:13.432584+00, Point(11766753.807779608 2430297.6148758945)@2020-06-01 17:09:13.554138+00]', geometry 'SRID=3857;Point(11766753.807779608 2430297.614875895)');
+SELECT eIntersects(tgeompoint 'SRID=3857;Point(11766753.807779608 2430297.6148758945)@2020-06-01 10:03:15.693069+00', geometry 'SRID=3857;Point(11766753.807779608 2430297.614875895)');
+SELECT tIntersects(tgeompoint 'SRID=3857;[Point(11766753.807779608 2430297.6148758945)@2020-06-01 10:03:15.693069+00, Point(11766749.172422219 2430311.880690344)@2020-06-01 10:03:16.464495+00)', geometry 'SRID=3857;Point(11766753.807779608 2430297.614875895)');
+SELECT eIntersects(tgeompoint '[Point(0 0)@2001-01-01, Point(3 3)@2001-01-04]', geometry 'Point(1 1)');
+SELECT atValue(tgeompoint '[Point(0 0)@2001-01-01, Point(3 3)@2001-01-04]', geometry 'Point(1 1)');
+SELECT eIntersects(tgeompoint '[Point(0 0)@2001-01-01, Point(3 3)@2001-01-04]', geometry 'Point(3 3)');
+-- A point a segment holds is met at its position whatever the size of the
+-- segment, one too short or too long for its squared length to be a double
+SELECT tIntersects(tgeompoint '[Point(0 0)@2001-01-01, Point(1e-170 1e-170)@2001-01-03]', geometry 'Point(5e-171 5e-171)');
+SELECT tIntersects(tgeompoint '[Point(-1e200 0)@2001-01-01, Point(1e200 0)@2001-01-05]', geometry 'Point(-5e199 0)');
+-- Empty
+SELECT eIntersects(geometry 'Point empty', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT eIntersects(geometry 'Point empty', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}');
+SELECT eIntersects(geometry 'Point empty', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]');
+SELECT eIntersects(geometry 'Point empty', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}');
+-- 3D
+SELECT eIntersects(geometry 'Point(1 1 1)', tgeompoint 'Point(1 1 1)@2001-01-01');
+SELECT eIntersects(geometry 'Point(1 1 1)', tgeompoint '{Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03}');
+SELECT eIntersects(geometry 'Point(1 1 1)', tgeompoint '[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03]');
+SELECT eIntersects(geometry 'Point(1 1 1)', tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}');
+-- Empty
+SELECT eIntersects(geometry 'Point Z empty', tgeompoint 'Point(1 1 1)@2001-01-01');
+SELECT eIntersects(geometry 'Point Z empty', tgeompoint '{Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03}');
+SELECT eIntersects(geometry 'Point Z empty', tgeompoint '[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03]');
+SELECT eIntersects(geometry 'Point Z empty', tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}');
+
+-- Geography
+SELECT eIntersects(geography 'Point(1.5 1.5)', tgeogpoint 'Point(1.5 1.5)@2001-01-01');
+SELECT eIntersects(geography 'Point(1.5 1.5)', tgeogpoint '{Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03}');
+SELECT eIntersects(geography 'Point(1.5 1.5)', tgeogpoint '[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03]');
+SELECT eIntersects(geography 'Point(1.5 1.5)', tgeogpoint '{[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03],[Point(3.5 3.5)@2001-01-04, Point(3.5 3.5)@2001-01-05]}');
+-- Empty
+SELECT eIntersects(geography 'Point empty', tgeogpoint 'Point(1.5 1.5)@2001-01-01');
+SELECT eIntersects(geography 'Point empty', tgeogpoint '{Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03}');
+SELECT eIntersects(geography 'Point empty', tgeogpoint '[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03]');
+SELECT eIntersects(geography 'Point empty', tgeogpoint '{[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03],[Point(3.5 3.5)@2001-01-04, Point(3.5 3.5)@2001-01-05]}');
+-- 3D
+SELECT eIntersects(geography 'Point(1.5 1.5 1.5)', tgeogpoint 'Point(1.5 1.5 1.5)@2001-01-01');
+SELECT eIntersects(geography 'Point(1.5 1.5 1.5)', tgeogpoint '{Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03}');
+SELECT eIntersects(geography 'Point(1.5 1.5 1.5)', tgeogpoint '[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03]');
+SELECT eIntersects(geography 'Point(1.5 1.5 1.5)', tgeogpoint '{[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03],[Point(3.5 3.5 3.5)@2001-01-04, Point(3.5 3.5 3.5)@2001-01-05]}');
+-- Empty
+SELECT eIntersects(geography 'Point Z empty', tgeogpoint 'Point(1.5 1.5 1.5)@2001-01-01');
+SELECT eIntersects(geography 'Point Z empty', tgeogpoint '{Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03}');
+SELECT eIntersects(geography 'Point Z empty', tgeogpoint '[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03]');
+SELECT eIntersects(geography 'Point Z empty', tgeogpoint '{[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03],[Point(3.5 3.5 3.5)@2001-01-04, Point(3.5 3.5 3.5)@2001-01-05]}');
+
+------------------------
+-- Temporal x Geo
+------------------------
+SELECT eIntersects(tgeompoint 'Point(1 1)@2001-01-01',  geometry 'Point(1 1)');
+SELECT eIntersects(tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}',  geometry 'Point(1 1)');
+SELECT eIntersects(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]',  geometry 'Point(1 1)');
+SELECT eIntersects(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}',  geometry 'Point(1 1)');
+-- Empty
+SELECT eIntersects(tgeompoint 'Point(1 1)@2001-01-01',  geometry 'Point empty');
+SELECT eIntersects(tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}',  geometry 'Point empty');
+SELECT eIntersects(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]',  geometry 'Point empty');
+SELECT eIntersects(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}',  geometry 'Point empty');
+-- 3D
+SELECT eIntersects(tgeompoint 'Point(1 1 1)@2001-01-01',  geometry 'Point(1 1 1)');
+SELECT eIntersects(tgeompoint '{Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03}',  geometry 'Point(1 1 1)');
+SELECT eIntersects(tgeompoint '[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03]',  geometry 'Point(1 1 1)');
+SELECT eIntersects(tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}',  geometry 'Point(1 1 1)');
+-- Empty
+SELECT eIntersects(tgeompoint 'Point(1 1 1)@2001-01-01',  geometry 'Point Z empty');
+SELECT eIntersects(tgeompoint '{Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03}',  geometry 'Point Z empty');
+SELECT eIntersects(tgeompoint '[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03]',  geometry 'Point Z empty');
+SELECT eIntersects(tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}',  geometry 'Point Z empty');
+
+-- Geography
+SELECT eIntersects(tgeogpoint 'Point(1.5 1.5)@2001-01-01',  geography 'Point(1.5 1.5)');
+SELECT eIntersects(tgeogpoint '{Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03}',  geography 'Point(1.5 1.5)');
+SELECT eIntersects(tgeogpoint '[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03]',  geography 'Point(1.5 1.5)');
+SELECT eIntersects(tgeogpoint '{[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03],[Point(3.5 3.5)@2001-01-04, Point(3.5 3.5)@2001-01-05]}',  geography 'Point(1.5 1.5)');
+-- Empty
+SELECT eIntersects(tgeogpoint 'Point(1.5 1.5)@2001-01-01',  geography 'Point empty');
+SELECT eIntersects(tgeogpoint '{Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03}',  geography 'Point empty');
+SELECT eIntersects(tgeogpoint '[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03]',  geography 'Point empty');
+SELECT eIntersects(tgeogpoint '{[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03],[Point(3.5 3.5)@2001-01-04, Point(3.5 3.5)@2001-01-05]}',  geography 'Point empty');
+-- 3D
+SELECT eIntersects(tgeogpoint 'Point(1.5 1.5 1.5)@2001-01-01',  geography 'Point(1.5 1.5 1.5)');
+SELECT eIntersects(tgeogpoint '{Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03}',  geography 'Point(1.5 1.5 1.5)');
+SELECT eIntersects(tgeogpoint '[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03]',  geography 'Point(1.5 1.5 1.5)');
+SELECT eIntersects(tgeogpoint '{[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03],[Point(3.5 3.5 3.5)@2001-01-04, Point(3.5 3.5 3.5)@2001-01-05]}',  geography 'Point(1.5 1.5 1.5)');
+-- Empty
+SELECT eIntersects(tgeogpoint 'Point(1.5 1.5 1.5)@2001-01-01',  geography 'Point Z empty');
+SELECT eIntersects(tgeogpoint '{Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03}',  geography 'Point Z empty');
+SELECT eIntersects(tgeogpoint '[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03]',  geography 'Point Z empty');
+SELECT eIntersects(tgeogpoint '{[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03],[Point(3.5 3.5 3.5)@2001-01-04, Point(3.5 3.5 3.5)@2001-01-05]}',  geography 'Point Z empty');
+
+------------------------
+-- Temporal x Temporal
+------------------------
+-- Temporal x Instant
+SELECT eIntersects(tgeompoint 'Point(1 1)@2001-01-01', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT eIntersects(tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT eIntersects(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT eIntersects(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}', tgeompoint 'Point(1 1)@2001-01-01');
+-- Temporal x Discrete Sequence
+SELECT eIntersects(tgeompoint 'Point(1 1)@2001-01-01', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}');
+SELECT eIntersects(tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}');
+SELECT eIntersects(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}');
+SELECT eIntersects(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}');
+-- Temporal x Continuous Sequence
+SELECT eIntersects(tgeompoint 'Point(1 1)@2001-01-01', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]');
+SELECT eIntersects(tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]');
+SELECT eIntersects(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]');
+SELECT eIntersects(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]');
+-- Temporal x SequenceSet
+SELECT eIntersects(tgeompoint 'Point(1 1)@2001-01-01', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}');
+SELECT eIntersects(tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}');
+SELECT eIntersects(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}');
+SELECT eIntersects(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}');
+-- A piece lying where the other value has no position decides neither
+-- quantifier: the two never meet, so they are always disjoint
+SELECT aDisjoint(tgeompoint '{[Point(0 0)@2001-01-01, Point(1 0)@2001-01-02], [Point(0 0)@2001-01-05, Point(1 0)@2001-01-06]}', tgeompoint '{[Point(0 5)@2001-01-04, Point(1 5)@2001-01-07]}');
+SELECT eIntersects(tgeompoint '{[Point(0 0)@2001-01-01, Point(1 0)@2001-01-02], [Point(0 0)@2001-01-05, Point(1 0)@2001-01-06]}', tgeompoint '{[Point(0 5)@2001-01-04, Point(1 5)@2001-01-07]}');
+-- Two discrete values that meet at their second common instant only, and stay apart at their
+-- third: every common instant is read
+SELECT eIntersects(tgeompoint '{Point(9 9)@2001-01-01, Point(0 0)@2001-01-02, Point(9 9)@2001-01-03}', tgeompoint '{Point(0 0)@2001-01-01, Point(0 0)@2001-01-02, Point(0 0)@2001-01-03}');
+SELECT eDwithin(tgeompoint '{Point(9 9)@2001-01-01, Point(0 0)@2001-01-02, Point(9 9)@2001-01-03}', tgeompoint '{Point(0 0)@2001-01-01, Point(0 0)@2001-01-02, Point(0 0)@2001-01-03}', 1);
+SELECT aDisjoint(tgeompoint '{Point(9 9)@2001-01-01, Point(0 0)@2001-01-02, Point(9 9)@2001-01-03}', tgeompoint '{Point(0 0)@2001-01-01, Point(0 0)@2001-01-02, Point(0 0)@2001-01-03}');
+SELECT aDwithin(tgeompoint '{Point(0 0)@2001-01-01, Point(9 9)@2001-01-02}', tgeompoint '{Point(0 0)@2001-01-01, Point(0 0)@2001-01-02}', 1);
+-- Two step values that meet at their first instant and part at a later one: an always
+-- relationship reads every instant
+SELECT aIntersects(tgeompoint 'Interp=Step;[Point(0 0)@2001-01-01, Point(9 9)@2001-01-02, Point(9 9)@2001-01-03]', tgeompoint 'Interp=Step;[Point(0 0)@2001-01-01, Point(0 0)@2001-01-03]');
+SELECT aDwithin(tgeompoint 'Interp=Step;[Point(0 0)@2001-01-01, Point(9 9)@2001-01-02, Point(9 9)@2001-01-03]', tgeompoint 'Interp=Step;[Point(0 0)@2001-01-01, Point(0 0)@2001-01-03]', 1);
+SELECT aDisjoint(tgeompoint 'Interp=Step;[Point(9 9)@2001-01-01, Point(0 0)@2001-01-02, Point(0 0)@2001-01-03]', tgeompoint 'Interp=Step;[Point(0 0)@2001-01-01, Point(0 0)@2001-01-03]');
+SELECT aDwithin(tgeompoint 'Interp=Step;[Point(0 0)@2001-01-01, Point(0 0)@2001-01-03]', tgeompoint 'Interp=Step;[Point(0 0)@2001-01-01, Point(0 0)@2001-01-02, Point(0 0)@2001-01-03]', 1);
+
+-- Mixed 2D/3D
+SELECT eIntersects(geometry 'Point(1 1 1)', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT eIntersects(tgeompoint 'Point(1 1 1)@2001-01-01', geometry 'Point(1 1)');
+
+SELECT eIntersects(geography 'Point(1.5 1.5 1.5)', tgeogpoint 'Point(1 1)@2001-01-01');
+SELECT eIntersects(tgeogpoint 'Point(1 1 1)@2001-01-01', geography 'Point(1.5 1.5)');
+
+-- Coverage
+SELECT eIntersects(tgeompoint '{Point(1 1)@2001-01-01, Point(1 1)@2001-01-03}', tgeompoint 'Point(1 1)@2001-01-02');
+SELECT eIntersects(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02], [Point(1 1)@2001-01-04, Point(2 2)@2001-01-05]}', tgeompoint 'Point(1 1)@2001-01-03');
+SELECT eIntersects(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02]', tgeompoint '{Point(2 2)@2001-01-01
+, Point(2 2)@2001-01-03}');
+SELECT eIntersects(tgeompoint '{[Point(1 1)@2001-01-01, Point(3 3)@2001-01-02], [Point(1 1)@2001-01-04, Point(3 3)@2001-01-05]}', tgeompoint '{Point(2 2)@2001-01-01, Point(2 2)@2001-01-02, Point(2 2)@2001-01-04, Point(2 2)@2001-01-06}');
+SELECT eIntersects(tgeompoint '{[Point(1 1)@2001-01-01, Point(1 1)@2001-01-02], [Point(3 3)@2001-01-03, Point(3 3)@2001-01-04)}', tgeompoint '[Point(2 2)@2001-01-01, Point(2 2)@2001-01-04]');
+SELECT eIntersects(tgeompoint 'Interp=Step;[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02]', tgeompoint '[Point(2 2)@2001-01-01, Point(1 1)@2001-01-02]');
+SELECT eIntersects(tgeompoint '[Point(0 0)@2001-01-01, Point(1 1)@2001-01-02]', tgeompoint 'Interp=Step;[Point(1 0)@2001-01-01, Point(1 1)@2001-01-02]');
+SELECT eIntersects(tgeompoint '[Point(1 1)@2019-09-01, Point(2 2)@2019-09-02]', tgeompoint '[Point(2 2)@2019-09-01, Point(1 1)@2019-09-02]');
+
+/* Errors */
+SELECT eIntersects(geometry 'SRID=5676;Point(1 1)', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT eIntersects(tgeompoint 'Point(1 1)@2001-01-01', geometry 'SRID=5676;Point(1 1)');
+SELECT eIntersects(tgeompoint 'Point(1 1)@2001-01-01', tgeompoint 'SRID=5676;Point(1 1)@2001-01-01');
+
+SELECT eIntersects(geography 'SRID=4283;Point(1 1)', tgeogpoint 'Point(1 1)@2001-01-01');
+SELECT eIntersects(tgeogpoint 'Point(1 1)@2001-01-01', geography 'SRID=4283;Point(1 1)');
+SELECT eIntersects(tgeogpoint 'Point(1 1)@2001-01-01', tgeogpoint 'SRID=4283;Point(1 1)@2001-01-01');
+
+-------------------------------------------------------------------------------
+-- eTouches, aTouches
+-- The function does not support 3D
+-------------------------------------------------------------------------------
+
+SELECT eTouches(geometry 'Point(1 1)', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT eTouches(geometry 'Point(1 1)', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}');
+SELECT eTouches(geometry 'Point(1 1)', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]');
+SELECT eTouches(geometry 'Point(1 1)', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}');
+
+SELECT eTouches(geometry 'Point empty', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT eTouches(geometry 'Point empty', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}');
+SELECT eTouches(geometry 'Point empty', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]');
+SELECT eTouches(geometry 'Point empty', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}');
+
+SELECT eTouches(tgeompoint 'Point(1 1)@2001-01-01',  geometry 'Point(1 1)');
+SELECT eTouches(tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}',  geometry 'Point(1 1)');
+SELECT eTouches(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]',  geometry 'Point(1 1)');
+SELECT eTouches(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}',  geometry 'Point(1 1)');
+
+SELECT eTouches(tgeompoint 'Point(1 1)@2001-01-01',  geometry 'Point empty');
+SELECT eTouches(tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}',  geometry 'Point empty');
+SELECT eTouches(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]',  geometry 'Point empty');
+SELECT eTouches(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}',  geometry 'Point empty');
+
+SELECT eTouches(geometry 'Point(1 1)', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}');
+SELECT eTouches(geometry 'Point(1 1)', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}');
+SELECT eTouches(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}',  geometry 'Point(1 1)');
+
+-- Coverage: Other geometry types
+SELECT eTouches(tgeompoint '[Point(0 0)@2001-01-01, Point(3 3)@2001-01-04]', geometry 'Triangle((1 1,1 2,2 1,1 1))');
+SELECT eTouches(tgeompoint '[Point(0 0)@2001-01-01, Point(3 3)@2001-01-04]', geometry 'CurvePolygon((1 1,2 2,3 1,2 0,1 1))');
+-- Notice that the boundary of a closed linear or circular string is empty !
+SELECT eTouches(tgeompoint '[Point(0 0)@2001-01-01, Point(1 1)@2001-01-02]', geometry 'CircularString(1 1,2 2,3 1,2 0,1 1)');
+-- The boundary of a compound curve is its two end points, or empty if closed
+SELECT eTouches(tgeompoint '[Point(0 0)@2001-01-01, Point(3 3)@2001-01-04]', geometry 'CompoundCurve(CircularString(1 1,2 2,3 1),(3 1,4 0))');
+SELECT eTouches(tgeompoint '[Point(0 0)@2001-01-01, Point(3 3)@2001-01-04]', geometry 'CompoundCurve(CircularString(1 1,2 2,3 1),(3 1,1 1))');
+-- The boundary of a multisurface is the union of the boundaries of its surfaces
+SELECT eTouches(tgeompoint '[Point(0 0)@2001-01-01, Point(3 3)@2001-01-04]', geometry 'MultiSurface(((1 1,3 1,3 3,1 3,1 1)),CurvePolygon(CircularString(5 5,6 6,7 5,6 4,5 5)))');
+
+-- A geography touches a temporal geography point where the point lies on its
+-- boundary, exactly on the degrees, in either order
+SELECT eTouches(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint '[Point(-5 5)@2001-01-01, Point(5 5)@2001-01-02]');
+SELECT eTouches(tgeogpoint '[Point(-5 5)@2001-01-01, Point(5 5)@2001-01-02]', geography 'Polygon((0 0,10 0,10 10,0 10,0 0))');
+SELECT eTouches(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint '[Point(-5 0)@2001-01-01, Point(5 0)@2001-01-02]');
+SELECT eTouches(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint '[Point(0 2)@2001-01-01, Point(0 8)@2001-01-02]');
+SELECT eTouches(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint '[Point(2 2)@2001-01-01, Point(8 8)@2001-01-02]');
+SELECT eTouches(geography 'Polygon((0 0,10 0,10 10,0 10,0 0),(4 4,4 6,6 6,6 4,4 4))', tgeogpoint '[Point(5 2)@2001-01-01, Point(5 8)@2001-01-02]');
+SELECT eTouches(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint 'Point(10 5)@2001-01-01');
+SELECT eTouches(tgeogpoint 'Point(10 5)@2001-01-01', geography 'Point empty');
+
+/* Errors */
+SELECT eTouches(geometry 'SRID=5676;Point(1 1)', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT eTouches(geography 'Linestring(0 0,10 0)', tgeogpoint '[Point(5 -1)@2001-01-01, Point(5 1)@2001-01-02]');
+SELECT eTouches(tgeompoint 'Point(1 1)@2001-01-01', geometry 'SRID=5676;Point(1 1)');
+SELECT eTouches(tgeompoint 'Point(1 1 1)@2001-01-01', geometry 'Point(1 1 1)');
+
+-------------------------------------------------------------------------------
+
+SELECT aTouches(geometry 'Point(1 1)', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT aTouches(geometry 'Point(1 1)', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}');
+SELECT aTouches(geometry 'Point(1 1)', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]');
+SELECT aTouches(geometry 'Point(1 1)', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}');
+
+SELECT aTouches(geometry 'Point empty', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT aTouches(geometry 'Point empty', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}');
+SELECT aTouches(geometry 'Point empty', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]');
+SELECT aTouches(geometry 'Point empty', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}');
+
+SELECT aTouches(tgeompoint 'Point(1 1)@2001-01-01',  geometry 'Point(1 1)');
+SELECT aTouches(tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}',  geometry 'Point(1 1)');
+SELECT aTouches(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]',  geometry 'Point(1 1)');
+SELECT aTouches(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}',  geometry 'Point(1 1)');
+
+SELECT aTouches(tgeompoint 'Point(1 1)@2001-01-01',  geometry 'Point empty');
+SELECT aTouches(tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}',  geometry 'Point empty');
+SELECT aTouches(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]',  geometry 'Point empty');
+SELECT aTouches(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}',  geometry 'Point empty');
+
+SELECT aTouches(geometry 'Point(1 1)', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}');
+SELECT aTouches(geometry 'Point(1 1)', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}');
+SELECT aTouches(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}',  geometry 'Point(1 1)');
+
+-- Coverage: Other geometry types
+SELECT aTouches(tgeompoint '[Point(0 0)@2001-01-01, Point(3 3)@2001-01-04]', geometry 'Triangle((1 1,1 2,2 1,1 1))');
+SELECT aTouches(tgeompoint '[Point(0 0)@2001-01-01, Point(3 3)@2001-01-04]', geometry 'CurvePolygon((1 1,2 2,3 1,2 0,1 1))');
+-- Notice that the boundary of a closed linear or circular string is empty !
+SELECT aTouches(tgeompoint '[Point(0 0)@2001-01-01, Point(1 1)@2001-01-02]', geometry 'CircularString(1 1,2 2,3 1,2 0,1 1)');
+
+SELECT aTouches(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint '[Point(-5 5)@2001-01-01, Point(5 5)@2001-01-02]');
+SELECT aTouches(tgeogpoint '[Point(-5 5)@2001-01-01, Point(5 5)@2001-01-02]', geography 'Polygon((0 0,10 0,10 10,0 10,0 0))');
+SELECT aTouches(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint '[Point(-5 0)@2001-01-01, Point(5 0)@2001-01-02]');
+SELECT aTouches(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint '[Point(0 2)@2001-01-01, Point(0 8)@2001-01-02]');
+SELECT aTouches(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint '[Point(2 2)@2001-01-01, Point(8 8)@2001-01-02]');
+SELECT aTouches(geography 'Polygon((0 0,10 0,10 10,0 10,0 0),(4 4,4 6,6 6,6 4,4 4))', tgeogpoint '[Point(5 2)@2001-01-01, Point(5 8)@2001-01-02]');
+SELECT aTouches(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', tgeogpoint 'Point(10 5)@2001-01-01');
+SELECT aTouches(tgeogpoint 'Point(10 5)@2001-01-01', geography 'Point empty');
+
+/* Errors */
+SELECT aTouches(geometry 'SRID=5676;Point(1 1)', tgeompoint 'Point(1 1)@2001-01-01');
+SELECT aTouches(geography 'Linestring(0 0,10 0)', tgeogpoint '[Point(5 -1)@2001-01-01, Point(5 1)@2001-01-02]');
+SELECT aTouches(tgeompoint 'Point(1 1)@2001-01-01', geometry 'SRID=5676;Point(1 1)');
+SELECT aTouches(tgeompoint 'Point(1 1 1)@2001-01-01', geometry 'Point(1 1 1)');
+
+-------------------------------------------------------------------------------
+-- eDwithin
+-------------------------------------------------------------------------------
+
+SELECT eDwithin(geometry 'Linestring(1 1,2 2)', tgeompoint 'Point(1 1)@2001-01-01', 2);
+SELECT eDwithin(geometry 'Linestring(1 1,2 2)', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}', 2);
+SELECT eDwithin(geometry 'Linestring(1 1,2 2)', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]', 2);
+SELECT eDwithin(geometry 'Linestring(1 1,2 2)', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}', 2);
+
+SELECT eDwithin(geometry 'Linestring empty', tgeompoint 'Point(1 1)@2001-01-01', 2);
+SELECT eDwithin(geometry 'Linestring empty', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}', 2);
+SELECT eDwithin(geometry 'Linestring empty', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]', 2);
+SELECT eDwithin(geometry 'Linestring empty', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}', 2);
+
+SELECT eDwithin(geometry 'Linestring(1 1 1,2 2 2)', tgeompoint 'Point(1 1 1)@2001-01-01', 2);
+SELECT eDwithin(geometry 'Linestring(1 1 1,2 2 2)', tgeompoint '{Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03}', 2);
+SELECT eDwithin(geometry 'Linestring(1 1 1,2 2 2)', tgeompoint '[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03]', 2);
+SELECT eDwithin(geometry 'Linestring(1 1 1,2 2 2)', tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}', 2);
+
+SELECT eDwithin(geometry 'Linestring Z empty', tgeompoint 'Point(1 1 1)@2001-01-01', 2);
+SELECT eDwithin(geometry 'Linestring Z empty', tgeompoint '{Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03}', 2);
+SELECT eDwithin(geometry 'Linestring Z empty', tgeompoint '[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03]', 2);
+SELECT eDwithin(geometry 'Linestring Z empty', tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}', 2);
+
+SELECT eDwithin(geography 'Linestring(1.5 1.5,2.5 2.5)', tgeogpoint 'Point(1.5 1.5)@2001-01-01', 2);
+SELECT eDwithin(geography 'Linestring(1.5 1.5,2.5 2.5)', tgeogpoint '{Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03}', 2);
+SELECT eDwithin(geography 'Linestring(1.5 1.5,2.5 2.5)', tgeogpoint '[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03]', 2);
+SELECT eDwithin(geography 'Linestring(1.5 1.5,2.5 2.5)', tgeogpoint '{[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03],[Point(3.5 3.5)@2001-01-04, Point(3.5 3.5)@2001-01-05]}', 2);
+
+SELECT eDwithin(geography 'Linestring empty', tgeogpoint 'Point(1.5 1.5)@2001-01-01', 2);
+SELECT eDwithin(geography 'Linestring empty', tgeogpoint '{Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03}', 2);
+SELECT eDwithin(geography 'Linestring empty', tgeogpoint '[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03]', 2);
+SELECT eDwithin(geography 'Linestring empty', tgeogpoint '{[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03],[Point(3.5 3.5)@2001-01-04, Point(3.5 3.5)@2001-01-05]}', 2);
+
+SELECT eDwithin(geography 'Linestring(1.5 1.5 1.5,2.5 2.5 2.5)', tgeogpoint 'Point(1.5 1.5 1.5)@2001-01-01', 2);
+SELECT eDwithin(geography 'Linestring(1.5 1.5 1.5,2.5 2.5 2.5)', tgeogpoint '{Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03}', 2);
+SELECT eDwithin(geography 'Linestring(1.5 1.5 1.5,2.5 2.5 2.5)', tgeogpoint '[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03]', 2);
+SELECT eDwithin(geography 'Linestring(1.5 1.5 1.5,2.5 2.5 2.5)', tgeogpoint '{[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03],[Point(3.5 3.5 3.5)@2001-01-04, Point(3.5 3.5 3.5)@2001-01-05]}', 2);
+
+SELECT eDwithin(geography 'Linestring Z empty', tgeogpoint 'Point(1.5 1.5 1.5)@2001-01-01', 2);
+SELECT eDwithin(geography 'Linestring Z empty', tgeogpoint '{Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03}', 2);
+SELECT eDwithin(geography 'Linestring Z empty', tgeogpoint '[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03]', 2);
+SELECT eDwithin(geography 'Linestring Z empty', tgeogpoint '{[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03],[Point(3.5 3.5 3.5)@2001-01-04, Point(3.5 3.5 3.5)@2001-01-05]}', 2);
+
+SELECT eDwithin(tgeompoint 'Point(1 1)@2001-01-01',  geometry 'Linestring(1 1,2 2)', 2);
+SELECT eDwithin(tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}',  geometry 'Linestring(1 1,2 2)', 2);
+SELECT eDwithin(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]',  geometry 'Linestring(1 1,2 2)', 2);
+SELECT eDwithin(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}',  geometry 'Point(1 1)', 2);
+
+SELECT eDwithin(tgeompoint 'Point(1 1)@2001-01-01',  geometry 'Linestring empty', 2);
+SELECT eDwithin(tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}',  geometry 'Linestring empty', 2);
+SELECT eDwithin(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]',  geometry 'Linestring empty', 2);
+SELECT eDwithin(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}',  geometry 'Linestring empty', 2);
+
+-- A point whose distance to another exceeds the bound by less than half a unit in the last
+-- place, so that the distance rounds onto the bound: false at the bound, true at the next double
+SELECT eDwithin(tgeompoint 'Point(3521230.2205715757 3699095.11558644)@2001-01-01', geometry 'Point(3520706.499939835 3700978.1645263466)', 1954.522092531518);
+SELECT eDwithin(tgeompoint '[Point(3521230.2205715757 3699095.11558644)@2001-01-01, Point(3521230.2205715757 3699095.11558644)@2001-01-02]', geometry 'Point(3520706.499939835 3700978.1645263466)', 1954.522092531518);
+SELECT eDwithin(tgeompoint '[Point(3521230.2205715757 3699095.11558644)@2001-01-01, Point(3521230.2205715757 3699095.11558644)@2001-01-02]', geometry 'Point(3520706.499939835 3700978.1645263466)', 1954.5220925315182);
+SELECT aDwithin(tgeompoint '[Point(3521230.2205715757 3699095.11558644)@2001-01-01, Point(3521230.2205715757 3699095.11558644)@2001-01-02]', geometry 'Point(3520706.499939835 3700978.1645263466)', 1954.522092531518);
+SELECT aDwithin(tgeompoint '[Point(3521230.2205715757 3699095.11558644)@2001-01-01, Point(3521230.2205715757 3699095.11558644)@2001-01-02]', geometry 'Point(3520706.499939835 3700978.1645263466)', 1954.5220925315182);
+
+SELECT eDwithin(tgeompoint 'Point(1 1 1)@2001-01-01',  geometry 'Linestring(1 1 1,2 2 2)', 2);
+SELECT eDwithin(tgeompoint '{Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03}',  geometry 'Linestring(1 1 1,2 2 2)', 2);
+SELECT eDwithin(tgeompoint '[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03]',  geometry 'Linestring(1 1 1,2 2 2)', 2);
+SELECT eDwithin(tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}',  geometry 'Linestring(1 1 1,2 2 2)', 2);
+
+SELECT eDwithin(tgeompoint 'Point(1 1 1)@2001-01-01',  geometry 'Linestring Z empty', 2);
+SELECT eDwithin(tgeompoint '{Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03}',  geometry 'Linestring Z empty', 2);
+SELECT eDwithin(tgeompoint '[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03]',  geometry 'Linestring Z empty', 2);
+SELECT eDwithin(tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}',  geometry 'Linestring Z empty', 2);
+
+SELECT eDwithin(tgeogpoint 'Point(1.5 1.5)@2001-01-01',  geography 'Linestring(1.5 1.5,2.5 2.5)', 2);
+SELECT eDwithin(tgeogpoint '{Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03}',  geography 'Linestring(1.5 1.5,2.5 2.5)', 2);
+SELECT eDwithin(tgeogpoint '[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03]',  geography 'Linestring(1.5 1.5,2.5 2.5)', 2);
+SELECT eDwithin(tgeogpoint '{[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03],[Point(3.5 3.5)@2001-01-04, Point(3.5 3.5)@2001-01-05]}',  geography 'Linestring(1.5 1.5,2.5 2.5)', 2);
+
+SELECT eDwithin(tgeogpoint 'Point(1.5 1.5)@2001-01-01',  geography 'Linestring empty', 2);
+SELECT eDwithin(tgeogpoint '{Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03}',  geography 'Linestring empty', 2);
+SELECT eDwithin(tgeogpoint '[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03]',  geography 'Linestring empty', 2);
+SELECT eDwithin(tgeogpoint '{[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03],[Point(3.5 3.5)@2001-01-04, Point(3.5 3.5)@2001-01-05]}',  geography 'Linestring empty', 2);
+
+SELECT eDwithin(tgeogpoint 'Point(1.5 1.5 1.5)@2001-01-01',  geography 'Linestring(1.5 1.5 1.5,2.5 2.5 2.5)', 2);
+SELECT eDwithin(tgeogpoint '{Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03}',  geography 'Linestring(1.5 1.5 1.5,2.5 2.5 2.5)', 2);
+SELECT eDwithin(tgeogpoint '[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03]',  geography 'Linestring(1.5 1.5 1.5,2.5 2.5 2.5)', 2);
+SELECT eDwithin(tgeogpoint '{[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03],[Point(3.5 3.5 3.5)@2001-01-04, Point(3.5 3.5 3.5)@2001-01-05]}',  geography 'Linestring(1.5 1.5 1.5,2.5 2.5 2.5)', 2);
+
+SELECT eDwithin(tgeogpoint 'Point(1.5 1.5 1.5)@2001-01-01',  geography 'Linestring Z empty', 2);
+SELECT eDwithin(tgeogpoint '{Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03}',  geography 'Linestring Z empty', 2);
+SELECT eDwithin(tgeogpoint '[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03]',  geography 'Linestring Z empty', 2);
+SELECT eDwithin(tgeogpoint '{[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03],[Point(3.5 3.5 3.5)@2001-01-04, Point(3.5 3.5 3.5)@2001-01-05]}',  geography 'Linestring Z empty', 2);
+
+-- NULL
+SELECT eDwithin(tgeompoint 'Point(1 1)@2001-01-01', tgeompoint 'Point(1 1)@2001-01-02', 2);
+
+SELECT eDwithin(tgeompoint 'Point(1 1)@2001-01-01', tgeompoint 'Point(1 1)@2001-01-01', 2);
+SELECT eDwithin(tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}', tgeompoint 'Point(1 1)@2001-01-01', 2);
+SELECT eDwithin(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]', tgeompoint 'Point(1 1)@2001-01-01', 2);
+SELECT eDwithin(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}', tgeompoint 'Point(1 1)@2001-01-01', 2);
+SELECT eDwithin(tgeompoint 'Point(1 1)@2001-01-01', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}', 2);
+SELECT eDwithin(tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}', 2);
+SELECT eDwithin(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}', 2);
+SELECT eDwithin(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}', 2);
+SELECT eDwithin(tgeompoint 'Point(1 1)@2001-01-01', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]', 2);
+SELECT eDwithin(tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]', 2);
+SELECT eDwithin(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]', 2);
+SELECT eDwithin(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}', tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]', 2);
+SELECT eDwithin(tgeompoint 'Point(1 1)@2001-01-01', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}', 2);
+SELECT eDwithin(tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03}', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}', 2);
+SELECT eDwithin(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03]', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}', 2);
+SELECT eDwithin(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}', tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}', 2);
+
+SELECT eDwithin(tgeompoint '[Point(1 1)@2001-01-02]', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-03}', 10);
+SELECT eDwithin(tgeompoint '[Point(1 1)@2001-01-02, Point(2 2)@2001-01-03, Point(1 1)@2001-01-05]', tgeompoint '{Point(1 1)@2001-01-04, Point(2 2)@2001-01-06}', 10);
+SELECT eDwithin(tgeompoint '[Point(1 1)@2001-01-01, Point(1 1)@2001-01-02]', tgeompoint '[Point(2 2)@2001-01-01, Point(2 2)@2001-01-02]', 2);
+SELECT eDwithin(tgeompoint '[Point(1 1)@2001-01-01, Point(0 0)@2001-01-02]', tgeompoint '[Point(0 2)@2001-01-01, Point(1 1)@2001-01-02]', 2);
+SELECT eDwithin(tgeompoint '{[Point(1 1)@2001-01-02, Point(2 2)@2001-01-03],[Point(1 1)@2001-01-05]}', tgeompoint '{Point(1 1)@2001-01-01, Point(2 2)@2001-01-04}', 10);
+SELECT eDwithin(tgeompoint '{[Point(1 1)@2001-01-02, Point(2 2)@2001-01-03],[Point(1 1)@2001-01-06]}', tgeompoint '[Point(1 1)@2001-01-04, Point(2 2)@2001-01-05]', 10);
+SELECT eDwithin(tgeompoint '{[Point(1 1)@2001-01-02, Point(2 2)@2001-01-03],[Point(1 1)@2001-01-06]}', tgeompoint '{[Point(1 1)@2001-01-01],[Point(1 1)@2001-01-04, Point(2 2)@2001-01-05]}', 10);
+
+-- Two moving points exactly the distance apart, which doubles cannot tell
+-- from one unit in the last place nearer or farther: a point passing 1 from
+-- one at rest, at the origin and among projected coordinates, and a point
+-- whose ends lie on a 3-4-5 triangle 5 from one at rest
+SELECT eDwithin(tgeompoint '[Point(-1000000 1)@2001-01-01, Point(1500000 1)@2001-01-02]', tgeompoint '[Point(0 0)@2001-01-01, Point(0 0)@2001-01-02]', 1);
+SELECT eDwithin(tgeompoint '[Point(-1000000 1)@2001-01-01, Point(1500000 1)@2001-01-02]', tgeompoint '[Point(0 0)@2001-01-01, Point(0 0)@2001-01-02]', 0.9999999999999999);
+SELECT eDwithin(tgeompoint '[Point(9000000 10000001)@2001-01-01, Point(11500000 10000001)@2001-01-02]', tgeompoint '[Point(10000000 10000000)@2001-01-01, Point(10000000 10000000)@2001-01-02]', 1);
+SELECT eDwithin(tgeompoint '[Point(9000000 10000001)@2001-01-01, Point(11500000 10000001)@2001-01-02]', tgeompoint '[Point(10000000 10000000)@2001-01-01, Point(10000000 10000000)@2001-01-02]', 0.9999999999999999);
+SELECT aDwithin(tgeompoint '[Point(3 4)@2001-01-01, Point(-4 3)@2001-01-02]', tgeompoint '[Point(0 0)@2001-01-01, Point(0 0)@2001-01-02]', 5);
+SELECT aDwithin(tgeompoint '[Point(3 4)@2001-01-01, Point(-4 3)@2001-01-02]', tgeompoint '[Point(0 0)@2001-01-01, Point(0 0)@2001-01-02]', 4.999999999999999);
+
+SELECT eDwithin(tgeompoint 'Point(1 1 1)@2001-01-01', tgeompoint 'Point(1 1 1)@2001-01-01', 2);
+SELECT eDwithin(tgeompoint '{Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03}', tgeompoint 'Point(1 1 1)@2001-01-01', 2);
+SELECT eDwithin(tgeompoint '[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03]', tgeompoint 'Point(1 1 1)@2001-01-01', 2);
+SELECT eDwithin(tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}', tgeompoint 'Point(1 1 1)@2001-01-01', 2);
+SELECT eDwithin(tgeompoint 'Point(1 1 1)@2001-01-01', tgeompoint '{Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03}', 2);
+SELECT eDwithin(tgeompoint '{Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03}', tgeompoint '{Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03}', 2);
+SELECT eDwithin(tgeompoint '[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03]', tgeompoint '{Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03}', 2);
+SELECT eDwithin(tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}', tgeompoint '{Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03}', 2);
+SELECT eDwithin(tgeompoint 'Point(1 1 1)@2001-01-01', tgeompoint '[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03]', 2);
+SELECT eDwithin(tgeompoint '{Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03}', tgeompoint '[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03]', 2);
+SELECT eDwithin(tgeompoint '[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03]', tgeompoint '[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03]', 2);
+SELECT eDwithin(tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}', tgeompoint '[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03]', 2);
+SELECT eDwithin(tgeompoint 'Point(1 1 1)@2001-01-01', tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}', 2);
+SELECT eDwithin(tgeompoint '{Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03}', tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}', 2);
+SELECT eDwithin(tgeompoint '[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03]', tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}', 2);
+SELECT eDwithin(tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}', tgeompoint '{[Point(1 1 1)@2001-01-01, Point(2 2 2)@2001-01-02, Point(1 1 1)@2001-01-03],[Point(3 3 3)@2001-01-04, Point(3 3 3)@2001-01-05]}', 2);
+
+SELECT eDwithin(tgeogpoint 'Point(1.5 1.5)@2001-01-01', tgeogpoint 'Point(1.5 1.5)@2001-01-01', 2);
+SELECT eDwithin(tgeogpoint '{Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03}', tgeogpoint 'Point(1.5 1.5)@2001-01-01', 2);
+SELECT eDwithin(tgeogpoint '[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03]', tgeogpoint 'Point(1.5 1.5)@2001-01-01', 2);
+SELECT eDwithin(tgeogpoint '{[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03],[Point(3.5 3.5)@2001-01-04, Point(3.5 3.5)@2001-01-05]}', tgeogpoint 'Point(1.5 1.5)@2001-01-01', 2);
+SELECT eDwithin(tgeogpoint 'Point(1.5 1.5)@2001-01-01', tgeogpoint '{Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03}', 2);
+SELECT eDwithin(tgeogpoint '{Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03}', tgeogpoint '{Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03}', 2);
+SELECT eDwithin(tgeogpoint '[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03]', tgeogpoint '{Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03}', 2);
+SELECT eDwithin(tgeogpoint '{[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03],[Point(3.5 3.5)@2001-01-04, Point(3.5 3.5)@2001-01-05]}', tgeogpoint '{Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03}', 2);
+SELECT eDwithin(tgeogpoint 'Point(1.5 1.5)@2001-01-01', tgeogpoint '[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03]', 2);
+SELECT eDwithin(tgeogpoint '{Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03}', tgeogpoint '[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03]', 2);
+SELECT eDwithin(tgeogpoint '[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03]', tgeogpoint '[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03]', 2);
+SELECT eDwithin(tgeogpoint '{[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03],[Point(3.5 3.5)@2001-01-04, Point(3.5 3.5)@2001-01-05]}', tgeogpoint '[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03]', 2);
+SELECT eDwithin(tgeogpoint 'Point(1.5 1.5)@2001-01-01', tgeogpoint '{[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03],[Point(3.5 3.5)@2001-01-04, Point(3.5 3.5)@2001-01-05]}', 2);
+SELECT eDwithin(tgeogpoint '{Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03}', tgeogpoint '{[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03],[Point(3.5 3.5)@2001-01-04, Point(3.5 3.5)@2001-01-05]}', 2);
+SELECT eDwithin(tgeogpoint '[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03]', tgeogpoint '{[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03],[Point(3.5 3.5)@2001-01-04, Point(3.5 3.5)@2001-01-05]}', 2);
+SELECT eDwithin(tgeogpoint '{[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03],[Point(3.5 3.5)@2001-01-04, Point(3.5 3.5)@2001-01-05]}', tgeogpoint '{[Point(1.5 1.5)@2001-01-01, Point(2.5 2.5)@2001-01-02, Point(1.5 1.5)@2001-01-03],[Point(3.5 3.5)@2001-01-04, Point(3.5 3.5)@2001-01-05]}', 2);
+
+SELECT eDwithin(tgeogpoint 'Point(1.5 1.5 1.5)@2001-01-01', tgeogpoint 'Point(1.5 1.5 1.5)@2001-01-01', 2);
+SELECT eDwithin(tgeogpoint '{Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03}', tgeogpoint 'Point(1.5 1.5 1.5)@2001-01-01', 2);
+SELECT eDwithin(tgeogpoint '[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03]', tgeogpoint 'Point(1.5 1.5 1.5)@2001-01-01', 2);
+SELECT eDwithin(tgeogpoint '{[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03],[Point(3.5 3.5 3.5)@2001-01-04, Point(3.5 3.5 3.5)@2001-01-05]}', tgeogpoint 'Point(1.5 1.5 1.5)@2001-01-01', 2);
+SELECT eDwithin(tgeogpoint 'Point(1.5 1.5 1.5)@2001-01-01', tgeogpoint '{Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03}', 2);
+SELECT eDwithin(tgeogpoint '{Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03}', tgeogpoint '{Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03}', 2);
+SELECT eDwithin(tgeogpoint '[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03]', tgeogpoint '{Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03}', 2);
+SELECT eDwithin(tgeogpoint '{[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03],[Point(3.5 3.5 3.5)@2001-01-04, Point(3.5 3.5 3.5)@2001-01-05]}', tgeogpoint '{Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03}', 2);
+SELECT eDwithin(tgeogpoint 'Point(1.5 1.5 1.5)@2001-01-01', tgeogpoint '[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03]', 2);
+SELECT eDwithin(tgeogpoint '{Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03}', tgeogpoint '[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03]', 2);
+SELECT eDwithin(tgeogpoint '[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03]', tgeogpoint '[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03]', 2);
+SELECT eDwithin(tgeogpoint '{[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03],[Point(3.5 3.5 3.5)@2001-01-04, Point(3.5 3.5 3.5)@2001-01-05]}', tgeogpoint '[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03]', 2);
+SELECT eDwithin(tgeogpoint 'Point(1.5 1.5 1.5)@2001-01-01', tgeogpoint '{[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03],[Point(3.5 3.5 3.5)@2001-01-04, Point(3.5 3.5 3.5)@2001-01-05]}', 2);
+SELECT eDwithin(tgeogpoint '{Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03}', tgeogpoint '{[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03],[Point(3.5 3.5 3.5)@2001-01-04, Point(3.5 3.5 3.5)@2001-01-05]}', 2);
+SELECT eDwithin(tgeogpoint '[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03]', tgeogpoint '{[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03],[Point(3.5 3.5 3.5)@2001-01-04, Point(3.5 3.5 3.5)@2001-01-05]}', 2);
+SELECT eDwithin(tgeogpoint '{[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03],[Point(3.5 3.5 3.5)@2001-01-04, Point(3.5 3.5 3.5)@2001-01-05]}', tgeogpoint '{[Point(1.5 1.5 1.5)@2001-01-01, Point(2.5 2.5 2.5)@2001-01-02, Point(1.5 1.5 1.5)@2001-01-03],[Point(3.5 3.5 3.5)@2001-01-04, Point(3.5 3.5 3.5)@2001-01-05]}', 2);
+
+SELECT eDwithin(tgeompoint '{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02]}', tgeompoint '{[Point(1 2)@2001-01-01, Point(2 3)@2001-01-02]}', 0.5);
+
+-- Step interpolation
+SELECT eDwithin(tgeompoint 'Interp=Step;{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}', tgeompoint 'Interp=Step;{[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(1 1)@2001-01-03],[Point(3 3)@2001-01-04, Point(3 3)@2001-01-05]}', 2);
+
+-- Mixed 2D/3D
+SELECT eDwithin(geometry 'Point(1 1 1)', tgeompoint 'Point(1 1)@2001-01-01', 2);
+SELECT eDwithin(tgeompoint 'Point(1 1 1)@2001-01-01', geometry 'Point(1 1)', 2);
+SELECT eDwithin(tgeompoint 'Point(1 1 1)@2001-01-01', tgeompoint 'Point(1 1)@2001-01-01', 2);
+
+SELECT eDwithin(geography 'Point(1.5 1.5 1.5)', tgeogpoint 'Point(1 1)@2001-01-01', 2);
+SELECT eDwithin(tgeogpoint 'Point(1 1 1)@2001-01-01', geography 'Point(1.5 1.5)', 2);
+SELECT eDwithin(tgeogpoint 'Point(1 1 1)@2001-01-01', tgeogpoint 'Point(1 1)@2001-01-01', 2);
+
+-- Coverage
+SELECT eDwithin(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02]', tgeompoint '[Point(4 4)@2001-01-01, Point(2 1)@2001-01-02]', 1);
+SELECT eDwithin(tgeompoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02]', tgeompoint '[Point(4 4)@2001-01-01, Point(2 3)@2001-01-02]', 1);
+-- Trajectories far apart at both shared endpoints that meet only strictly
+-- between the vertices
+SELECT eDwithin(tgeompoint '[Point(0 0)@2001-01-01, Point(10 0)@2001-01-02]', tgeompoint '[Point(5 -100)@2001-01-01, Point(5 100)@2001-01-02]', 1);
+-- Geodetic points within the distance only at a bound of their common period
+-- that the period excludes, or apart right after a lower bound that it
+-- excludes
+SELECT eDwithin(tgeogpoint '[Point(0 0)@2001-01-01, Point(0 0)@2001-01-02)', tgeogpoint '[Point(2 0)@2001-01-01, Point(0 0)@2001-01-02)', 0);
+SELECT eDwithin(tgeogpoint '[Point(0 0)@2001-01-01, Point(0 0)@2001-01-02]', tgeogpoint '[Point(2 0)@2001-01-01, Point(0 0)@2001-01-02]', 0);
+SELECT aDwithin(tgeogpoint '(Point(0 0)@2001-01-01, Point(0 0)@2001-01-02]', tgeogpoint '(Point(2 0)@2001-01-01, Point(0 0)@2001-01-02]', 100000);
+SELECT eDwithin(tgeompoint 'Interp=Step;[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02]', tgeompoint 'Interp=Step;[Point(5 0)@2001-01-01, Point(3 2)@2001-01-02]', 1);
+SELECT eDwithin(tgeompoint 'Interp=Step;[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02]', tgeompoint 'Interp=Step;[Point(2 2)@2001-01-01, Point(2 2)@2001-01-02]', 1);
+
+/* Errors */
+SELECT eDwithin(geometry 'SRID=5676;Point(1 1)', tgeompoint 'Point(1 1)@2001-01-01', 2);
+SELECT eDwithin(tgeompoint 'Point(1 1)@2001-01-01', geometry 'SRID=5676;Point(1 1)', 2);
+SELECT eDwithin(tgeompoint 'SRID=5676;Point(1 1)@2001-01-01', tgeompoint 'Point(1 1)@2001-01-01', 2);
+
+SELECT eDwithin(geography 'SRID=4283;Point(1 1)', tgeogpoint 'Point(1 1)@2001-01-01', 2);
+SELECT eDwithin(tgeogpoint 'Point(1 1)@2001-01-01', geography 'SRID=4283;Point(1 1)', 2);
+SELECT eDwithin(tgeogpoint 'SRID=4283;Point(1 1)@2001-01-01', tgeogpoint 'Point(1 1)@2001-01-01', 2);
+
+-------------------------------------------------------------------------------
+-- Crossing-value synchronization with non-coincident time spans: two trips
+-- that never meet must report eIntersects false / aDisjoint true even when one
+-- time span strictly contains the other
+SELECT eIntersects(
+  tgeompoint '[Point(0 0)@2001-01-01, Point(0 10)@2001-01-02]',
+  tgeompoint '[Point(100 0)@2001-01-01, Point(100 10)@2001-01-03]');
+SELECT aDisjoint(
+  tgeompoint '[Point(0 0)@2001-01-01, Point(0 10)@2001-01-02]',
+  tgeompoint '[Point(100 0)@2001-01-01, Point(100 10)@2001-01-03]');
+-- A genuine coincidence over the common time is still detected
+SELECT eIntersects(
+  tgeompoint '[Point(5 5)@2001-01-01, Point(5 5)@2001-01-02]',
+  tgeompoint '[Point(0 0)@2001-01-01, Point(10 10)@2001-01-03]');
+
+-- A trajectory that reaches the boundary of a polygon without entering its
+-- interior meets it at that instant alone
+SELECT eIntersects(geometry 'Polygon((-1 -1,-1 1,1 1,1 -1,-1 -1))',
+  tgeompoint '[Point(-3 -3)@2001-01-01, Point(-1 -1)@2001-01-02]');
+SELECT eIntersects(geometry 'Polygon((-1 -1,-1 1,1 1,1 -1,-1 -1))',
+  tgeompoint '[Point(-1 -1)@2001-01-01, Point(-3 -3)@2001-01-02]');
+SELECT eIntersects(geometry 'Polygon((-1 -1,-1 1,1 1,1 -1,-1 -1))',
+  tgeompoint '[Point(-3 0)@2001-01-01, Point(-1 0)@2001-01-02]');
+SELECT eIntersects(geometry 'Polygon((-1 -1,-1 1,1 1,1 -1,-1 -1))',
+  tgeompoint '[Point(-3 -1)@2001-01-01, Point(-1 -1)@2001-01-02, Point(-3 -1)@2001-01-03]');
+SELECT tIntersects(geometry 'Polygon((-1 -1,-1 1,1 1,1 -1,-1 -1))',
+  tgeompoint '[Point(-3 -1)@2001-01-01, Point(-1 -1)@2001-01-02, Point(-3 -1)@2001-01-03]');
+SELECT atGeometry(
+  tgeompoint '[Point(-3 -1)@2001-01-01, Point(-1 -1)@2001-01-02, Point(-3 -1)@2001-01-03]',
+  geometry 'Polygon((-1 -1,-1 1,1 1,1 -1,-1 -1))');
+
+-- A 3D and a 2D temporal point are within a distance in 2D, in either order
+-- and against a geometry, and two 3D temporal points in 3D
+SELECT eDwithin(tgeompoint '[Point(0 0 5)@2001-01-01, Point(2 0 5)@2001-01-03]', tgeompoint '[Point(1 1)@2001-01-01, Point(1 1)@2001-01-03]', 1.2);
+SELECT eDwithin(tgeompoint '[Point(1 1)@2001-01-01, Point(1 1)@2001-01-03]', tgeompoint '[Point(0 0 5)@2001-01-01, Point(2 0 5)@2001-01-03]', 1.2);
+SELECT eDwithin(tgeompoint '[Point(0 0 5)@2001-01-01, Point(2 0 5)@2001-01-03]', geometry 'Point(1 1)', 1.2);
+SELECT eDwithin(tgeompoint '[Point(0 0 0)@2001-01-01, Point(2 0 0)@2001-01-03]', tgeompoint '[Point(0 1 5)@2001-01-01, Point(2 1 5)@2001-01-03]', 1.2);
+SELECT aDwithin(tgeompoint '[Point(0 0 5)@2001-01-01, Point(2 0 5)@2001-01-03]', tgeompoint '[Point(1 1)@2001-01-01, Point(1 1)@2001-01-03]', 1.5);
+SELECT aDwithin(tgeompoint '[Point(0 0 0)@2001-01-01, Point(2 0 0)@2001-01-03]', tgeompoint '[Point(0 1 6)@2001-01-01, Point(2 1 6)@2001-01-03]', 6.1);
+
+-- Two moving points exactly the distance apart are within it, ever and
+-- always, their boxes meeting once the second is grown by the distance; one
+-- unit in the last place farther apart the grown box misses the first and
+-- they are not; two whose periods interleave without sharing an instant
+-- answer NULL however far apart their boxes are
+SELECT eDwithin(tgeompoint '[Point(0 1)@2001-01-01, Point(10 1)@2001-01-02]', tgeompoint '[Point(0 3)@2001-01-01, Point(10 3)@2001-01-02]', 2);
+SELECT aDwithin(tgeompoint '[Point(0 1)@2001-01-01, Point(10 1)@2001-01-02]', tgeompoint '[Point(0 3)@2001-01-01, Point(10 3)@2001-01-02]', 2);
+SELECT eDwithin(tgeompoint '[Point(0 1)@2001-01-01, Point(10 1)@2001-01-02]', tgeompoint '[Point(0 3.0000000000000004)@2001-01-01, Point(10 3.0000000000000004)@2001-01-02]', 2);
+SELECT aDwithin(tgeompoint '[Point(0 1)@2001-01-01, Point(10 1)@2001-01-02]', tgeompoint '[Point(0 3.0000000000000004)@2001-01-01, Point(10 3.0000000000000004)@2001-01-02]', 2);
+SELECT eDwithin(tgeompoint '{[Point(0 0)@2001-01-01, Point(1 0)@2001-01-02],[Point(0 0)@2001-01-05, Point(1 0)@2001-01-06]}', tgeompoint '[Point(100 100)@2001-01-03, Point(101 100)@2001-01-04]', 2);
+SELECT aDwithin(tgeompoint '{[Point(0 0)@2001-01-01, Point(1 0)@2001-01-02],[Point(0 0)@2001-01-05, Point(1 0)@2001-01-06]}', tgeompoint '[Point(100 100)@2001-01-03, Point(101 100)@2001-01-04]', 2);
+
+-- Two moving points within the distance only at a bound of their common
+-- period that the period excludes are within it at no instant they share,
+-- ever, while over inclusive bounds they are; a point that reaches a
+-- geometry point only at such a bound is likewise never within it. Always
+-- within reads the distance at both bounds, which the instants next to an
+-- excluded bound approach
+SELECT eDwithin(tgeompoint '[Point(0 0)@2001-01-01, Point(0 0)@2001-01-02)', tgeompoint '[Point(2 0)@2001-01-01, Point(0 0)@2001-01-02)', 0);
+SELECT eDwithin(tgeompoint '[Point(0 0)@2001-01-01, Point(0 0)@2001-01-02]', tgeompoint '[Point(2 0)@2001-01-01, Point(0 0)@2001-01-02]', 0);
+SELECT eDwithin(tgeompoint '(Point(0 0)@2001-01-01, Point(0 0)@2001-01-02]', tgeompoint '(Point(0 0)@2001-01-01, Point(2 0)@2001-01-02]', 0);
+SELECT eDwithin(tgeompoint '[Point(0 0)@2001-01-01, Point(0 0)@2001-01-02)', tgeompoint '[Point(3 0)@2001-01-01, Point(1 0)@2001-01-02)', 1);
+SELECT eDwithin(tgeompoint '[Point(0 0)@2001-01-01, Point(0 0)@2001-01-02]', tgeompoint '[Point(3 0)@2001-01-01, Point(1 0)@2001-01-02]', 1);
+SELECT eDwithin(tgeompoint '[Point(2 0)@2001-01-01, Point(0 0)@2001-01-02)', geometry 'Point(0 0)', 0);
+SELECT aDwithin(tgeompoint '(Point(0 0)@2001-01-01, Point(0 0)@2001-01-02]', tgeompoint '(Point(2 0)@2001-01-01, Point(0 0)@2001-01-02]', 2);
+SELECT aDwithin(tgeompoint '(Point(0 0)@2001-01-01, Point(0 0)@2001-01-02]', tgeompoint '(Point(2 0)@2001-01-01, Point(0 0)@2001-01-02]', 1);
+
+-------------------------------------------------------------------------------
+
+-- One degree of meridian near the equator measures about 110575 m on the spheroid and 111195 m on the sphere
+SELECT eDwithin(tgeogpoint '[Point(0 1)@2001-01-01, Point(0 2)@2001-01-02]', geography 'Point(0 0)', 110800);
+SELECT eDwithin(tgeogpoint '[Point(0 1)@2001-01-01, Point(0 2)@2001-01-02]', geography 'Point(0 0)', 110800, false);
+SELECT eDwithin(geography 'Point(0 0)', tgeogpoint '[Point(0 1)@2001-01-01, Point(0 2)@2001-01-02]', 110800);
+SELECT eDwithin(geography 'Point(0 0)', tgeogpoint '[Point(0 1)@2001-01-01, Point(0 2)@2001-01-02]', 110800, false);
+SELECT eDwithin(tgeogpoint '[Point(0 1)@2001-01-01, Point(0 2)@2001-01-02]', tgeogpoint '[Point(0 0)@2001-01-01, Point(0 0)@2001-01-02]', 110800);
+SELECT eDwithin(tgeogpoint '[Point(0 1)@2001-01-01, Point(0 2)@2001-01-02]', tgeogpoint '[Point(0 0)@2001-01-01, Point(0 0)@2001-01-02]', 110800, false);
+SELECT aDwithin(tgeogpoint '[Point(0 1)@2001-01-01, Point(0 1)@2001-01-02]', tgeogpoint '[Point(0 0)@2001-01-01, Point(0 0)@2001-01-02]', 110800);
+SELECT aDwithin(tgeogpoint '[Point(0 1)@2001-01-01, Point(0 1)@2001-01-02]', tgeogpoint '[Point(0 0)@2001-01-01, Point(0 0)@2001-01-02]', 110800, false);
+
+-- Two temporal values of different dimensions read the dimensions both have
+SELECT eIntersects(tgeompoint '[Point(0 0 7)@2001-01-01, Point(2 0 7)@2001-01-03]', tgeompoint '[Point(0 0)@2001-01-01, Point(2 0)@2001-01-03]');
+SELECT eIntersects(tgeompoint '[Point(0 0)@2001-01-01, Point(2 0)@2001-01-03]', tgeompoint '[Point(0 0 7)@2001-01-01, Point(2 0 7)@2001-01-03]');
+SELECT eIntersects(tgeompoint '[Point(0 0 7)@2001-01-01, Point(2 0 7)@2001-01-03]', tgeompoint '[Point(0 1)@2001-01-01, Point(2 1)@2001-01-03]');
+SELECT eDisjoint(tgeompoint '[Point(0 0 7)@2001-01-01, Point(2 0 7)@2001-01-03]', tgeompoint '[Point(0 1)@2001-01-01, Point(2 1)@2001-01-03]');
+SELECT aIntersects(tgeompoint '[Point(0 0 7)@2001-01-01, Point(2 0 7)@2001-01-03]', tgeompoint '[Point(0 0)@2001-01-01, Point(2 0)@2001-01-03]');
+SELECT aDisjoint(tgeompoint '[Point(0 0 7)@2001-01-01, Point(2 0 7)@2001-01-03]', tgeompoint '[Point(0 1)@2001-01-01, Point(2 1)@2001-01-03]');
+
+-- Two temporal geography points meet where the doubles of their ends prove
+-- it: on the equator, three quarters of a day after the start, on one
+-- meridian, a segment and its reverse at the middle, a segment and its mirror
+-- across the equator, at the microsecond nearest to where the first crosses
+-- it, two segments that a half turn proves to stand at one point at the
+-- middle, there, on two great circles, through Point(10 0) or the north pole,
+-- a segment and its mirror across the plane of a meridian where the first
+-- crosses it; a segment off the equator by 1e-6 degrees never meets one on
+-- it, nor a segment moved by 1e-6 degrees off the half turn or the mirror of
+-- the other
+SELECT tgeogpoint '[Point(0 0)@2001-01-01, Point(1 0)@2001-01-02]' ?= tgeogpoint '[Point(3 0)@2001-01-01, Point(0 0)@2001-01-02]';
+SELECT tgeogpoint '[Point(0 0)@2001-01-01, Point(1 0)@2001-01-02]' #= tgeogpoint '[Point(3 0)@2001-01-01, Point(0 0)@2001-01-02]';
+SELECT eDwithin(tgeogpoint '[Point(0 0)@2001-01-01, Point(1 0)@2001-01-02]', tgeogpoint '[Point(3 0)@2001-01-01, Point(0 0)@2001-01-02]', 0);
+SELECT eIntersects(tgeogpoint '[Point(0 0)@2001-01-01, Point(1 0)@2001-01-02]', tgeogpoint '[Point(3 0)@2001-01-01, Point(0 0)@2001-01-02]');
+SELECT tgeogpoint '[Point(10 0)@2001-01-01, Point(10 4)@2001-01-02]' #= tgeogpoint '[Point(10 1)@2001-01-01, Point(10 2)@2001-01-02]';
+SELECT tgeogpoint '[Point(1 1)@2001-01-01, Point(2 3)@2001-01-02]' #= tgeogpoint '[Point(2 3)@2001-01-01, Point(1 1)@2001-01-02]';
+SELECT tgeogpoint '[Point(1 1)@2001-01-01, Point(2 -3)@2001-01-02]' ?= tgeogpoint '[Point(1 -1)@2001-01-01, Point(2 3)@2001-01-02]';
+SELECT tgeogpoint '[Point(1 1)@2001-01-01, Point(2 -3)@2001-01-02]' #= tgeogpoint '[Point(1 -1)@2001-01-01, Point(2 3)@2001-01-02]';
+SELECT eDwithin(tgeogpoint '[Point(1 1)@2001-01-01, Point(2 -3)@2001-01-02]', tgeogpoint '[Point(1 -1)@2001-01-01, Point(2 3)@2001-01-02]', 0);
+SELECT tgeogpoint '[Point(0 0)@2001-01-01, Point(1 0)@2001-01-02]' ?= tgeogpoint '[Point(3 0.000001)@2001-01-01, Point(0 0.000001)@2001-01-02]';
+SELECT tgeogpoint '[Point(10 3)@2001-01-01, Point(10 -3)@2001-01-02]' #= tgeogpoint '[Point(8 0)@2001-01-01, Point(12 0)@2001-01-02]';
+SELECT eDwithin(tgeogpoint '[Point(10 3)@2001-01-01, Point(10 -3)@2001-01-02]', tgeogpoint '[Point(8 0)@2001-01-01, Point(12 0)@2001-01-02]', 0);
+SELECT tgeogpoint '[Point(12 3)@2001-01-01, Point(8 -3)@2001-01-02]' ?= tgeogpoint '[Point(9 -5)@2001-01-01, Point(11 5)@2001-01-02]';
+SELECT tgeogpoint '[Point(10 80)@2001-01-01, Point(-170 80)@2001-01-02]' #= tgeogpoint '[Point(50 85)@2001-01-01, Point(-130 85)@2001-01-02]';
+SELECT tgeogpoint '[Point(10 3)@2001-01-01, Point(10 -3)@2001-01-02]' ?= tgeogpoint '[Point(8 0)@2001-01-01, Point(12.000001 0)@2001-01-02]';
+SELECT tgeogpoint '[Point(8 1)@2001-01-01, Point(12 2)@2001-01-02]' ?= tgeogpoint '[Point(12 1)@2001-01-01, Point(8 2)@2001-01-02]';
+SELECT tgeogpoint '[Point(8 1)@2001-01-01, Point(12 2)@2001-01-02]' #= tgeogpoint '[Point(12 1)@2001-01-01, Point(8 2)@2001-01-02]';
+SELECT tgeogpoint '[Point(8 1)@2001-01-01, Point(12 2)@2001-01-02]' ?= tgeogpoint '[Point(12 1)@2001-01-01, Point(8.000001 2)@2001-01-02]';
+SELECT aDwithin(tgeogpoint '[Point(0 0)@2001-01-01, Point(1 0)@2001-01-02]', tgeogpoint '[Point(3 0)@2001-01-01, Point(0 0)@2001-01-02]', 0);
+
+-------------------------------------------------------------------------------
+
+-------------------------------------------------------------------------------
+-- aDwithin of a temporal geography point and a geography
+-------------------------------------------------------------------------------
+
+SELECT aDwithin(tgeogpoint 'Interp=Step;[Point(0.5 2.5)@2001-01-01, Point(2.5 2.5)@2001-01-02]', geography 'Polygon((0 0,3 0,3 3,2 3,2 1,1 1,1 3,0 3,0 0))', 50000);
+SELECT aDwithin(geography 'Polygon((0 0,3 0,3 3,2 3,2 1,1 1,1 3,0 3,0 0))', tgeogpoint 'Interp=Step;[Point(0.5 2.5)@2001-01-01, Point(2.5 2.5)@2001-01-02]', 50000);
+SELECT aDwithin(tgeogpoint '{Point(0.5 2.5)@2001-01-01, Point(2.5 2.5)@2001-01-02}', geography 'Linestring(0 0,0 3)', 50000);
+SELECT aDwithin(tgeogpoint 'Point(0.5 2.5)@2001-01-01', geography 'Polygon((0 0,3 0,3 3,2 3,2 1,1 1,1 3,0 3,0 0))', 0);
+SELECT aDwithin(tgeogpoint '[Point(0.5 0.5)@2001-01-01, Point(2.5 0.5)@2001-01-02]', geography 'Point(1.5 0.5)', 50000);
+SELECT aDwithin(tgeogpoint '[Point(1.5 0.4)@2001-01-01, Point(1.5 0.6)@2001-01-02]', geography 'Point(1.5 0.5)', 50000);
+SELECT aDwithin(tgeogpoint '[Point(1.5 0.4)@2001-01-01, Point(1.5 0.6)@2001-01-02]', geography 'Point(1.5 0.5)', 50000, false);
+/* A linear temporal geography point against a line or a polygon, on the sphere */
+SELECT aDwithin(tgeogpoint '[Point(0.5 2.5)@2001-01-01, Point(2.5 2.5)@2001-01-02]', geography 'Polygon((0 0,3 0,3 3,2 3,2 1,1 1,1 3,0 3,0 0))', 50000, false);
+SELECT aDwithin(tgeogpoint '[Point(0.5 0.5)@2001-01-01, Point(2.5 0.5)@2001-01-02]', geography 'Polygon((0 0,3 0,3 3,2 3,2 1,1 1,1 3,0 3,0 0))', 0, false);
+SELECT aDwithin(geography 'Polygon((0 0,3 0,3 3,2 3,2 1,1 1,1 3,0 3,0 0))', tgeogpoint '[Point(0.5 0.5)@2001-01-01, Point(2.5 0.5)@2001-01-02]', 0);
+-- On the spheroid, the default
+SELECT aDwithin(tgeogpoint '[Point(0.5 2.5)@2001-01-01, Point(2.5 2.5)@2001-01-02]', geography 'Polygon((0 0,3 0,3 3,2 3,2 1,1 1,1 3,0 3,0 0))', 50000);
+

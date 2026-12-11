@@ -39,17 +39,23 @@
 #include <access/htup_details.h>
 #include <catalog/pg_opfamily.h>
 #include <catalog/pg_am_d.h>
+#include <catalog/pg_statistic.h>
+#include <commands/defrem.h>
 #include <nodes/supportnodes.h>
 #include <nodes/nodeFuncs.h>
 #include <nodes/makefuncs.h>
 #include <optimizer/optimizer.h>
 #include <parser/parse_func.h>
+#include <utils/lsyscache.h>
+#include <utils/selfuncs.h>
 #include <utils/syscache.h>
 /* MEOS */
 #include <meos.h>
+#include "temporal/span.h"
 #include "temporal/temporal_boxops.h"
 /* MobilityDB */
 #include "pg_temporal/meos_catalog.h"
+#include "pg_temporal/span_analyze.h"
 #include "pg_temporal/temporal_selfuncs.h"
 
 /*****************************************************************************/
@@ -185,6 +191,36 @@ static const int16 SpanStrategies[] =
 {
   TIME_PORTABLE_STRATEGIES,
   AXIS1_PORTABLE_STRATEGIES,
+};
+
+/* The strategies of the ever/always comparisons and relationships under the
+ * multi-entry classes of the extension mobilitydb_mest, whose keys are the
+ * boxes of the pieces of a value. A predicate that holds where the value meets
+ * the other operand at some instant holds where some piece of the value meets
+ * its box, so it is answered by the ever overlaps `?&&` of a piece key; an
+ * always predicate holds at every instant of a value, which has at least one,
+ * and is answered the same way. A disjoint relationship implies no meeting and
+ * keeps the predicate as a filter. The overlaps of the box of the whole value,
+ * which a piece key cannot answer, is not a member of these classes, so the
+ * operator lookup declines the box strategy these predicates take under the
+ * other classes. The portable predicates keep the strategy of the box: a
+ * position or a containment holds on the box of a value iff it holds on the
+ * box of every piece, and the lookup finds the operator where a class holds
+ * it */
+static const int16 MestStrategies[ACOVERS_IDX + 1] =
+{
+  [EVER_EQ_IDX]                  = RTEverOverlapStrategyNumber,
+  [ALWAYS_EQ_IDX]                = RTEverOverlapStrategyNumber,
+  [ECONTAINS_IDX]                = RTEverOverlapStrategyNumber,
+  [EINTERSECTS_IDX]              = RTEverOverlapStrategyNumber,
+  [ETOUCHES_IDX]                 = RTEverOverlapStrategyNumber,
+  [EDWITHIN_IDX]                 = RTEverOverlapStrategyNumber,
+  [ACONTAINS_IDX]                = RTEverOverlapStrategyNumber,
+  [AINTERSECTS_IDX]              = RTEverOverlapStrategyNumber,
+  [ATOUCHES_IDX]                 = RTEverOverlapStrategyNumber,
+  [ADWITHIN_IDX]                 = RTEverOverlapStrategyNumber,
+  [ECOVERS_IDX]                  = RTEverOverlapStrategyNumber,
+  [ACOVERS_IDX]                  = RTEverOverlapStrategyNumber,
 };
 
 /* The bounding box of an alpha type is a `tstzspan`, so its portable surface is
@@ -440,6 +476,20 @@ opFamilyAmOid(Oid opfamilyoid)
   return opfamilyam;
 }
 
+/**
+ * @brief Return true if an access method is one of the multi-entry access
+ * methods of the extension mest
+ * @details Read by name, beside the method of the family #opFamilyAmOid
+ * returns, since the extension assigns their identifiers when it is created
+ * and no catalog header names them as it names GIST_AM_OID
+ */
+static bool
+mest_am_oid(Oid amoid)
+{
+  return amoid == get_am_oid("mgist", true) ||
+    amoid == get_am_oid("mspgist", true);
+}
+
 /*****************************************************************************/
 
 static FuncExpr *makeBboxExpr(Node *arg, Oid argoid, Oid retoid,
@@ -679,15 +729,12 @@ temporal_supportfn(FunctionCallInfo fcinfo, TemporalFamily tempfamily)
       }
 
       /*
-       * Only add an operator condition for GIST and SPGIST indexes.
-       * This means only the following opclasses
-       *   tgeompoint_gist_ops, tgeogpoint_gist_ops,
-       *   tgeompoint_spgist_ops, tgeogpoint_spgist_ops
-       * will get automatic indexing when used with one of the indexable
-       * functions
+       * Only add an operator condition for the GiST and SP-GiST indexes and
+       * for their multi-entry counterparts mgist and mspgist
        */
       Oid opfamilyam = opFamilyAmOid(opfamilyoid);
-      if (opfamilyam != GIST_AM_OID && opfamilyam != SPGIST_AM_OID)
+      bool mest = mest_am_oid(opfamilyam);
+      if (opfamilyam != GIST_AM_OID && opfamilyam != SPGIST_AM_OID && ! mest)
         PG_RETURN_POINTER((Node *) NULL);
 
       /*
@@ -738,6 +785,11 @@ temporal_supportfn(FunctionCallInfo fcinfo, TemporalFamily tempfamily)
           PG_RETURN_POINTER((Node *) NULL);
       }
       int16 strategy = temporal_get_strategy_by_type(lefttype, stratindex);
+      /* A multi-entry class answers an ever/always comparison or relationship
+       * by the ever overlaps of a piece key (#MestStrategies); a portable
+       * predicate keeps the strategy of the box */
+      if (mest && strategy != InvalidStrategy && stratindex <= ACOVERS_IDX)
+        strategy = MestStrategies[stratindex];
       /* If no strategy was found for the left argument simply return */
       if (strategy == InvalidStrategy)
         PG_RETURN_POINTER((Node *) NULL);
@@ -752,8 +804,14 @@ temporal_supportfn(FunctionCallInfo fcinfo, TemporalFamily tempfamily)
        * The temporal pointcloud types are absent because their box is a
        * `tpcbox` and no scalar conversion to it exists to build the index
        * expression from; they keep the default of no rewrite */
+      /* A base value is its own bounding box beside a value-domain operand
+       * alone: beside a temporal number, a number is converted to the `tbox`
+       * of the class, the operators of a temporal number taking no number */
+      bool rightbox = bbox_type(righttype) || (span_sel_type(righttype) &&
+        (! span_basetype(righttype) || span_sel_type(lefttype) ||
+         bbox_type(lefttype)));
       exproid = rightoid;
-      if (span_sel_type(righttype) || bbox_type(righttype))
+      if (rightbox)
         /* Already a bounding box, and the one the operator is declared
          * against: a time-dimension predicate of a spatial or number family
          * takes a `tstzspan` on its other side, not that family's own box */
@@ -812,7 +870,7 @@ temporal_supportfn(FunctionCallInfo fcinfo, TemporalFamily tempfamily)
       {
         Expr *expr;
         FuncExpr *bboxexpr;
-        if (span_sel_type(righttype) || bbox_type(righttype))
+        if (rightbox)
           bboxexpr = (FuncExpr *) rightarg;
         else
           bboxexpr = makeBboxExpr(rightarg, rightoid, exproid, funcoid);
@@ -887,6 +945,151 @@ Datum
 Tspatial_supportfn(PG_FUNCTION_ARGS)
 {
   return temporal_supportfn(fcinfo, TSPATIALTYPE);
+}
+
+/*****************************************************************************
+ * Support function of the table function of the occurrences
+ *****************************************************************************/
+
+/**
+ * @brief Return the mean of the histogram of the lengths of the time spans of
+ * an expression, in seconds, or -1 when its statistics hold none
+ * @details The lengths are those #span_sel_hist reads for @> and <@: the
+ * histogram the analysis of a span, set or temporal column stores
+ */
+static double
+occurrences_mean_length(PlannerInfo *root, Node *node)
+{
+  VariableStatData vardata;
+  AttStatsSlot lslot;
+  double result = -1.0;
+  examine_variable(root, node, 0, &vardata);
+  memset(&lslot, 0, sizeof(lslot));
+  if (HeapTupleIsValid(vardata.statsTuple) &&
+      get_attstatsslot(&lslot, vardata.statsTuple,
+        STATISTIC_KIND_TIME_LENGTH_HISTOGRAM, InvalidOid,
+        ATTSTATSSLOT_VALUES))
+  {
+    /* A histogram of fewer than two values is the dummy entry the analysis
+     * stores when it has no lengths, as #span_sel_hist reads it */
+    if (lslot.nvalues >= 2)
+    {
+      double sum = 0.0;
+      for (int i = 0; i < lslot.nvalues; i++)
+        sum += DatumGetFloat8(lslot.values[i]);
+      result = sum / lslot.nvalues;
+    }
+    free_attstatsslot(&lslot);
+  }
+  ReleaseVariableStats(vardata);
+  return result;
+}
+
+/**
+ * @brief Return the mean number of origins of the sets of an expression,
+ * from the mean width the analysis of its column stores, or -1 when its
+ * statistics hold none
+ * @details The width of a set of timestamps grows by a fixed size for each
+ * value beyond the first, read from MEOS as the width of a set of two values
+ * less that of a set of one, so the mean width less the width of a set of one
+ * value, divided by that size, is the mean number of values beyond the first
+ */
+static double
+occurrences_mean_origins(PlannerInfo *root, Node *node)
+{
+  VariableStatData vardata;
+  double result = -1.0;
+  examine_variable(root, node, 0, &vardata);
+  if (HeapTupleIsValid(vardata.statsTuple))
+  {
+    int32 width =
+      ((Form_pg_statistic) GETSTRUCT(vardata.statsTuple))->stawidth;
+    TimestampTz values[2] = {0, 1};
+    Set *one = tstzset_make(values, 1);
+    Set *two = tstzset_make(values, 2);
+    double base = (double) VARSIZE(one);
+    double step = (double) VARSIZE(two) - base;
+    pfree(one); pfree(two);
+    if (width > 0 && step > 0)
+      result = Max(1.0, 1.0 + ((double) width - base) / step);
+  }
+  ReleaseVariableStats(vardata);
+  return result;
+}
+
+PGDLLEXPORT Datum Temporal_occurrences_supportfn(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Temporal_occurrences_supportfn);
+/**
+ * @brief Support function of the table function of the occurrences, which
+ * gives the planner the number of rows it returns
+ * @details With constant arguments the number is exact: the origins whose
+ * occurrence meets the period, found by the binary searches of
+ * #temporal_occurrence_origins, as the support function of
+ * @p generate_series counts its rows from its constant arguments. With the
+ * origins read from a column and a constant period, it is estimated from the
+ * statistics of the columns: the mean number of origins of a set, times the
+ * share of the time span of the set that the period, widened by the mean
+ * duration of the template, covers. Otherwise the planner keeps its default.
+ */
+Datum
+Temporal_occurrences_supportfn(PG_FUNCTION_ARGS)
+{
+  Node *rawreq = (Node *) PG_GETARG_POINTER(0);
+  Node *ret = NULL;
+
+  if (IsA(rawreq, SupportRequestRows))
+  {
+    SupportRequestRows *req = (SupportRequestRows *) rawreq;
+    if (is_funcclause(req->node) &&
+        list_length(((FuncExpr *) req->node)->args) == 4)
+    {
+      List *args = ((FuncExpr *) req->node)->args;
+      Node *temp = estimate_expression_value(req->root, linitial(args));
+      Node *ref = estimate_expression_value(req->root, lsecond(args));
+      Node *origins = estimate_expression_value(req->root, lthird(args));
+      Node *period = estimate_expression_value(req->root, lfourth(args));
+      /* A reference origin that is not finite raises its error when the
+       * function runs, never when the planner counts its rows */
+      if (IsA(temp, Const) && IsA(ref, Const) && IsA(origins, Const) &&
+          IsA(period, Const) && (((Const *) ref)->constisnull ||
+          ! TIMESTAMP_NOT_FINITE(
+            DatumGetTimestampTz(((Const *) ref)->constvalue))))
+      {
+        double rows = 0.0;
+        if (! ((Const *) temp)->constisnull &&
+            ! ((Const *) ref)->constisnull &&
+            ! ((Const *) origins)->constisnull &&
+            ! ((Const *) period)->constisnull)
+        {
+          Temporal *t = (Temporal *)
+            PG_DETOAST_DATUM(((Const *) temp)->constvalue);
+          Set *s = (Set *) PG_DETOAST_DATUM(((Const *) origins)->constvalue);
+          Span *sp = DatumGetSpanP(((Const *) period)->constvalue);
+          Set *meet = temporal_occurrence_origins(t,
+            DatumGetTimestampTz(((Const *) ref)->constvalue), s, sp);
+          if (meet)
+            rows = (double) meet->count;
+        }
+        req->rows = rows;
+        ret = (Node *) req;
+      }
+      else if (req->root && IsA(period, Const) &&
+          ! ((Const *) period)->constisnull)
+      {
+        double norigins = occurrences_mean_origins(req->root, origins);
+        if (norigins > 0)
+        {
+          double rows = temporal_occurrences_rows(norigins,
+            occurrences_mean_length(req->root, origins),
+            occurrences_mean_length(req->root, temp),
+            DatumGetSpanP(((Const *) period)->constvalue));
+          req->rows = Max(1.0, rows);
+          ret = (Node *) req;
+        }
+      }
+    }
+  }
+  PG_RETURN_POINTER(ret);
 }
 
 /*****************************************************************************/

@@ -62,14 +62,25 @@ typedef struct
   MeosType argtype[MAX_ARGS]; /**< Type of the arguments of the function */
   MeosType restype;           /**< Type of the result of the function */
   Datum reserror;             /**< Resulting value error (e.g., INT_MAX or NULL pointer) */
-  int resnull;                /**< NULL handling if the resulting value may be 
+  int resnull;                /**< NULL handling if the resulting value may be
            * possible values are NULL_ERROR, NULL_JSON_NULL, NULL_DELETE, or NULL_RETURN */
+  bool reportsabsent;         /**< True if the function states whether its
+                                 result has a value in @p resabsent, as a
+                                 function does whose every result value is an
+                                 answer, a number for instance, so that no
+                                 value of the result type can be @p reserror */
+  bool resabsent;             /**< True if the result of the last call has no
+                                 value, written at every call by a function
+                                 that @p reportsabsent, through a pointer to it
+                                 among its parameters */
   bool reslinear;             /**< True if the result has linear interpolation */
   bool invert;                /**< True if the arguments of the function must be inverted */
   bool discont;               /**< True if the function has instantaneous discontinuities */
   bool ever;                  /**< True/false when computing the ever/always semantics */
-  tpfunc_unary tpfn_unary;    /**< Turning point function for unary lifts (closed
-                                 form, at most two turning points per segment) */
+  tpfunc_unary tpfn_unary;    /**< Turning point function for unary lifts, which
+                                 returns the turning points of a segment located
+                                 in closed form, however many there are (one for
+                                 exp and ln, every extremum of sin and cos) */
   bool tpfn_adaptive;         /**< True if the result of a unary lift over a linear
                                  segment is densified by adaptive recursive bisection
                                  (#tfunc_tlinearseq_adaptive), the fallback for
@@ -77,14 +88,8 @@ typedef struct
                                  analytically. Used by tan, which is monotone within
                                  each branch but has poles, so the steep near-pole
                                  regions are refined. Functions whose turning points
-                                 ARE analytic (the sin/cos extrema) use the exact
-                                 #tpfn_set path instead. */
-  tpfunc_set tpfn_set;        /**< Exact turning point function for a unary lift
-                                 with an arbitrary number of turning points whose
-                                 locations are known ANALYTICALLY (e.g. the
-                                 extrema of sin/cos). When set, the result is
-                                 densified at the EXACT critical timestamps via
-                                 #tfunc_tlinearseq_set, not by adaptive bisection. */
+                                 ARE analytic (the sin/cos extrema) use
+                                 #tpfn_unary instead. */
   bool cross_type;            /**< True if the right-hand argument's type differs from
                                  the temporal value's basetype (e.g. trgeometry vs
                                  geometry where basetype is Pose). When set,
@@ -92,13 +97,56 @@ typedef struct
                                  the segment-locate dispatchers (datumsegm_locate)
                                  assume same-type comparisons and would reinterpret
                                  the right-hand bytes through the wrong type. */
+  bool tpfn_many;             /**< True if the turning point function can
+                                 count more than two instants in a segment,
+                                 as for sin and cos; the readers call one
+                                 that does not with an array of two instants,
+                                 and assert that it counts no more */
+  bool tpfn_value;            /**< True if the turning point function writes,
+                                 beside each instant, the value of the lifted
+                                 function at the exact time of which the
+                                 instant is the nearest microsecond, which the
+                                 readers take in place of evaluating the
+                                 function on the values placed at the instant,
+                                 and free as they free a value they compute */
+  bool tpfn_ends;             /**< True if the turning point function, which
+                                 writes values (tpfn_value), also writes the
+                                 two ends of each segment of a linear sequence
+                                 with the value there. The readers then call it
+                                 on every segment, a constant one included,
+                                 evaluate the function only at an instant that
+                                 ends no segment, and merge with tpfn_merge an
+                                 instant with the one added before it at the
+                                 same timestamp */
+  bool reskeep;               /**< True if the result keeps every instant and
+                                 every sequence a lift adds, without the
+                                 normalization that removes an instant on the
+                                 line through its neighbors, as a result whose
+                                 instants carry its extrema needs */
+  bool ressegs;               /**< True if the result of a lift of a linear and
+                                 a step sequence has one sequence for each
+                                 segment of the two sequences synchronized,
+                                 rather than one for each instant at which the
+                                 step sequence changes value */
   tpfunc_base tpfn_base;      /**< Turning point function for temporal and base types*/
   tpfunc_temp tpfn_temp;      /**< Turning point function for two temporal types */
+  datum_func2 tpfn_merge;     /**< Value of the result at a timestamp at which
+                                 two instants fall, the one added before and
+                                 the one a turning point function writes
+                                 (tpfn_ends); it returns one of its two
+                                 arguments, and the instant added before is
+                                 kept when it returns a value equal to it */
   tpfunc_temp_at tpfn_temp_at; /**< Value of the predicate at a turning point
                                  strictly inside a segment, when the turning
                                  point function dates it at an instant at which
                                  the predicate need not hold; NULL where it
                                  holds at every turning point */
+  tpfunc_temp_inside tpfn_inside; /**< Ever or always semantics of the
+                                 predicate strictly inside a segment of two
+                                 temporal types, decided over continuous time,
+                                 which the ever and always walk reads in place
+                                 of the turning point function; NULL where the
+                                 turning point function decides it */
 } LiftedFunctionInfo;
 
 /*****************************************************************************/

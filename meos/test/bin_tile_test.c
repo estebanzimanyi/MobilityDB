@@ -175,7 +175,7 @@ int main(void)
   meos_initialize_timezone("UTC");
   meos_initialize_noexit_error_handler();
 
-  /* The bins of the SQL function bins, from 025_temporal_tile.test.sql */
+  /* The bins of the SQL function bins, from 025_temporal_tile.sql */
   int count;
   Span *s = intspan_in("[15, 25]");
   const char *intbins[] = {"[14, 16)", "[16, 18)", "[18, 20)", "[20, 22)",
@@ -251,7 +251,7 @@ int main(void)
   free(ss);
   free(binsize);
 
-  /* The answers of the SQL functions, from 025_temporal_tile.test.sql */
+  /* The answers of the SQL functions, from 025_temporal_tile.sql */
   check_span("intspan_get_bin(3, 2, 0)", intspan_get_bin(3, 2, 0),
     intspan_in("[2, 4)"));
   check_span("intspan_get_bin(3, 2, 1)", intspan_get_bin(3, 2, 1),
@@ -301,7 +301,7 @@ int main(void)
   check("floatspan_get_bin starts at float_get_bin and contains the value",
     ok);
 
-  /* The tiles, from 025_temporal_tile.test.sql */
+  /* The tiles, from 025_temporal_tile.sql */
   TimestampTz t = timestamptz_in("2001-01-15", -1);
   TimestampTz torig = timestamptz_in("2001-01-01", -1);
   check_box("tbox_get_value_tile(15.5, 2.5, 1.5)",
@@ -325,7 +325,7 @@ int main(void)
   free(tile); free(xspan); free(tspan); free(xbin); free(tbin);
 
   /* The time tiles of a box of any number type, the float and time ones
-   * from 025_temporal_tile.test.sql */
+   * from 025_temporal_tile.sql */
   Interval *day = interval_in("1 day", -1);
   TimestampTz sep1 = timestamptz_in("2001-09-01", -1);
   TBox *intbox = tbox_in("TBOXINT XT([1, 5],[2001-09-01, 2001-09-03])");
@@ -608,11 +608,37 @@ int main(void)
   frags = tfloat_value_split(tfss, 2.0, 0.0, true, &fbins, &nsplit);
   check("tfloat_value_split, sequence set over 4 bins", frags && nsplit == 4);
   free_frags(frags, nsplit, fbins);
+  /* The bins of a value split are optional: without them the fragments are
+   * the same */
+  frags = tfloat_value_split(tfseq, 2.0, 0.0, true, NULL, &nsplit);
+  check("tfloat_value_split, no bins", frags && nsplit == 3);
+  free_frags(frags, nsplit, NULL);
+  frags = tint_value_split(tiseq, 2, 0, true, NULL, &nsplit);
+  check("tint_value_split, no bins", frags && nsplit == 3);
+  free_frags(frags, nsplit, NULL);
+  frags = tbigint_value_split(tbseq, 2, 0, true, NULL, &nsplit);
+  check("tbigint_value_split, no bins", frags && nsplit == 3);
+  free_frags(frags, nsplit, NULL);
   frags = tfloat_value_time_split(tfseq, 2.0, day, 0.0, sep1, true, &fbins,
     &tbins, &nsplit);
   check("tfloat_value_time_split, linear sequence", frags && nsplit > 0);
   free(tbins);
   free_frags(frags, nsplit, fbins);
+  /* Each fragment of a linear sequence split by value and time is cut on the
+   * segments of the sequence, so the fragments merge back into it */
+  Temporal *tfcut = tfloat_in("(95.80318544479087@2001-01-12 01:44:00+01, "
+    "20.5609181998297572@2001-01-12 01:47:00+01, "
+    "31.6651852764189243@2001-01-12 01:51:00+01, "
+    "87.5175971132703125@2001-01-12 01:57:00+01)");
+  Interval *fivemin = interval_in("5 minutes", -1);
+  frags = tfloat_value_time_split(tfcut, 5.0, fivemin, 0.0,
+    timestamptz_in("2001-01-01", -1), false, &fbins, &tbins, &nsplit);
+  Temporal *merged = frags ? temporal_merge_array(frags, nsplit) : NULL;
+  check("tfloat_value_time_split, fragments merging back into the sequence",
+    merged && temporal_eq(merged, tfcut));
+  free(merged); free(tbins);
+  free_frags(frags, nsplit, fbins);
+  free(tfcut); free(fivemin);
   free(tfseq); free(tfstep); free(tiseq); free(tbseq); free(tfss);
 
   free(week); free(hour); free(zero);

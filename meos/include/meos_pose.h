@@ -42,6 +42,14 @@
 #include <meos.h>
 #include <meos_internal_geo.h>
 
+/* The functions declared below are the MEOS API, which the MobilityDB
+ * extension exports as libmeos does, so that another extension loaded in the
+ * backend can call them; every other function of the extension stays hidden */
+#if defined(__GNUC__) && ! defined(_WIN32) && ! defined(__CYGWIN__)
+#pragma GCC visibility push(default)
+#endif
+
+
 /*****************************************************************************
  * Definitions
  *****************************************************************************/
@@ -105,6 +113,8 @@ extern char *pose_as_ewkt(const Pose *pose, int maxdd, size_t *size_out);
 extern char *pose_as_hexewkb(const Pose *pose, uint8_t variant, size_t *size_out);
 extern char *pose_as_hexwkb(const Pose *pose, uint8_t variant, size_t *size_out);
 extern char *pose_as_text(const Pose *pose, int maxdd, size_t *size_out);
+extern char **posearr_as_ewkt(const Pose **posearr, int count, int maxdd);
+extern char **posearr_as_text(const Pose **posearr, int count, int maxdd);
 extern uint8_t *pose_as_wkb(const Pose *pose, uint8_t variant, size_t *size_out);
 extern Pose *pose_from_wkb(const uint8_t *wkb, size_t size);
 extern Pose *pose_from_hexwkb(const char *hexwkb);
@@ -115,12 +125,12 @@ extern char *pose_out(const Pose *pose, int maxdd, size_t *size_out);
 /* OGC GeoPose JSON I/O — Basic-YPR + Basic-Quaternion conformance */
 
 extern Pose *pose_from_geopose(const char *json);
-extern char *pose_as_geopose(const Pose *pose, int conformance, int precision, size_t *size_out);
+extern char *pose_as_geopose(const Pose *pose, int conformance, int maxdd, size_t *size_out);
 extern Temporal *tpose_from_geopose(const char *json);
-extern char *tpose_as_geopose(const Temporal *temp, int conformance, int precision, size_t *size_out);
-extern char *tpose_as_geopose_stream_header(const Temporal *temp, int precision, size_t *size_out);
-extern char *tpose_as_geopose_stream_element(const Temporal *temp, const TInstant *inst, int precision, size_t *size_out);
-extern char *tpose_as_geopose_stream(const Temporal *temp, int precision, size_t *size_out);
+extern char *tpose_as_geopose(const Temporal *temp, int conformance, int maxdd, size_t *size_out);
+extern char *tpose_as_geopose_stream_header(const Temporal *temp, int maxdd, size_t *size_out);
+extern char *tpose_as_geopose_stream_element(const Temporal *temp, const TInstant *inst, int maxdd, size_t *size_out);
+extern char *tpose_as_geopose_stream(const Temporal *temp, int maxdd, size_t *size_out);
 
 /**
  * @brief One frame of the OGC GeoPose registry, as the standard names it
@@ -207,7 +217,7 @@ extern STBox *pose_timestamptz_to_stbox(const Pose *pose, TimestampTz t);
 
 extern double distance_pose_geo(const Pose *pose, const GSERIALIZED *gs);
 extern double distance_pose_pose(const Pose *pose1, const Pose *pose2);
-extern double distance_pose_stbox(const Pose *pose, const STBox *box);
+extern double distance_pose_stbox(const Pose *pose, const STBox *bbox);
 
 /* Comparison functions */
 
@@ -314,12 +324,12 @@ extern SpanSet **tpose_unnest(const Temporal *temp, Pose ***values, int *count);
 
 extern Temporal *tpose_at_elevation(const Temporal *temp, const Span *s);
 extern Temporal *tpose_at_geom(const Temporal *temp, const GSERIALIZED *gs);
-extern Temporal *tpose_at_stbox(const Temporal *temp, const STBox *box, bool border_inc);
+extern Temporal *tpose_at_stbox(const Temporal *temp, const STBox *bbox, bool border_inc);
 extern Temporal *tpose_at_pose(const Temporal *temp, const Pose *pose);
 extern Temporal *tpose_minus_elevation(const Temporal *temp, const Span *s);
 extern Temporal *tpose_minus_geom(const Temporal *temp, const GSERIALIZED *gs);
 extern Temporal *tpose_minus_pose(const Temporal *temp, const Pose *pose);
-extern Temporal *tpose_minus_stbox(const Temporal *temp, const STBox *box, bool border_inc);
+extern Temporal *tpose_minus_stbox(const Temporal *temp, const STBox *bbox, bool border_inc);
 
 /*****************************************************************************
  * Distance functions
@@ -330,7 +340,7 @@ extern Temporal *tdistance_tpose_geo(const Temporal *temp, const GSERIALIZED *gs
 extern Temporal *tdistance_tpose_tpose(const Temporal *temp1, const Temporal *temp2);
 extern double nad_tpose_geo(const Temporal *temp, const GSERIALIZED *gs);
 extern double nad_tpose_pose(const Temporal *temp, const Pose *pose);
-extern double nad_tpose_stbox(const Temporal *temp, const STBox *box);
+extern double nad_tpose_stbox(const Temporal *temp, const STBox *bbox);
 extern double nad_tpose_tpose(const Temporal *temp1, const Temporal *temp2);
 extern TInstant *nai_tpose_geo(const Temporal *temp, const GSERIALIZED *gs);
 extern TInstant *nai_tpose_pose(const Temporal *temp, const Pose *pose);
@@ -351,12 +361,18 @@ extern int always_eq_tpose_tpose(const Temporal *temp1, const Temporal *temp2);
 extern int always_ne_pose_tpose(const Pose *pose, const Temporal *temp);
 extern int always_ne_tpose_pose(const Temporal *temp, const Pose *pose);
 extern int always_ne_tpose_tpose(const Temporal *temp1, const Temporal *temp2);
+extern int always_overlaps_stbox_tpose(const STBox *bbox, const Temporal *temp);
+extern int always_overlaps_tpose_stbox(const Temporal *temp, const STBox *bbox);
+extern int always_overlaps_tpose_tpose(const Temporal *temp1, const Temporal *temp2);
 extern int ever_eq_pose_tpose(const Pose *pose, const Temporal *temp);
 extern int ever_eq_tpose_pose(const Temporal *temp, const Pose *pose);
 extern int ever_eq_tpose_tpose(const Temporal *temp1, const Temporal *temp2);
 extern int ever_ne_pose_tpose(const Pose *pose, const Temporal *temp);
 extern int ever_ne_tpose_pose(const Temporal *temp, const Pose *pose);
 extern int ever_ne_tpose_tpose(const Temporal *temp1, const Temporal *temp2);
+extern int ever_overlaps_stbox_tpose(const STBox *bbox, const Temporal *temp);
+extern int ever_overlaps_tpose_stbox(const Temporal *temp, const STBox *bbox);
+extern int ever_overlaps_tpose_tpose(const Temporal *temp1, const Temporal *temp2);
 
 /*****************************************************************************/
 
@@ -439,6 +455,8 @@ typedef struct PoseChain PoseChain;
 extern PoseChain *posechain_in(const char *str);
 extern char *posechain_out(const PoseChain *pc, int maxdd, size_t *size_out);
 extern char *posechain_as_text(const PoseChain *pc, int maxdd, size_t *size_out);
+extern char **posechainarr_as_ewkt(const PoseChain **posechainarr, int count, int maxdd);
+extern char **posechainarr_as_text(const PoseChain **posechainarr, int count, int maxdd);
 extern uint8_t *posechain_as_ewkb(const PoseChain *pc, uint8_t variant, size_t *size_out);
 extern char *posechain_as_ewkt(const PoseChain *pc, int maxdd, size_t *size_out);
 extern uint8_t *posechain_as_wkb(const PoseChain *pc, uint8_t variant, size_t *size_out);
@@ -493,8 +511,8 @@ extern PoseChain *posechain_transform_pipeline(const PoseChain *pc, const char *
 /* OGC GeoPose input/output functions for temporal pose chains */
 
 extern Temporal *tposechain_from_geopose(const char *json);
-extern char *tposechain_as_geopose(const Temporal *temp, int precision, size_t *size_out);
-extern char *tposechainarr_as_geopose(const Temporal **temparr, int count, int precision, size_t *size_out);
+extern char *tposechain_as_geopose(const Temporal *temp, int maxdd, size_t *size_out);
+extern char *tposechainarr_as_geopose(const Temporal **temparr, int count, int maxdd, size_t *size_out);
 
 /* Comparison functions */
 
@@ -510,7 +528,7 @@ extern bool posechain_ge(const PoseChain *pc1, const PoseChain *pc2);
 
 extern double distance_posechain_geo(const PoseChain *pc, const GSERIALIZED *gs);
 extern double distance_posechain_posechain(const PoseChain *pc1, const PoseChain *pc2);
-extern double distance_posechain_stbox(const PoseChain *pc, const STBox *box);
+extern double distance_posechain_stbox(const PoseChain *pc, const STBox *bbox);
 
 /******************************************************************************
  * Functions for pose chain sets
@@ -595,7 +613,9 @@ extern Temporal *tposechain_translate(const Temporal *temp, double deltax, doubl
 
 /* Restriction functions */
 
+extern Temporal *tposechain_at_stbox(const Temporal *temp, const STBox *bbox, bool border_inc);
 extern Temporal *tposechain_at_value(const Temporal *temp, const PoseChain *pc);
+extern Temporal *tposechain_minus_stbox(const Temporal *temp, const STBox *bbox, bool border_inc);
 extern Temporal *tposechain_minus_value(const Temporal *temp, const PoseChain *pc);
 
 /* Distance functions */
@@ -605,7 +625,7 @@ extern Temporal *tdistance_tposechain_posechain(const Temporal *temp, const Pose
 extern Temporal *tdistance_tposechain_tposechain(const Temporal *temp1, const Temporal *temp2);
 extern double nad_tposechain_geo(const Temporal *temp, const GSERIALIZED *gs);
 extern double nad_tposechain_posechain(const Temporal *temp, const PoseChain *pc);
-extern double nad_tposechain_stbox(const Temporal *temp, const STBox *box);
+extern double nad_tposechain_stbox(const Temporal *temp, const STBox *bbox);
 extern double nad_tposechain_tposechain(const Temporal *temp1, const Temporal *temp2);
 extern TInstant *nai_tposechain_geo(const Temporal *temp, const GSERIALIZED *gs);
 extern TInstant *nai_tposechain_posechain(const Temporal *temp, const PoseChain *pc);
@@ -622,12 +642,16 @@ extern int always_eq_tposechain_tposechain(const Temporal *temp1, const Temporal
 extern int always_ne_posechain_tposechain(const PoseChain *posechain, const Temporal *temp);
 extern int always_ne_tposechain_posechain(const Temporal *temp, const PoseChain *posechain);
 extern int always_ne_tposechain_tposechain(const Temporal *temp1, const Temporal *temp2);
+extern int always_overlaps_stbox_tposechain(const STBox *bbox, const Temporal *temp);
+extern int always_overlaps_tposechain_stbox(const Temporal *temp, const STBox *bbox);
 extern int ever_eq_posechain_tposechain(const PoseChain *posechain, const Temporal *temp);
 extern int ever_eq_tposechain_posechain(const Temporal *temp, const PoseChain *posechain);
 extern int ever_eq_tposechain_tposechain(const Temporal *temp1, const Temporal *temp2);
 extern int ever_ne_posechain_tposechain(const PoseChain *posechain, const Temporal *temp);
 extern int ever_ne_tposechain_posechain(const Temporal *temp, const PoseChain *posechain);
 extern int ever_ne_tposechain_tposechain(const Temporal *temp1, const Temporal *temp2);
+extern int ever_overlaps_stbox_tposechain(const STBox *bbox, const Temporal *temp);
+extern int ever_overlaps_tposechain_stbox(const Temporal *temp, const STBox *bbox);
 
 /*****************************************************************************/
 
@@ -637,5 +661,9 @@ extern Temporal *tne_posechain_tposechain(const PoseChain *posechain, const Temp
 extern Temporal *tne_tposechain_posechain(const Temporal *temp, const PoseChain *posechain);
 
 /*****************************************************************************/
+
+#if defined(__GNUC__) && ! defined(_WIN32) && ! defined(__CYGWIN__)
+#pragma GCC visibility pop
+#endif
 
 #endif /* __MEOS_POSE_H__ */

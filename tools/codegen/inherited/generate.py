@@ -80,15 +80,20 @@ PRESENCE_CLASSES = {"numeric": "tnumber", "orderable": "torder"}
 CLASS_MEMBERS: dict = {flag: set() for flag in PRESENCE_CLASSES}
 
 
+@functools.lru_cache(maxsize=None)
 def load_manifest() -> dict:
     """Return the manifest assembled from the per-axis files
 
     Each file under manifest.d/ holds one top-level axis, so that a session
-    working on an axis edits a file no other axis shares.
+    working on an axis edits a file no other axis shares.  The files are read
+    once per run, as #_selectivity_of_temptype reads its source, the C parser
+    of libyaml reading them where PyYAML has it, and every caller shares the
+    manifest, which none modifies.
     """
     manifest: dict = {}
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     for path in sorted(MANIFEST_DIR.glob("*.yaml")):
-        axis = yaml.safe_load(path.read_text())
+        axis = yaml.load(path.read_text(), Loader=loader)
         if not axis:
             continue
         for key, value in axis.items():
@@ -282,8 +287,6 @@ def _geography_twins(body: str, names) -> str:
 BOXMEMBER_CLASSES = {
     "gist": [("stbox_rtree_ops", "gist")],
     "spgist": [("stbox_quadtree_ops", "spgist"), ("stbox_kdtree_ops", "spgist")],
-    "indexes": [("stbox_rtree_ops", "gist"), ("stbox_quadtree_ops", "spgist"),
-                ("stbox_kdtree_ops", "spgist")],
 }
 
 
@@ -301,6 +304,13 @@ def render_boxmembers(behaviour: str, sub: dict) -> str:
     for name, am in BOXMEMBER_CLASSES[behaviour]:
         members = []
         for s in strategies:
+            if s["axis"] == "ever":
+                # The box written first in the ever and always overlaps of the
+                # family's type (#_ever_overlaps_box)
+                if _ever_overlaps_box(temp) == "stbox":
+                    members += [f"  -- {s['desc']}",
+                                f"  OPERATOR  {s['num']}    {s['sqlop']} (stbox, {temp}),"]
+                continue
             if s["axis"] not in axes:
                 continue
             order = (" FOR ORDER BY pg_catalog.float_ops"
@@ -326,6 +336,767 @@ def render_family_tempopclass(kind: str, sub: dict) -> str:
                               mf.get("boxstrategies", []))
 
 
+def _indextest_rows(temp: str, box: str, cls: str, mf: dict, stem: str,
+                    prefix: str, hasz: bool, hasdist: bool = True,
+                    hasever: bool = True, opnames: dict = None,
+                    valspan: str = None, distround: bool = False) -> list:
+    """The rows of the index test of `temp` over the tables `tbl_<stem>_*` of
+    one dimension, as (label, query, cast), each label opening with `prefix`:
+    each member of its class `cls` against a period, a box, the box of space
+    alone the operators on time accept, or a value, the members of the z axis
+    only where the values have Z; then each of those against a period or a box
+    written the other way, through the commutator its box operation states
+    (boxtopops.yaml, boxposops.yaml); then the nearest approach distances where
+    the values of the dimension have one. The ever and always overlaps, which
+    read the time of a box together with its space, take no box of space
+    alone, and none where the values of the dimension have no restriction to
+    a box (`hasever` false). The axes of the strategies are read as
+    #render_tempopclass reads them to choose the members of a class"""
+    comm = {o["sqlop"]: o["comm"] for o in (mf.get("boxtopops", [])
+                                           + mf.get("boxposops", [])) if o.get("comm")}
+    axis = {str(s["num"]): s["axis"] for s in mf.get("boxstrategies", [])}
+    # A type keyed by its period reads its box from the table of periods
+    table = {"tstzspan": ("span", "t"), "tstzspanset": ("spanset", "ss"),
+             temp: ("val", "temp")}
+    if box != "tstzspan":
+        table[box] = ("box", "b")
+    # A temporal number reads the span of its values from the table of spans
+    if valspan:
+        table[valspan] = ("vspan", "v")
+    rows, rev, dist = [], [], []
+    members = re.findall(rf"OPERATOR +(\d+) +(\S+) \({temp}, (\w+)\)( FOR ORDER BY)?",
+                         cls)
+    for num, op, arg, order in members:
+        if order and not hasdist:
+            continue
+        if order:
+            tbl, col = table.get(arg, ("geo", "g"))
+            # A distance is written to 9 significant digits and at most 6
+            # decimals where `distround` asks it, so the output reads the same
+            # under the libm of every platform
+            dtext = ("round(s.d::numeric, least(6, 8 - floor(log(greatest(s.d, 1)"
+                     "::numeric))::int))::text") if distround else "s.d::text"
+            dist.append((f"{prefix}|=| {arg}",
+                         f"SELECT string_agg({dtext}, ',' ORDER BY s.d) FROM "
+                         f"tbl_{stem}_{tbl} t2, LATERAL (SELECT t1.temp |=| t2.{col} AS d "
+                         f"FROM tbl_{stem}_idx t1 ORDER BY t1.temp |=| t2.{col} LIMIT 3) s "
+                         f"WHERE t2.knn", ""))
+            continue
+        if (axis.get(num) == "z" and not hasz) or \
+           (axis.get(num) == "ever" and not hasever):
+            continue
+        tbl, col = table[arg]
+        for label, t in ((f"{prefix}{op} {arg}", tbl),) + (
+                ((f"{prefix}{op} {arg} x", "xbox"),)
+                if arg == box and box in ("stbox", "tbox")
+                and axis.get(num) not in ("t", "ever")
+                else ()):
+            rows.append((label, f"SELECT COUNT(*) FROM tbl_{stem}_idx t1, tbl_{stem}_{t} "
+                                f"t2 WHERE t1.temp {op} t2.{col}", "::text"))
+        # The commutator of an operator the type renames (`opnames`), read
+        # under the name of its strategy and renamed back
+        canon = {v: k for k, v in (opnames or {}).items()}.get(op, op)
+        if arg in ("tstzspan", box) and canon in comm:
+            rop = (opnames or {}).get(comm[canon], comm[canon])
+            rev.append((f"{prefix}{arg} {rop} {temp}",
+                        f"SELECT COUNT(*) FROM tbl_{stem}_{tbl} t2, tbl_{stem}_idx t1 "
+                        f"WHERE t2.{col} {rop} t1.temp", "::text"))
+    return rows + rev + dist
+
+
+def _indextest_tables(stem: str, dim: dict, srid, boxkw: str = "STBOX",
+                      box: str = "stbox", valspan: str = None,
+                      base: str = None) -> str:
+    """The tables of one dimension of an index test over the fixtures
+    `tbl_<stem>_*`, templates/indextest_tables.sql.tmpl with the coordinates
+    of the boxes of that dimension, the keyword `boxkw` of their literals and
+    the fixtures `dim` states, a template filled per dimension as
+    #render_tempopclass fills the class per axis; a type keyed by its period
+    alone takes templates/indextest_tables_span.sql.tmpl, the same tables
+    without the boxes of space, and a temporal number keyed by a tbox
+    templates/indextest_tables_tbox.sql.tmpl, its boxes of values alone and
+    the spans `valspan` of its values in place of those of space, the value
+    it expands a box by written in its `base` type, since a box takes a value of
+    its own type alone. A fixture
+    stating `big: none` has no table of many values, its instants keeping
+    their keys"""
+    axes = ("x", "y", "z") if dim.get("z") else ("x", "y")
+    mid = [f"({a}min(b) + {a}max(b)) / 2" for a in axes]
+    o = dim["offset"]
+    fx = dim.get("fixture") or {}
+    big = None if fx.get("big") == "none" else \
+        (fx.get("big") or "tbl_{T}_big").replace("{T}", stem)
+    fixture = "\n".join(
+        (["WITH base(k, temp) AS (", f"  SELECT k, temp FROM {big}", "  UNION ALL",
+          f"  SELECT k + {o}, temp FROM tbl_{stem}_inst", "  UNION ALL"] if big else
+         ["WITH base(k, temp) AS (", f"  SELECT k, temp FROM tbl_{stem}_inst",
+          "  UNION ALL"]) + [
+        f"  SELECT k + {o + 100}, temp FROM tbl_{stem}_discseq", "  UNION ALL",
+        f"  SELECT k + {o + 200}, temp FROM tbl_{stem}_contseq", "  UNION ALL",
+        f"  SELECT k + {o + 300}, temp FROM tbl_{stem}_seqset )",
+        f"SELECT k + n * {o + 400} AS k, shiftTime(temp, n * interval '1 week') AS temp",
+        f"FROM base, generate_series(0, {dim['copies']}) AS n;"])
+    text = read_template({"stbox": "indextest_tables.sql.tmpl",
+                          "tbox": "indextest_tables_tbox.sql.tmpl"}.get(
+                              box, "indextest_tables_span.sql.tmpl"))
+    text = text.replace("{VSPAN}", valspan or "").replace(
+        "{D}", f"1::{base}" if box == "tbox" else "1")
+    for k, v in (("{FIXTURE}", fixture), ("{SRCFILTER}", dim["srcfilter"]),
+                 ("{XT}", "ZT" if dim.get("z") else "XT"),
+                 ("{X}", "Z" if dim.get("z") else "X"),
+                 ("{P}", ",".join("%s" for _ in axes)),
+                 ("{MIDE}", ", ".join(f"{m} + 0.000001" for m in mid)),
+                 ("{MID}", ", ".join(mid)),
+                 ("{AROUND}", ", ".join([f"{a}min(b) - 0.1" for a in axes]
+                                        + [f"{a}max(b) + 0.1" for a in axes])),
+                 ("{MEETS}", ", ".join(["xmax(b)"] + [f"{a}min(b)" for a in axes[1:]]
+                                       + ["xmax(b) + 0.1"]
+                                       + [f"{a}max(b)" for a in axes[1:]])),
+                 ("{MINMAX}", ", ".join([f"{a}min(b)" for a in axes]
+                                        + [f"{a}max(b)" for a in axes])),
+                 ("{CORNER}", ", ".join(f"{a}min(b)" for a in axes)),
+                 ("{BOXKW}", boxkw), ("{T}", stem), ("{SRID}", str(srid))):
+        text = text.replace(k, v)
+    return text
+
+
+def indextest_files(test: dict) -> list:
+    """The files of the index test of an entry of manifest.d/indextests.yaml,
+    one per dimension of its values as the tests of tgeompoint are, the second
+    named `<nnn>_<fam>_indexes3d_tbl.sql` beside `<nnn>_<fam>_indexes_tbl.sql`
+    as `060_tpoint_topops3d_tbl.sql` is beside `060_tpoint_topops_tbl.sql`"""
+    files = [test["file"]]
+    for d in (test.get("dims") or [])[1:]:
+        files.append(test["file"].replace("_tbl.sql", f"{d['suffix']}_tbl.sql"))
+    return files
+
+
+def _indextest_class(sub: dict, kind: str):
+    """The `kind` index operator class of the type of `sub` and the box it is
+    keyed by: the class #render_tempopclass writes for a partner of a box in
+    manifest.d/boxtypes.yaml, as the files of the classes are written, else
+    the class #render_family_tempopclass writes over the spatiotemporal box"""
+    mf = load_manifest()
+    for bt in mf.get("boxtypes", []):
+        for part in (bt.get("opclasses") or {}).get("partners") or []:
+            if part["type"] == sub["temp"]:
+                return (render_tempopclass(part["type"], bt, part["axes"],
+                                           part.get("distwith") or [], kind,
+                                           mf.get("boxstrategies", []),
+                                           part.get("valspan"), part.get("opnames")),
+                        bt["box"], part.get("opnames") or {}, part.get("valspan"))
+    return render_family_tempopclass(kind, sub), "stbox", {}, None
+
+
+def render_indextest(test: dict, sub: dict, which: int = 0) -> str:
+    """The index test of the subtype `sub` over the values of the dimension
+    `which` of its entry `test` of manifest.d/indextests.yaml,
+    templates/indextest.sql.tmpl filled with the rows #_indextest_rows takes
+    from the class #_indextest_class reads and the data of the entry, the
+    first file also holding the table whose values are all equal where the
+    entry states one, and the file of the last dimension with a distance over
+    the spatiotemporal box the queries of a column of its boxes from the
+    members of the box family #render_boxmembers adds, as #render writes a
+    file of a subtype"""
+    mf = load_manifest()
+    temp, q = sub["temp"], "'"
+    cls, box, opnames, valspan = _indextest_class(sub, "rtree")
+    # The dimensions of the values, each with its own tables and file; one
+    # dimension takes the fixtures of the type
+    alldims = test.get("dims") or [{"suffix": "", "offset": test["offset"],
+                                    "copies": test["copies"],
+                                    "srcfilter": test["srcfilter"]}]
+    cd = [i for i, d in enumerate(alldims) if d.get("dist", True)][-1]
+    withsame = which == 0 and bool(test.get("same") or test.get("sameexpr"))
+    # A column of boxes is queried by the members the subtype adds to the box
+    # family, so a subtype adding none has no such queries
+    withcol = which == cd and box == "stbox" and bool(sub.get("boxmembers"))
+    dims = [alldims[which]]
+    # Whether the class has a distance, which a cell's has not
+    classdist = "|=|" in cls
+    stems = [temp + d["suffix"] for d in dims]
+    rows = []
+    for d, stem in zip(dims, stems):
+        rows += _indextest_rows(temp, box, cls, mf, stem,
+                                f"{d['suffix']} " if len(dims) > 1 else "",
+                                bool(d.get("z")), d.get("dist", True) and classdist,
+                                d.get("ever", True), opnames, valspan)
+    # A cell bounded by great-circle arcs, and a value of a geography, has a
+    # geodetic box
+    boxkw = "GEODSTBOX" if sub.get("geodetic_target") or \
+        test.get("base") == "geography" else "STBOX"
+    tables = "\n".join(_indextest_tables(stem, d, test.get("srid"), boxkw, box, valspan,
+                                          test.get("base"))
+                       for d, stem in zip(dims, stems))
+    out = []
+    for idx, using in (("rtree", "gist(temp)"), ("quadtree", "spgist(temp)"),
+                       ("kdtree", f"spgist(temp {temp}_kdtree_ops)")):
+        b = ["-" * 79, ""]
+        b += [f"CREATE INDEX tbl_{stem}_idx_{idx} ON tbl_{stem}_idx USING {using};"
+              for stem in stems]
+        b += ["SET enable_seqscan = off;", "SET enable_hashjoin = off;",
+              "SET enable_mergejoin = off;", "SET enable_sort = off;"]
+        for label, query, cast in rows:
+            b += [f"UPDATE test_{temp}_idx SET {idx}_idx = ({query}){cast},",
+                  f"  {idx}_probe = pg_temp.test_probes_index("
+                  f"'{query.replace(q, q * 2)}')",
+                  f"WHERE op = '{label}';"]
+        b += ["RESET enable_seqscan;", "RESET enable_hashjoin;", "RESET enable_mergejoin;",
+              "RESET enable_sort;"]
+        b += [f"DROP INDEX tbl_{stem}_idx_{idx};" for stem in stems] + [""]
+        out.append("\n".join(b))
+    blocks = "\n".join(out)[:-1]
+    # What the test states, the dimensions named where the values have two
+    dimname = {"2d": " in two dimensions", "3d": " in three dimensions"}.get(
+        dims[0]["suffix"], "")
+    header = (f"The R-tree GiST, quad-tree and k-d tree SP-GiST indexes of a {temp}"
+              f"{dimname}, keyed by the {box} of the value. Under each index every "
+              "operator of the class, with each right argument it declares, answers "
+              "the rows a sequential scan gives, from a plan that probes the index"
+              + (", and the search for the nearest values answers the distances a "
+                 "sort gives." if dims[0].get("dist", True) and classdist else
+                 ". The distance takes a value in two dimensions alone."
+                 if classdist else "."))
+    header = textwrap.fill(header, width=83, initial_indent="-- ",
+                           subsequent_indent="-- ")
+    counts = "\n".join(f"SELECT COUNT(*) FROM tbl_{stem}_idx;" for stem in stems)
+    drops = "\n".join(f"DROP TABLE tbl_{stem}_{t};" for stem in stems
+                      for t in {"stbox": ("geo", "span", "spanset", "xbox", "box"),
+                                "tbox": ("span", "spanset", "vspan", "xbox", "box")}.get(
+                                    box, ("span", "spanset")) + ("val", "src", "idx"))
+    sameq = (test.get("sameq") or "").replace("{TEMP}", temp)
+    scan, index = ((" AS rows_scan", " AS rows_index") if test.get("labels")
+                   else ("", ""))
+    same = "" if not withsame else "\n".join([
+        "-- Every row carries the same value, so a split of the quad-tree finds keys that",
+        "-- are all equal",
+        f"CREATE TEMP TABLE tbl_{temp}_allthesame AS",
+        "SELECT k, " + (test.get("sameexpr")
+                        or f"{temp}({sub['base']} '{test['same']}', t)") + " AS temp",
+        "FROM tbl_tstzspan_big;",
+        f"CREATE INDEX tbl_{temp}_allthesame_quadtree ON tbl_{temp}_allthesame "
+        "USING spgist(temp);",
+        f"SELECT COUNT(*){scan} FROM tbl_{temp}_allthesame WHERE temp && {sameq};",
+        "SET enable_seqscan = off;",
+        f"SELECT pg_temp.test_probes_index('SELECT COUNT(*) FROM tbl_{temp}_allthesame "
+        f"WHERE temp && {sameq.replace(q, q * 2)}') AS probe;",
+        f"SELECT COUNT(*){index} FROM tbl_{temp}_allthesame WHERE temp && {sameq};",
+        "RESET enable_seqscan;",
+        f"DROP TABLE tbl_{temp}_allthesame;"])
+    # The column of boxes, queried by the members of the box family over the
+    # type in their order, its nearest approach distance last
+    fmembers = re.findall(rf"OPERATOR +(\d+) +(\S+) \({box}, {temp}\)( FOR ORDER BY)?",
+                          render_boxmembers("gist", sub)) if withcol else []
+    axis = {str(s["num"]): s["axis"] for s in mf.get("boxstrategies", [])}
+    # The values of the column are those of this file's dimension, the last
+    # one with a distance since its queries end with the nearest boxes; the z
+    # axis only where they have Z
+    colstem = stems[0]
+    ops = [m for m in fmembers if axis.get(m[0]) != "ever"
+           and (axis.get(m[0]) != "z" or dims[0].get("z"))]
+    s = f"{box}_{temp}"
+    ans, ind = [], []
+    for i, (num, op, order) in enumerate([m for m in ops if not m[2]], 1):
+        ans.append(f"    SELECT {i}, (SELECT count(*) FROM tbl_{s} WHERE b {op} q) "
+                   f"FROM tbl_{temp}_q")
+        ind.append(f"    ({i}, 'SELECT count(*) FROM tbl_{s} WHERE b {op} "
+                   f"(SELECT q FROM tbl_{temp}_q LIMIT 1)'),")
+    n = len(ans) + 1
+    # The nearest boxes where the box family orders by a distance to the type
+    if any(m[2] for m in ops):
+        ans.append(f"    SELECT {n}, (SELECT sum(k) FROM (SELECT k FROM tbl_{s}\n"
+                   f"      ORDER BY b |=| q, k LIMIT 5) s) FROM tbl_{temp}_q) t(o, c);")
+        ind.append(f"    ({n}, 'SELECT k FROM tbl_{s} ORDER BY b |=| "
+                   f"(SELECT q FROM tbl_{temp}_q LIMIT 1) LIMIT 5')) t(o, query);")
+    elif ans:
+        ans[-1] += ") t(o, c);"
+        ind[-1] = ind[-1][:-1] + ") t(o, query);"
+    listed = [m[1] for m in ops if not m[2]] + [m[1] for m in ops if m[2]]
+    col = "\n".join([
+        "-" * 79,
+        f"-- A column of {box} values indexed by GiST, quad-tree and k-d tree answers the",
+        f"-- queries of a {temp} as the scan does: {', '.join(listed)}",
+        "-" * 79, "",
+        f"CREATE TEMP TABLE tbl_{s} AS",
+        f"SELECT k, temp::{box} AS b FROM tbl_{colstem} WHERE temp IS NOT NULL;",
+        f"CREATE TEMP TABLE tbl_{temp}_q AS",
+        f"SELECT temp AS q FROM tbl_{colstem} WHERE temp IS NOT NULL ORDER BY k LIMIT 3;",
+        f"CREATE FUNCTION pg_temp.{s}_answers() RETURNS text AS $$",
+        "  SELECT string_agg(coalesce(c::text, 'null'), ',' ORDER BY o) FROM (",
+        "\n    UNION ALL\n".join(ans),
+        "$$ LANGUAGE SQL;",
+        f"CREATE FUNCTION pg_temp.{s}_probes_index(query text)",
+        "RETURNS boolean LANGUAGE plpgsql AS $$", "DECLARE", "  line text;", "BEGIN",
+        "  FOR line IN EXECUTE 'EXPLAIN (COSTS OFF) ' || query LOOP",
+        "    IF line LIKE '%Index Cond%' OR line LIKE '%Order By%' THEN",
+        "      RETURN true;", "    END IF;", "  END LOOP;", "  RETURN false;", "END;",
+        "$$;",
+        f"CREATE FUNCTION pg_temp.{s}_indexed() RETURNS text AS $$",
+        f"  SELECT string_agg(CASE WHEN pg_temp.{s}_probes_index(query) THEN 't' "
+        "ELSE 'f' END, '' ORDER BY o)",
+        "  FROM (VALUES", "\n".join(ind), "$$ LANGUAGE SQL;",
+        f"CREATE TEMP TABLE tbl_{s}_seq AS SELECT pg_temp.{s}_answers() AS a;",
+        f"SELECT a FROM tbl_{s}_seq;", "SET enable_seqscan = off;",
+        f"CREATE INDEX tbl_{s}_gist_idx ON tbl_{s} USING gist(b);",
+        f"SELECT pg_temp.{s}_indexed(), pg_temp.{s}_answers() = a", f"FROM tbl_{s}_seq;",
+        f"DROP INDEX tbl_{s}_gist_idx;",
+        f"CREATE INDEX tbl_{s}_quad_idx ON tbl_{s} USING spgist(b);",
+        f"SELECT pg_temp.{s}_indexed(), pg_temp.{s}_answers() = a", f"FROM tbl_{s}_seq;",
+        f"DROP INDEX tbl_{s}_quad_idx;",
+        f"CREATE INDEX tbl_{s}_kd_idx ON tbl_{s}", f"  USING spgist(b {box}_kdtree_ops);",
+        f"SELECT pg_temp.{s}_indexed(), pg_temp.{s}_answers() = a", f"FROM tbl_{s}_seq;",
+        "RESET enable_seqscan;",
+        f"DROP TABLE tbl_{s}, tbl_{temp}_q, tbl_{s}_seq;",
+        f"DROP FUNCTION pg_temp.{s}_indexed(), pg_temp.{s}_answers(), "
+        f"pg_temp.{s}_probes_index(text);", ""])
+    noidx = next(qr for label, qr, c in rows if label.endswith(f" {box}"))
+    text = read_template("indextest.sql.tmpl")
+    # The tables of the setup scripts the queries of the family index, copied
+    # into the session, since every test reads them and an index on them would
+    # change the plans of the other tests
+    extra = (test.get("extra") or "") if which == 0 else ""
+    shadows = sorted(set(re.findall(r"CREATE INDEX \w+ ON (tbl_\w+)", extra)))
+    shadowtext = ("".join(
+        ["-- This test creates its indexes on copies of the tables of the setup scripts,\n",
+         "-- which hide those tables in its session: every test reads them, and an\n",
+         "-- index on them would change the plans of the other tests.\n"]
+        + [f"CREATE TEMP TABLE {t} AS TABLE {t};\nANALYZE {t};\n" for t in shadows]
+        + ["\n"]) if shadows else "")
+    for k, v in (("{HEADER}", header), ("{SHADOWS}", shadowtext), ("{TABLES}", tables),
+                 ("{COUNTS}", counts),
+                 ("{DROPS}", drops),
+                 ("{ROWS}", "\n".join(f"INSERT INTO test_{temp}_idx(op, no_idx) VALUES "
+                                      f"('{label}', ({qr}){c});" for label, qr, c in rows)),
+                 ("{NOIDXQUERY}", noidx.replace(q, q * 2)), ("{BLOCKS}", blocks),
+                 ("{EXTRA}", (test.get("extra") or "") if which == 0 else ""),
+                 ("{ALLTHESAME}", same if withsame else ""),
+                 ("{STBOXCOL}", col if withcol else ""), ("{TEMP}", temp),
+                 ("{BASE}", sub["base"]),
+                 ("{SRID}", str(test.get("srid", "")))):
+        text = text.replace(k, v)
+    return text
+
+
+def mest_classes_of(temp: str):
+    """The box type, the splits and the extraction stem of the multi-entry
+    classes of the temporal type `temp`, as #main gathers the partners of a box
+    type stating `mestsplits` and the subtype families over the spatiotemporal
+    box stating theirs, or None where the type has no such class"""
+    mf = load_manifest()
+    for bt in mf.get("boxtypes", []):
+        oc = bt.get("opclasses") or {}
+        if not oc.get("mestsplits") or _ever_overlaps_box(temp) != bt["box"]:
+            continue
+        for part in oc.get("partners") or []:
+            if part["type"] == temp:
+                return (bt, part.get("mestsplits") or oc["mestsplits"],
+                        part.get("meststem") or oc["meststem"],
+                        part.get("opnames") or {})
+        if bt["box"] == "stbox":
+            for sub in mf.get("subtypes", []):
+                if sub["temp"] == temp and sub.get("mestsplits"):
+                    return (bt, sub["mestsplits"],
+                            sub.get("meststem") or oc["meststem"], {})
+    return None
+
+
+def mest_indextest_file(path: str) -> str:
+    """The multi-entry index test of the index test `path`:
+    `mobilitydb/test/<fam>/sql/nnn_<temp>_indexes<d>_tbl.sql` becomes
+    `mobilitydb/test/mest/sql/nnn_<temp>_mest<d>_tbl.sql`, run where the access
+    methods of mest are installed"""
+    name = path.rsplit("/", 1)[1].replace("_indexes", "_mest", 1)
+    return "mobilitydb/test/mest/sql/" + name
+
+
+# The fixture table of a type of the sets and span sets, or of their base or
+# span type, `tbl_<name>(k, <column>)`, its column named by the base type
+_VALUE_FIXTURES = (("bigint", "b"), ("int", "i"), ("float", "f"), ("date", "d"),
+                   ("tstz", "t"), ("timestamptz", "t"))
+_VALUE_BASES = {"integer": "int", "bigint": "bigint", "float": "float",
+                "date": "date", "timestamptz": "timestamptz"}
+
+
+def _value_fixture(typ: str) -> tuple:
+    """The fixture table of the type `typ` and its column"""
+    name = _VALUE_BASES.get(typ, typ)
+    col = next(c for pfx, c in _VALUE_FIXTURES if name.startswith(pfx))
+    return f"tbl_{name}", col
+
+
+# The control of the multi-entry tests: for one type of each kind of key, the
+# class of its segment split and a control class, the same class with the
+# consistent method of the single-entry class, which reads a key as if it were
+# the whole value and so answers some operators wrongly. The test, written
+# with the template and the comparison of every multi-entry test, passes only
+# if the comparison notices the control (MEST_CONTROL_TEST)
+MEST_CONTROL_TYPES = (
+    ("tbool", "mobilitydb/mest/temporal/043_temporal_mgist.in.sql", "temp"),
+    ("tgeompoint", "mobilitydb/mest/geo/073_tpoint_mgist.in.sql", "temp"),
+    ("intspanset", "mobilitydb/mest/temporal/012_spanset_mgist.in.sql", "i"))
+MEST_CONTROL_TEST = "mobilitydb/test/mest/sql/000_mest_control_tbl.sql"
+# The fixture of a right argument of a control row, `tbl_<name>(k, <column>)`,
+# and the strategies its values cannot take, those of the z axis, the fixture of
+# a temporal point having two dimensions
+_CONTROL_FIXTURES = {"tbool": ("tbool", "temp"), "tgeompoint": ("tgeompoint", "temp"),
+                     "tstzspan": ("tstzspan", "t"), "stbox": ("stbox", "b"),
+                     "intspanset": ("intspanset", "i"), "intspan": ("intspan", "i"),
+                     "integer": ("int", "i")}
+_CONTROL_SKIPPED = {32, 33, 34, 35}
+
+
+def render_mestcontroltest() -> str:
+    """The control of the multi-entry tests, templates/mestindextest.sql.tmpl
+    filled once per type of #MEST_CONTROL_TYPES: the class of the segment
+    split of the R-tree, as the generated file of the type writes it, and its
+    control, the same class whose consistent method is that of the single-
+    entry class, each answering every member of the class with a right
+    argument of a fixture, the distance left out, a column each; the rows of
+    the control differing from the scan are the expected output"""
+    q = "'"
+    parts = []
+    for typ, path, col in MEST_CONTROL_TYPES:
+        text = (ROOT / path).read_text()
+        cls = re.search(rf"CREATE OPERATOR CLASS {typ}_mrtree_segsplit_ops\n.*?;\n",
+                        text, re.S).group(0)
+        control = (cls.replace(f"{typ}_mrtree_segsplit_ops",
+                               f"{typ}_mrtree_control_ops", 1)
+                   .replace("_mgist_consistent(", "_gist_consistent(", 1))
+        rows = []
+        for st, op, right in re.findall(
+                rf"^  OPERATOR +(\d+) +(\S+) \({typ}, (\w+)\),?$", cls, re.M):
+            if right not in _CONTROL_FIXTURES or int(st) in _CONTROL_SKIPPED:
+                continue
+            rtbl, rcol = _CONTROL_FIXTURES[right]
+            rows.append((f"{op} {right}",
+                         f"SELECT COUNT(*) FROM tbl_{typ}_idx t1, tbl_{rtbl} t2 "
+                         f"WHERE t1.{col} {op} t2.{rcol}"))
+        cols = [("rtree_seg", f"{typ}_mrtree_segsplit_ops"),
+                ("control", f"{typ}_mrtree_control_ops")]
+        blocks = []
+        for c, opclass in cols:
+            b = ["-" * 79, "",
+                 f"CREATE INDEX tbl_{typ}_idx_{c} ON tbl_{typ}_idx",
+                 f"  USING mgist({col} {opclass});",
+                 "SET enable_seqscan = off;", "SET enable_hashjoin = off;",
+                 "SET enable_mergejoin = off;", "SET enable_sort = off;"]
+            for label, query in rows:
+                b += [f"UPDATE test_{typ}_mest SET {c}_idx = ({query})::text,",
+                      f"  {c}_probe = pg_temp.test_probes_index("
+                      f"'{query.replace(q, q * 2)}')",
+                      f"WHERE op = '{label}';"]
+            b += ["RESET enable_seqscan;", "RESET enable_hashjoin;",
+                  "RESET enable_mergejoin;", "RESET enable_sort;",
+                  f"DROP INDEX tbl_{typ}_idx_{c};", ""]
+            blocks.append("\n".join(b))
+        header = textwrap.fill(
+            f"The control of the multi-entry tests for a {typ}: the class of the "
+            "segment split of the R-tree and its control, the same class whose "
+            "consistent method is that of the single-entry class, which reads a "
+            "key as the whole value. The rows printed are those where an index "
+            "differs from the sequential scan: none of the class, and some of "
+            "the control, which the comparison of every multi-entry test notices.",
+            width=83, initial_indent="-- ", subsequent_indent="-- ")
+        tables = (f"DROP TABLE IF EXISTS tbl_{typ}_idx;\n"
+                  f"CREATE TEMP TABLE tbl_{typ}_idx AS TABLE tbl_{typ};\n"
+                  f"ANALYZE tbl_{typ}_idx;\n\n" + control)
+        part = read_template("mestindextest.sql.tmpl")
+        for k, v in (("{HEADER}", header), ("{TABLES}", tables),
+                     ("{COLUMNS}", ",\n".join(f"  {c}_idx text, {c}_probe boolean"
+                                              for c, _ in cols)),
+                     ("{ROWS}", "\n".join(f"INSERT INTO test_{typ}_mest(op, no_idx) "
+                                          f"VALUES ('{label}', ({qr})::text);"
+                                          for label, qr in rows)),
+                     ("{BLOCKS}", "\n".join(blocks)[:-1]),
+                     ("{COUNTS}", f"SELECT COUNT(*) FROM tbl_{typ}_idx;"),
+                     ("{DIFFER}", " OR\n  ".join(f"no_idx IS DISTINCT FROM {c}_idx OR "
+                                                 f"NOT {c}_probe" for c, _ in cols)),
+                     ("{DROPS}", f"DROP TABLE tbl_{typ}_idx;\n"
+                                 f"DROP OPERATOR FAMILY {typ}_mrtree_control_ops "
+                                 "USING mgist;"),
+                     ("{TEMP}", typ)):
+            part = part.replace(k, v)
+        parts.append(part)
+    return "\n".join(parts)
+
+
+# The multi-entry test of the temporal point clouds, every class of the GiST
+# and SP-GiST files of the point clouds, its rows those of the class of the
+# segment split of the R-tree with a right argument of a fixture
+MEST_TPC_TYPES = ("tpcpoint", "tpcpatch")
+MEST_TPC_FILES = ("mobilitydb/mest/pointcloud/439_tpc_mgist.in.sql",
+                  "mobilitydb/mest/pointcloud/440_tpc_mspgist.in.sql")
+MEST_TPC_TEST = "mobilitydb/test/mest/sql/439_tpc_mest_tbl.sql"
+_TPC_FIXTURES = {"tpcpoint": ("tpcpoint", "temp"), "tpcpatch": ("tpcpatch", "temp"),
+                 "tpcbox": ("tpcbox", "b"), "tstzspan": ("tstzspan", "t")}
+
+
+def render_tpcmesttest() -> str:
+    """The multi-entry test of the temporal point clouds,
+    templates/mestindextest.sql.tmpl filled once per type of #MEST_TPC_TYPES as
+    #render_mestindextest fills it: every member of the class of the segment
+    split of the R-tree with a right argument of #_TPC_FIXTURES, the distance
+    left out, answered by the scan and under the index of every class of
+    #MEST_TPC_FILES, a column each"""
+    q = "'"
+    texts = [(ROOT / f).read_text() for f in MEST_TPC_FILES]
+    parts = []
+    for typ in MEST_TPC_TYPES:
+        seg = re.search(rf"CREATE OPERATOR CLASS {typ}_mrtree_segsplit_ops\n.*?;\n",
+                        texts[0], re.S).group(0)
+        rows = []
+        for st, op, right in re.findall(
+                rf"^  OPERATOR +(\d+) +(\S+) \({typ}, (\w+)\),?$", seg, re.M):
+            if right not in _TPC_FIXTURES:
+                continue
+            rtbl, rcol = _TPC_FIXTURES[right]
+            rows.append((f"{op} {right}",
+                         f"SELECT COUNT(*) FROM tbl_{typ}_idx t1, tbl_{rtbl} t2 "
+                         f"WHERE t1.temp {op} t2.{rcol}"))
+        cols = []
+        for text, am in zip(texts, ("mgist", "mspgist")):
+            for kind, split in re.findall(
+                    rf"CREATE OPERATOR CLASS {typ}_m(rtree|quadtree|kdtree)_(\w+?)split_ops",
+                    text):
+                cols.append((f"{kind}_{split}", f"{typ}_m{kind}_{split}split_ops", am))
+        blocks = []
+        for c, opclass, am in cols:
+            b = ["-" * 79, "",
+                 f"CREATE INDEX tbl_{typ}_idx_{c} ON tbl_{typ}_idx",
+                 f"  USING {am}(temp {opclass});",
+                 "SET enable_seqscan = off;", "SET enable_hashjoin = off;",
+                 "SET enable_mergejoin = off;", "SET enable_sort = off;"]
+            for label, query in rows:
+                b += [f"UPDATE test_{typ}_mest SET {c}_idx = ({query})::text,",
+                      f"  {c}_probe = pg_temp.test_probes_index("
+                      f"'{query.replace(q, q * 2)}')",
+                      f"WHERE op = '{label}';"]
+            b += ["RESET enable_seqscan;", "RESET enable_hashjoin;",
+                  "RESET enable_mergejoin;", "RESET enable_sort;",
+                  f"DROP INDEX tbl_{typ}_idx_{c};", ""]
+            blocks.append("\n".join(b))
+        header = textwrap.fill(
+            f"The multi-entry R-tree mgist, quad-tree and k-d tree mspgist indexes "
+            f"of a {typ}, keyed by the boxes of its pieces and of the whole value, "
+            "one per split. Under each index every operator the class holds, with "
+            "each right argument of a fixture, answers the rows a sequential scan "
+            "gives, from a plan that probes the index.",
+            width=83, initial_indent="-- ", subsequent_indent="-- ")
+        tables = (f"DROP TABLE IF EXISTS tbl_{typ}_idx;\n"
+                  f"CREATE TEMP TABLE tbl_{typ}_idx AS TABLE tbl_{typ};\n"
+                  f"ANALYZE tbl_{typ}_idx;\n")
+        part = read_template("mestindextest.sql.tmpl")
+        for k, v in (("{HEADER}", header), ("{TABLES}", tables),
+                     ("{COLUMNS}", ",\n".join(f"  {c}_idx text, {c}_probe boolean"
+                                              for c, _, _ in cols)),
+                     ("{ROWS}", "\n".join(f"INSERT INTO test_{typ}_mest(op, no_idx) "
+                                          f"VALUES ('{label}', ({qr})::text);"
+                                          for label, qr in rows)),
+                     ("{BLOCKS}", "\n".join(blocks)[:-1]),
+                     ("{COUNTS}", f"SELECT COUNT(*) FROM tbl_{typ}_idx;"),
+                     ("{DIFFER}", " OR\n  ".join(f"no_idx IS DISTINCT FROM {c}_idx OR "
+                                                 f"NOT {c}_probe" for c, _, _ in cols)),
+                     ("{DROPS}", f"DROP TABLE tbl_{typ}_idx;"), ("{TEMP}", typ)):
+            part = part.replace(k, v)
+        parts.append(part)
+    return "\n".join(parts)
+
+
+def valuemest_test_files() -> list:
+    """The multi-entry tests of the sets and span sets, as (type, the GiST class
+    of the type, the test file)"""
+    out = []
+    for path in MEST_VALUE_FILES:
+        if not path.endswith("_gist.in.sql"):
+            continue
+        nnn = path.rsplit("/", 1)[1].split("_", 1)[0]
+        for base, typ in re.findall(
+                r"(CREATE OPERATOR CLASS (\w+?)_rtree_ops\n.*?;\n)",
+                (ROOT / path).read_text(), re.S):
+            out.append((typ, base,
+                        f"mobilitydb/test/mest/sql/{nnn}_{typ}_mest_tbl.sql"))
+    return out
+
+
+def render_valuemesttest(typ: str, base: str) -> str:
+    """The multi-entry index test of the set or span set `typ` whose GiST class
+    is `base`, templates/mestindextest.sql.tmpl filled as #render_mestindextest
+    fills it: every member of #MEST_VALUE_STRATEGIES the class holds, with each
+    right argument it declares, answered by the scan and under the index of
+    each tree and split of #render_valuemestfile, a column each: the number of
+    pairs of the fixture of `typ` and of the right argument it holds on"""
+    tbl, col = _value_fixture(typ)
+    q = "'"
+    rows = []
+    members = re.findall(rf"^  OPERATOR +(\d+) +(\S+) \({typ}, (\w+)\)( FOR ORDER BY)?",
+                         base, re.M)
+    left = next((op for st, op, right, _ in members
+                 if st == "1" and right == typ), None)
+    for st, op, right, order in members:
+        if int(st) not in MEST_VALUE_STRATEGIES:
+            continue
+        rtbl, rcol = _value_fixture(right)
+        label = f"{op} {right}"
+        if not order:
+            rows.append((label, f"SELECT COUNT(*) FROM {tbl}_idx t1, {rtbl} t2 "
+                                f"WHERE t1.{col} {op} t2.{rcol}"))
+            continue
+        # A distance reads the three values nearest to each of five values of
+        # the fixture of its right argument, as the distances they lie at;
+        # where the right argument is the type, also those strictly left of
+        # it, a scan ordered under a qual. A distance of floats is written to
+        # 6 decimals, so the output reads the same under the libm of every
+        # platform
+        dist = f"t1.{col} {op} t2.{rcol}"
+        dtext = (f"round(({dist})::numeric, 6)::text" if typ.startswith("float")
+                 else f"({dist})::text")
+        for qlabel, qual in (("", ""),) + (
+                ((f"{left} ", f"WHERE t1.{col} {left} t2.{rcol} "),)
+                if left and right == typ else ()):
+            rows.append((f"{qlabel}{label}",
+                         f"SELECT string_agg(s.d, ';' ORDER BY t2.k) FROM "
+                         f"(SELECT * FROM {rtbl} WHERE {rcol} IS NOT NULL "
+                         f"ORDER BY k LIMIT 5) t2, LATERAL (SELECT string_agg("
+                         f"{dtext}, ',' ORDER BY "
+                         f"t1.{col} {op} t2.{rcol}) AS d FROM (SELECT t1.{col} "
+                         f"FROM {tbl}_idx t1 {qual}ORDER BY t1.{col} {op} "
+                         f"t2.{rcol} LIMIT 3) t1) s"))
+    cols = [(kind, split) for kind in TEMPOPCLASS_KINDS for split in MEST_VALUE_SPLITS]
+    blocks = []
+    for kind, split in cols:
+        am = "mgist" if TEMPOPCLASS_KINDS[kind] == "gist" else "mspgist"
+        c = f"{kind}_{split}"
+        b = ["-" * 79, "",
+             f"CREATE INDEX {tbl}_idx_{c} ON {tbl}_idx",
+             f"  USING {am}({col} {typ}_m{kind}_{split}split_ops);",
+             "SET enable_seqscan = off;", "SET enable_hashjoin = off;",
+             "SET enable_mergejoin = off;", "SET enable_sort = off;"]
+        for label, query in rows:
+            b += [f"UPDATE test_{typ}_mest SET {c}_idx = ({query})::text,",
+                  f"  {c}_probe = pg_temp.test_probes_index("
+                  f"'{query.replace(q, q * 2)}')",
+                  f"WHERE op = '{label}';"]
+        b += ["RESET enable_seqscan;", "RESET enable_hashjoin;",
+              "RESET enable_mergejoin;", "RESET enable_sort;",
+              f"DROP INDEX {tbl}_idx_{c};", ""]
+        blocks.append("\n".join(b))
+    header = textwrap.fill(
+        f"The multi-entry R-tree mgist, quad-tree and k-d tree mspgist indexes of a "
+        f"{typ}, keyed by the spans of its "
+        f"{'components' if 'spanset' in typ else 'elements'}, one per split "
+        f"({', '.join(MEST_VALUE_SPLITS)}). Under each index every operator the "
+        "class holds, with each right argument it declares, answers the rows a "
+        "sequential scan gives, from a plan that probes the index.",
+        width=83, initial_indent="-- ", subsequent_indent="-- ")
+    tables = (f"DROP TABLE IF EXISTS {tbl}_idx;\n"
+              f"CREATE TEMP TABLE {tbl}_idx AS TABLE {tbl};\n"
+              f"ANALYZE {tbl}_idx;\n")
+    text = read_template("mestindextest.sql.tmpl")
+    for k, v in (("{HEADER}", header), ("{TABLES}", tables),
+                 ("{COLUMNS}", ",\n".join(f"  {k}_{s}_idx text, {k}_{s}_probe boolean"
+                                          for k, s in cols)),
+                 ("{ROWS}", "\n".join(f"INSERT INTO test_{typ}_mest(op, no_idx) VALUES "
+                                      f"('{label}', ({qr})::text);"
+                                      for label, qr in rows)),
+                 ("{BLOCKS}", "\n".join(blocks)[:-1]),
+                 ("{COUNTS}", f"SELECT COUNT(*) FROM {tbl}_idx;"),
+                 ("{DIFFER}", " OR\n  ".join(f"no_idx IS DISTINCT FROM {k}_{s}_idx OR "
+                                             f"NOT {k}_{s}_probe" for k, s in cols)),
+                 ("{DROPS}", f"DROP TABLE {tbl}_idx;"), ("{TEMP}", typ)):
+        text = text.replace(k, v)
+    return text
+
+
+def render_mestindextest(test: dict, sub: dict, which: int = 0) -> str | None:
+    """The multi-entry index test of the subtype `sub` over the values of the
+    dimension `which` of its entry `test` of manifest.d/indextests.yaml,
+    templates/mestindextest.sql.tmpl filled as #render_indextest fills its
+    template: the rows #_indextest_rows takes from the multi-entry class
+    #render_mestopclass writes, answered by the scan and under the index of
+    each tree and split, a column each, with the tables #_indextest_tables
+    writes. None where the type has no multi-entry class or the dimension has
+    no ever and always overlaps"""
+    mc = mest_classes_of(sub["temp"])
+    if not mc:
+        return None
+    bt, splits, stem, opnames = mc
+    mf = load_manifest()
+    temp, q, box = sub["temp"], "'", bt["box"]
+    valspan = next((p.get("valspan") for p in
+                    (bt.get("opclasses") or {}).get("partners") or []
+                    if p["type"] == temp), None)
+    cls = render_mestopclass(temp, bt, "rtree", splits[0],
+                             mf.get("boxstrategies", []), opnames, stem)
+    alldims = test.get("dims") or [{"suffix": "", "offset": test["offset"],
+                                    "copies": test["copies"],
+                                    "srcfilter": test["srcfilter"]}]
+    d = alldims[which]
+    if not d.get("ever", True):
+        return None
+    tstem = temp + d["suffix"]
+    rows = _indextest_rows(temp, box, cls, mf, tstem, "", bool(d.get("z")),
+                           d.get("dist", True) and "|=|" in cls, True, opnames,
+                           valspan, distround=True)
+    if not rows:
+        return None
+    boxkw = "GEODSTBOX" if sub.get("geodetic_target") or \
+        test.get("base") == "geography" else "STBOX"
+    tables = _indextest_tables(tstem, d, test.get("srid"), boxkw, box, valspan,
+                               test.get("base"))
+    # A test states, per dimension, the options of the tile split fitting its
+    # fixtures, or false to leave the split out (manifest.d/indextests.yaml)
+    mesttile = (test.get("mesttiles") or {}).get(d["suffix"])
+    splits = [s for s in splits if not (s == "tile" and mesttile is False)]
+    cols = [(kind, split) for kind in TEMPOPCLASS_KINDS for split in splits]
+    out = []
+    for kind, split in cols:
+        am = "mgist" if TEMPOPCLASS_KINDS[kind] == "gist" else "mspgist"
+        c = f"{kind}_{split}"
+        opts = f"({mesttile})" if split == "tile" and isinstance(mesttile, str) \
+            else ""
+        b = ["-" * 79, "",
+             f"CREATE INDEX tbl_{tstem}_idx_{c} ON tbl_{tstem}_idx",
+             f"  USING {am}(temp {temp}_m{kind}_{split}split_ops{opts});",
+             "SET enable_seqscan = off;", "SET enable_hashjoin = off;",
+             "SET enable_mergejoin = off;", "SET enable_sort = off;"]
+        for label, query, cast in rows:
+            b += [f"UPDATE test_{temp}_mest SET {c}_idx = ({query}){cast},",
+                  f"  {c}_probe = pg_temp.test_probes_index("
+                  f"'{query.replace(q, q * 2)}')",
+                  f"WHERE op = '{label}';"]
+        b += ["RESET enable_seqscan;", "RESET enable_hashjoin;",
+              "RESET enable_mergejoin;", "RESET enable_sort;",
+              f"DROP INDEX tbl_{tstem}_idx_{c};", ""]
+        out.append("\n".join(b))
+    dimname = {"2d": " in two dimensions", "3d": " in three dimensions"}.get(
+        d["suffix"], "")
+    header = (f"The multi-entry R-tree mgist, quad-tree and k-d tree mspgist indexes "
+              f"of a {temp}{dimname}, keyed by the {box}es of the pieces of the "
+              f"value, one per split ({', '.join(splits)}). Under each index the ever "
+              "and always overlaps, with each right argument they declare, answer the "
+              "rows a sequential scan gives, from a plan that probes the index.")
+    header = textwrap.fill(header, width=83, initial_indent="-- ",
+                           subsequent_indent="-- ")
+    drops = "\n".join(f"DROP TABLE tbl_{tstem}_{t};"
+                      for t in {"stbox": ("geo", "span", "spanset", "xbox", "box"),
+                                "tbox": ("span", "spanset", "vspan", "xbox", "box")}.get(
+                                    box, ("span", "spanset")) + ("val", "src", "idx"))
+    text = read_template("mestindextest.sql.tmpl")
+    for k, v in (("{HEADER}", header), ("{TABLES}", tables),
+                 ("{COLUMNS}", ",\n".join(f"  {k}_{s}_idx text, {k}_{s}_probe boolean"
+                                          for k, s in cols)),
+                 ("{ROWS}", "\n".join(f"INSERT INTO test_{temp}_mest(op, no_idx) VALUES "
+                                      f"('{label}', ({qr}){c});"
+                                      for label, qr, c in rows)),
+                 ("{BLOCKS}", "\n".join(out)[:-1]),
+                 ("{COUNTS}", f"SELECT COUNT(*) FROM tbl_{tstem}_idx;"),
+                 ("{DIFFER}", " OR\n  ".join(f"no_idx IS DISTINCT FROM {k}_{s}_idx OR "
+                                             f"NOT {k}_{s}_probe" for k, s in cols)),
+                 ("{DROPS}", drops), ("{TEMP}", temp)):
+        text = text.replace(k, v)
+    return text
+
+
 def render(behaviour: str, sub: dict) -> str:
     if behaviour == "compops":
         # compops is not a flat {TOKEN}-substitution template like the other
@@ -335,7 +1106,21 @@ def render(behaviour: str, sub: dict) -> str:
         # `compops_families:` entries (temporal, tgeo, tpoint) use.
         return generated(render_compops_body(
             _compops_spec_from_subtype(sub)), "compops.sql.tmpl")
-    tmpl = apply_conditionals(read_template(f"{behaviour}.sql.tmpl"), sub)
+    # `knn`: the class of the family has a nearest approach distance, so its
+    # GiST file declares the `{TEMP}_gist_distance` support function that
+    # FUNCTION 8 of the class names; it is read from the axes the class is
+    # rendered on (#render_tempopclass), never stated by hand.
+    tmpl = apply_conditionals(read_template(f"{behaviour}.sql.tmpl"),
+                              {**sub, "knn": "dist" in (sub.get("boxmembers") or [])})
+    # The topological section of a subtype ends with the time distance of its
+    # temporal type to a timestamptz span and span set, as the temporal-by-box
+    # SQL of #render_tempbox_sql ends each temporal type with it
+    if behaviour == "topops":
+        rule = "/*****************************************************************************/\n"
+        assert tmpl.endswith(rule)
+        tmpl = (tmpl[:-len(rule)] + read_template("timedist.sql.tmpl")
+                .replace("{OTHER}", "{TEMP}").replace("{CSIDE}", "temporal")
+                + "\n" + rule)
     # `cellToBoundary` is a slot of the DggsCellOps descriptor, so it is one bare
     # polymorphic name overloaded by argument type across every cell-index family.
     boundary = "cellToBoundary"
@@ -423,6 +1208,10 @@ def _boxops_directions(bt: dict) -> list:
     vs = bt.get("valspan")
     if vs:
         dirs += [{**vs, "kind": k} for k in (0, 1)]
+    # a span box's span set (`spansetside`), read through its bounding span
+    ss = bt.get("spansetside")
+    if ss:
+        dirs += [{**ss, "kind": k} for k in (0, 1)]
     dirs += [{**bt, "kind": k} for k in (0, 1, 2)]
     return dirs
 
@@ -437,6 +1226,12 @@ def _boxops_sub(fragment: str, d: dict, bt: dict, op: str = "") -> str:
     vals = {
         "SQLFN": _possqlfn({"op": op}, d, bt) if op else "",
         "BOX": d["box"], "BOXC": d["boxc"], "GETARG": d["getarg"],
+        # the C type of the operand, when it is not the type the kernel takes (a
+        # span set read through its bounding span), and its release when it is
+        # of variable length
+        "ARGC": d.get("argc", d["boxc"]),
+        "FREEBOX0": "\n  PG_FREE_IF_COPY(box, 0);" if d.get("argc") else "",
+        "FREEBOX1": "\n  PG_FREE_IF_COPY(box, 1);" if d.get("argc") else "",
         "PRIM": d.get("prim", d["box"]),
         "DISPBOX": d.get("dispbox", ""), "DISPTT": d.get("disptt", bt.get("disptt", "")),
         "BOXDESC": d.get("boxdesc", bt["boxdesc"]),
@@ -533,6 +1328,10 @@ def _posops_directions(bt: dict) -> list:
     vs = bt.get("valspan")
     if vs and vs.get("posaxes"):
         dirs += [{**vs, "kind": k} for k in (0, 1)]
+    # a span box's span set (`spansetside`), read through its bounding span
+    ss = bt.get("spansetside")
+    if ss and ss.get("posaxes"):
+        dirs += [{**ss, "kind": k} for k in (0, 1)]
     dirs += [{**bt, "kind": k} for k in (0, 1, 2)]
     return dirs
 
@@ -865,6 +1664,13 @@ def render_boxbox_sql(bt: dict, topops: list, posops: list) -> str:
 
     groups = _boxbox_groups(bt)
     out = [topo_banner] + [block(topops, pairs) for pairs, _ in groups]
+    # A box type with a timestamptz span side has the time distance to it and
+    # to a span set, without an operator, as a temporal type paired with a
+    # timestamptz span has it in #render_tempbox_sql
+    if any(t["box"] == "tstzspan" for pairs, _ in groups for l, r in pairs
+           for t in (l, r)):
+        out.append(read_template("timedist.sql.tmpl").rstrip("\n")
+                   .replace("{OTHER}", bt["box"]).replace("{CSIDE}", bt["box"]))
     out += [pos_banner] + [block([o for o in posops if o["axis"] in axes], pairs)
                            for pairs, axes in groups]
     return "\n\n".join(out) + "\n"
@@ -907,6 +1713,15 @@ def render_boxopclass(bt: dict, cls: dict, strategies: list) -> str:
                                for p in bt["opclasses"].get("partners") or []]
     members = []
     for s in strategies:
+        if s["axis"] == "ever":
+            # The box written first in the ever and always overlaps of each
+            # partner declaring them with this box (#_ever_overlaps_box)
+            typs = [typ for typ, _ in partners[1:] if _ever_overlaps_box(typ) == box]
+            if typs:
+                members.append(f"  -- {s['desc']}")
+                members += [f"  OPERATOR  {s['num']}    {s['sqlop']} ({box}, {typ}),"
+                            for typ in typs]
+            continue
         if s["axis"] not in own:
             continue
         order = " FOR ORDER BY pg_catalog.float_ops" if s["axis"] == "dist" else ""
@@ -990,12 +1805,29 @@ def render_tempopclass(temp: str, bt: dict, axes, distwith, kind: str,
     axes = set(axes)
     members = []
     for s in strategies:
+        if s["axis"] == "ever":
+            # The ever and always overlaps, against the box the type declares
+            # them with (#_ever_overlaps_box)
+            if _ever_overlaps_box(temp) == box:
+                op = (opnames or {}).get(s["sqlop"], s["sqlop"])
+                members += [f"  -- {s['desc']}",
+                            f"  OPERATOR  {s['num']}    {op} ({temp}, {box}),"]
+                ss = _box_spanset(box)
+                if ss:
+                    members.append(f"  OPERATOR  {s['num']}    {op} ({temp}, {ss}),")
+            continue
         if s["axis"] not in axes:
             continue
         order = " FOR ORDER BY pg_catalog.float_ops" if s["axis"] == "dist" else ""
         rights = ((["tstzspan"] if s["axis"] in ("topo", "t") and box != "tstzspan"
                    else []) + ([valspan] if valspan and s["axis"] != "t" else [])
                   + [box, temp])
+        # the span set of the timestamptz span after it, the query the consistent
+        # functions read through the span bounding it (#_box_spanset)
+        if s["axis"] in ("topo", "t"):
+            i = rights.index("tstzspan") if "tstzspan" in rights else None
+            if i is not None:
+                rights.insert(i + 1, _box_spanset("tstzspan"))
         if s["axis"] == "dist":
             rights += list(distwith or [])
         op = (opnames or {}).get(s["sqlop"], s["sqlop"])
@@ -1038,6 +1870,506 @@ def render_tempopclass(temp: str, bt: dict, axes, distwith, kind: str,
             + ",\n".join(funcs) + ";\n")
 
 
+# The multi-entry operator classes of a temporal type, one per tree and per
+# split its box type states in `opclasses.mestsplits`, written into the file of
+# the extension mobilitydb_mest that clones the type's GiST or SP-GiST file
+# (#mest_path). A class holds the predicates on the value alone, the ever and
+# always overlaps: its keys are the boxes of the pieces of a value, which an
+# operator answered on the bounding box of the whole value cannot be found by.
+# The consistent and tree functions are those of the type's GiST or SP-GiST
+# class, which recheck these predicates at every key; the compression keeps a
+# key as it is, and the options and the extraction are those of the split.
+# A class holds the members of the GiST or SP-GiST class of its type that a
+# value answers when every box of its pieces answers it (#MEST_STRATEGIES).
+MEST_AM = {"gist": "mgist", "spgist": "mspgist"}
+# The tier of every strategy a multi-entry class holds, stated once in
+# manifest.d/meststrategies.yaml: the strategies every class of a temporal
+# type holds, answered by the keys of its pieces (MEST_STRATEGIES); those a
+# class whose box carries flags answers from the key of the box of the whole
+# value (MEST_WHOLE_STRATEGIES, #mest_keys_whole, #mest_key_answers); and those
+# a class of a set or a span set holds (MEST_VALUE_STRATEGIES). A key of a
+# piece answers a strategy as the one its entry names (#mest_pieces_strategy)
+MEST_TIERS = load_manifest().get("meststrategies") or []
+MEST_STRATEGIES = {e["num"] for e in MEST_TIERS
+                   if e.get("boxes") == "pieces" or "spans" in e}
+MEST_WHOLE_STRATEGIES = {e["num"] for e in MEST_TIERS if e.get("boxes") == "whole"}
+MEST_WHOLE_BOXES = ("tbox", "stbox", "tpcbox")
+# The names of the strategies the C of the multi-entry classes reads, those of
+# access/stratnum.h of PostgreSQL and of meos/include/temporal/meos_catalog.h
+MEST_STRATEGY_NAMES = {3: "RTOverlapStrategyNumber", 6: "RTSameStrategyNumber",
+                       7: "RTContainsStrategyNumber",
+                       8: "RTContainedByStrategyNumber",
+                       17: "RTAdjacentStrategyNumber", 18: "RTEqualStrategyNumber"}
+MEST_OPTIONS = {"equi": "mest_count_options", "seg": "mest_count_options",
+                "merge": "mest_count_options", "adapt": "mest_count_options",
+                "tile": "mest_tile_options", "bin": "mest_bin_options"}
+
+
+# The multi-entry classes of the sets and span sets, keyed by the spans of the
+# elements or the components of a value as its splits group them. The overlaps,
+# the contains, the contained by and the equals of a set or a span set read its
+# elements or its components, so some key of a value answering them passes the
+# test of the overlaps (overlaps, contains) or of contained by (contained by,
+# equals) against the span of the query; a position operator and the adjacency
+# read the first or the last of them. The distance of a set or a span set is
+# that of its bounding span, which a key of an element or a component
+# overstates, so a value is also keyed by its bounding span, marked
+# MEOS_FLAG_WHOLE: an ordered scan reads that key alone, which answers every
+# strategy as the single-entry class does and the distance exactly, and a scan
+# that is not ordered reads the keys of the pieces alone
+# (#mest_span_key_answers, #mest_distance). The classes are those of the GiST
+# and SP-GiST files of
+# MEST_VALUE_FILES, each split of #MEST_VALUE_SPLITS taking the extraction
+# method of the set or the span set (Set_mest_*split, Spanset_mest_*split)
+MEST_VALUE_STRATEGIES = {e["num"] for e in MEST_TIERS if "values" in e}
+MEST_VALUE_FILES = ("mobilitydb/sql/temporal/012_spanset_gist.in.sql",
+                    "mobilitydb/sql/temporal/012_spanset_spgist.in.sql",
+                    "mobilitydb/sql/temporal/013_set_gist.in.sql",
+                    "mobilitydb/sql/temporal/013_set_spgist.in.sql")
+MEST_VALUE_SPLITS = ("equi", "seg", "merge", "adapt")
+
+
+def render_valuemestfile(path: str, declared: set) -> str:
+    """The multi-entry classes of the sets or the span sets of the GiST or
+    SP-GiST file `path`, a class per class of the file and per split of
+    #MEST_VALUE_SPLITS, as #render_mestfile writes those of a box type: the
+    members of #MEST_VALUE_STRATEGIES the class holds, its consistent methods
+    the twins of those of the class (#mest_consistent, #mest_inner_consistent),
+    its compress method that of every multi-entry class and its extraction
+    method that of the set or the span set; `declared` holds the functions the
+    files before declare"""
+    text = (ROOT / path).read_text()
+    stem = "spanset" if "_spanset_" in path else "set"
+    am = "gist" if path.endswith("_gist.in.sql") else "spgist"
+    out, classes = [], []
+    for base, typ, kind in re.findall(
+            r"(CREATE OPERATOR CLASS (\w+?)_(rtree|quadtree|kdtree)_ops\n.*?;\n)",
+            text, re.S):
+        funcs = {int(n): f for n, f in
+                 re.findall(r"^  FUNCTION +(\d+) +(.*?)[,;]?$", base, re.M)}
+        members = _mest_members(base, held=MEST_VALUE_STRATEGIES)
+        storage = re.search(r"^  STORAGE (\w+),", base, re.M)
+        for split in MEST_VALUE_SPLITS:
+            options = MEST_OPTIONS[split] + "(internal)"
+            extract = f"{stem}_mest_{split}split(internal, internal, internal)"
+            default = "DEFAULT " if split == "equi" and kind in ("rtree", "quadtree") \
+                else ""
+            if am == "gist":
+                fl = [f"  FUNCTION  1 {mest_consistent(funcs[1])}",
+                      f"  FUNCTION  2 {mest_structure(funcs[2])}",
+                      "  FUNCTION  3 mest_gist_compress(internal)",
+                      f"  FUNCTION  5 {mest_structure(funcs[5])}",
+                      f"  FUNCTION  6 {mest_structure(funcs[6])}",
+                      f"  FUNCTION  7 {mest_structure(funcs[7])}"]
+                if 8 in funcs:
+                    fl.append(f"  FUNCTION  8 {mest_distance(funcs[8])}")
+                fl += [f"  FUNCTION 10 {options}", f"  FUNCTION 13 {extract}"]
+                head = (f"CREATE OPERATOR CLASS {typ}_m{kind}_{split}split_ops\n"
+                        f"  {default}FOR TYPE {typ} USING mgist AS\n"
+                        f"  STORAGE {storage.group(1)},\n")
+            else:
+                inner = funcs[4].replace(f"_{kind}_inner_consistent(",
+                                         f"_m{kind}_inner_consistent(", 1)
+                fl = [f"  FUNCTION  1 {funcs[1]}",
+                      f"  FUNCTION  2 {mest_structure(funcs[2])}",
+                      f"  FUNCTION  3 {mest_structure(funcs[3])}",
+                      f"  FUNCTION  4 {inner}",
+                      f"  FUNCTION  5 {mest_consistent(funcs[5])}",
+                      "  FUNCTION  6 mest_spgist_compress(internal)",
+                      f"  FUNCTION  7 {options}",
+                      f"  FUNCTION  8 {extract}"]
+                head = (f"CREATE OPERATOR CLASS {typ}_m{kind}_{split}split_ops\n"
+                        f"  {default}FOR TYPE {typ} USING mspgist AS\n")
+            classes.append(head + "\n".join(members) + "\n  -- functions\n"
+                           + ",\n".join(fl) + ";\n")
+    for split in MEST_VALUE_SPLITS:
+        if (stem, split) in declared:
+            continue
+        declared.add((stem, split))
+        cstem = stem.capitalize()
+        out.append(f"CREATE FUNCTION {stem}_mest_{split}split"
+                   "(internal, internal, internal)\n  RETURNS internal\n"
+                   f"  AS 'MODULE_PATHNAME', '{cstem}_mest_{split}split'\n"
+                   "  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;\n")
+    # The methods keeping the keys of the extents and of the pieces apart
+    # (#mest_structure), returning what the method they stand for returns
+    for twin, args in re.findall(rf"FUNCTION +\d+ ({_MEST_STRUCTURE_TWINS})"
+                                 r"\(([^)]*)\)", "\n".join(classes)):
+        if ("structure", twin, args) in declared:
+            continue
+        declared.add(("structure", twin, args))
+        orig = re.sub(r"^span_m", "span_", twin)
+        rettype = re.search(rf"CREATE FUNCTION {orig}\({re.escape(args)}\)\n"
+                            r"  RETURNS (\w+)", _span_index_sql()).group(1)
+        out.append(f"CREATE FUNCTION {twin}({args})\n  RETURNS {rettype}\n"
+                   f"  AS 'MODULE_PATHNAME', '{twin[0].upper()}{twin[1:]}'\n"
+                   "  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;\n")
+    for twin, args, orig in mest_twins_of("\n".join(classes)):
+        if ("consistent", twin, args) in declared:
+            continue
+        declared.add(("consistent", twin, args))
+        rettype = ("void" if twin.endswith("_inner_consistent") else
+                   "float8" if twin.endswith("_mgist_distance") else "boolean")
+        out.append(f"CREATE FUNCTION {twin}({args})\n  RETURNS {rettype}\n"
+                   f"  AS 'MODULE_PATHNAME', "
+                   f"'{mest_twin_symbol(sql_c_symbol(orig))}'\n"
+                   "  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;\n")
+    return "\n".join(out + classes)
+
+
+def mest_pieces_map() -> dict:
+    """The strategy a key of a piece answers each strategy as, where another
+    (manifest.d/meststrategies.yaml, `spans` and `values`), one strategy for
+    both kinds of class"""
+    out = {}
+    for e in MEST_TIERS:
+        for kind in ("spans", "values"):
+            to = e.get(kind)
+            if to is None or to in ("self", "whole"):
+                continue
+            if out.get(e["num"], to) != to:
+                sys.exit(f"meststrategies: strategy {e['num']} is answered as "
+                         f"{out[e['num']]} and as {to}")
+            out[e["num"]] = to
+    return out
+
+
+def _mest_strategy_list(nums) -> str:
+    """The C test of a strategy against the strategies `nums`"""
+    return " ||\n    ".join(f"strategy == {MEST_STRATEGY_NAMES[n]}"
+                             for n in sorted(nums))
+
+
+def render_mesttiers() -> str:
+    """The C of the tiers of the multi-entry classes, templates/mesttiers.c.tmpl
+    filled from manifest.d/meststrategies.yaml: the strategies the key of the
+    box of the whole value answers (#mest_key_answers) and the strategy a key
+    of a piece answers each strategy as (#mest_pieces_strategy)"""
+    groups = {}
+    for frm, to in sorted(mest_pieces_map().items()):
+        groups.setdefault(to, []).append(frm)
+    pieces = "".join(f"  if ({_mest_strategy_list(frm)})\n"
+                     f"    return {MEST_STRATEGY_NAMES[to]};\n"
+                     for to, frm in sorted(groups.items()))
+    return (read_template("mesttiers.c.tmpl")
+            .replace("{WHOLE}", _mest_strategy_list(MEST_WHOLE_STRATEGIES))
+            .replace("{PIECES}", pieces))
+
+
+def _mesttiers_markers():
+    """BEGIN/END markers of the tiers of the multi-entry classes, as
+    #_mestconsistent_markers marks the consistent twins"""
+    begin = ("/* GENERATED-MESTTIERS-BEGIN — tools/codegen/inherited/generate.py "
+             "from templates/mesttiers.c.tmpl;\n * DO NOT EDIT BY HAND; edit the "
+             "template + manifest.d/meststrategies.yaml and re-run. */\n")
+    return begin, "/* GENERATED-MESTTIERS-END */\n"
+
+
+def splice_mesttiers(filetext: str, rendered: str) -> str:
+    """Replace the text strictly between the markers of the tiers"""
+    begin, end = _mesttiers_markers()
+    b = filetext.index(begin) + len(begin)
+    e = filetext.index(end)
+    return filetext[:b] + rendered + filetext[e:]
+
+
+def mest_path(path: str) -> str:
+    """The file of the extension mobilitydb_mest cloning the GiST or SP-GiST
+    file `path` of the extension: `mobilitydb/sql/<fam>/nnn_<x>_gist.in.sql`
+    becomes `mobilitydb/mest/<fam>/nnn_<x>_mgist.in.sql`"""
+    head, name = path.rsplit("/", 1)
+    name = re.sub(r"_(gist|spgist)\.in\.sql$", r"_m\1.in.sql", name)
+    return head.replace("mobilitydb/sql/", "mobilitydb/mest/", 1) + "/" + name
+
+
+def render_mestopclass(temp: str, bt: dict, kind: str, split: str,
+                       strategies: list, opnames: dict = None,
+                       stem: str = None) -> str:
+    """The multi-entry operator class `<temp>_m<kind>_<split>split_ops` of the
+    temporal type `temp` over the box type `bt`, as the comment of #MEST_AM
+    states it, written as #render_tempopclass writes the class of the tree; its
+    extraction method is the one of `stem`, by default the box type's"""
+    box = bt["box"]
+    oc = bt.get("opclasses") or {}
+    tc = oc.get("tempclasses") or {}
+    gfn = tc.get("gistfn", box)
+    sfn = tc.get("spgistfn", "stbox")
+    am = TEMPOPCLASS_KINDS[kind]
+    base = _tempopclass_text(temp, kind)
+    members = _mest_members(base, box in MEST_WHOLE_BOXES)
+    options = ((oc.get("mestoptions") or {}).get(split) or MEST_OPTIONS[split]) \
+        + "(internal)"
+    extract = (f"{(stem or oc['meststem']).lower()}_mest_{split}split"
+               "(internal, internal, internal)")
+    default = "DEFAULT " if split == "equi" and kind in ("rtree", "quadtree") else ""
+    if am == "gist":
+        cons = (f"{temp}_gist_consistent(internal, {temp}, smallint, oid, internal)"
+                if tc.get("gistconsistent", "own") == "own" else
+                f"{box}_gist_consistent(internal, {box}, smallint, oid, internal)")
+        funcs = [f"  FUNCTION  1 {mest_consistent(cons)}",
+                 f"  FUNCTION  2 {gfn}_gist_union(internal, internal)",
+                 "  FUNCTION  3 mest_gist_compress(internal)",
+                 f"  FUNCTION  5 {gfn}_gist_penalty(internal, internal, internal)",
+                 f"  FUNCTION  6 {gfn}_gist_picksplit(internal, internal)",
+                 f"  FUNCTION  7 {gfn}_gist_same({box}, {box}, internal)"]
+        # The distance of the nearest approach, where the class holds it, as
+        # the GiST class of the type states it
+        if any("FOR ORDER BY" in m for m in members):
+            funcs += [f.rstrip(",") for f in
+                      re.findall(r"^  FUNCTION  8 [^\n]*(?:\n    [^\n]*)?", base,
+                                 re.M)]
+        funcs += [f"  FUNCTION 10 {options}",
+                  f"  FUNCTION 13 {extract}"]
+        head = (f"CREATE OPERATOR CLASS {temp}_m{kind}_{split}split_ops\n"
+                f"  {default}FOR TYPE {temp} USING mgist AS\n  STORAGE {box},\n")
+    else:
+        funcs = [f"  FUNCTION  1 {tc.get('spgistconfig', sfn)}_spgist_config"
+                 "(internal, internal)",
+                 f"  FUNCTION  2 {sfn}_{kind}_choose(internal, internal)",
+                 f"  FUNCTION  3 {sfn}_{kind}_picksplit(internal, internal)",
+                 f"  FUNCTION  4 {mest_inner_consistent(sfn, kind, box)}",
+                 f"  FUNCTION  5 {mest_consistent(sfn + '_spgist_leaf_consistent(internal, internal)')}",
+                 "  FUNCTION  6 mest_spgist_compress(internal)",
+                 f"  FUNCTION  7 {options}",
+                 f"  FUNCTION  8 {extract}"]
+        head = (f"CREATE OPERATOR CLASS {temp}_m{kind}_{split}split_ops\n"
+                f"  {default}FOR TYPE {temp} USING mspgist AS\n")
+    return (head + "\n".join(members) + "\n  -- functions\n"
+            + ",\n".join(funcs) + ";\n")
+
+
+
+def _tempopclass_text(temp: str, kind: str) -> str:
+    """The `kind` index operator class of the temporal type `temp`, as
+    #main writes it: the class #render_tempopclass writes for a partner of a
+    box type, else the one #render_family_tempopclass writes for a subtype"""
+    mf = load_manifest()
+    for bt in mf.get("boxtypes", []):
+        for part in (bt.get("opclasses") or {}).get("partners") or []:
+            if part["type"] == temp and part.get("axes") is not None:
+                return render_tempopclass(temp, bt, part["axes"],
+                                          part.get("distwith") or [], kind,
+                                          mf.get("boxstrategies", []),
+                                          part.get("valspan"), part.get("opnames"))
+    sub = next(s for s in mf.get("subtypes", []) if s["temp"] == temp)
+    return render_family_tempopclass(kind, sub)
+
+
+def _mest_members(base: str, whole: bool = False, held: set = None) -> list:
+    """The members of the class `base` a multi-entry class holds, the
+    strategies of #MEST_STRATEGIES, each under the comment it has there, and
+    those of #MEST_WHOLE_STRATEGIES where the class keys the box of the whole
+    value beside the boxes of its pieces (`whole`), or the strategies `held`"""
+    if held is None:
+        held = MEST_STRATEGIES | (MEST_WHOLE_STRATEGIES if whole else set())
+    body = base.split("\n  -- functions\n")[0].split("\n")
+    out, comment = [], None
+    for line in body:
+        if line.startswith("  -- "):
+            comment = line
+            continue
+        m = re.match(r"  OPERATOR +(\d+) ", line)
+        if m and int(m.group(1)) in held:
+            if comment:
+                out.append(comment)
+                comment = None
+            out.append(line)
+    return out
+
+
+_SQL_C_SYMBOLS = {}
+
+
+def sql_c_symbol(name: str) -> str:
+    """The C symbol the SQL function `name` of the extension is declared with,
+    `AS 'MODULE_PATHNAME', '<Symbol>'` in mobilitydb/sql"""
+    if not _SQL_C_SYMBOLS:
+        pat = re.compile(r"CREATE FUNCTION (\w+)\([^)]*\)[^;]*?"
+                         r"AS 'MODULE_PATHNAME', '(\w+)'", re.S)
+        for f in sorted((ROOT / "mobilitydb/sql").rglob("*.in.sql")):
+            for fn, sym in pat.findall(f.read_text()):
+                _SQL_C_SYMBOLS.setdefault(fn, sym)
+    return _SQL_C_SYMBOLS[name]
+
+
+def mest_twin_symbol(symbol: str) -> str:
+    """The C symbol of the multi-entry twin of the consistent method `symbol`,
+    as #mest_consistent and #mest_inner_consistent name its SQL function"""
+    return re.sub(r"_(quadtree|kdtree)_inner_consistent", r"_m\1_inner_consistent",
+                  symbol.replace("_gist_consistent", "_mgist_consistent", 1)
+                  .replace("_gist_distance", "_mgist_distance", 1)
+                  .replace("_spgist_leaf_consistent", "_mspgist_leaf_consistent",
+                           1), count=1)
+
+
+def mest_twins_of(text: str) -> list:
+    """The consistent twins the multi-entry classes of `text` call, as
+    (twin SQL name, its arguments, original SQL name)"""
+    out = []
+    for twin, args in re.findall(
+            r"FUNCTION +[1458] (\w+_m(?:(?:gist|spgist_leaf|quadtree_inner|kdtree_inner)"
+            r"_consistent|gist_distance))\(([^)]*)\)", text):
+        orig = re.sub(r"_m(quadtree|kdtree)_inner_consistent", r"_\1_inner_consistent",
+                      twin.replace("_mgist_consistent", "_gist_consistent", 1)
+                      .replace("_mgist_distance", "_gist_distance", 1)
+                      .replace("_mspgist_leaf_consistent", "_spgist_leaf_consistent",
+                               1), count=1)
+        if (twin, args, orig) not in out:
+            out.append((twin, args, orig))
+    return out
+
+
+def render_mestconsistent(symbols: list) -> str:
+    """The C bodies of the consistent twins of the GiST and SP-GiST methods
+    `symbols`, from templates/mestconsistent.c.tmpl, whose first chunk is a
+    GiST twin, whose chunk after `/* SPGIST */` an SP-GiST leaf one and whose
+    chunk after `/* SPGIST-INNER */` an SP-GiST inner one"""
+    gist, rest = read_template("mestconsistent.c.tmpl").split("/* GIST-DISTANCE */\n")
+    distance, rest = rest.split("/* SPGIST */\n")
+    spgist, inner = rest.split("/* SPGIST-INNER */\n")
+    out = []
+    for sym in symbols:
+        chunk = (spgist if "_spgist_leaf_consistent" in sym else
+                 inner if "_inner_consistent" in sym else
+                 distance if "_gist_distance" in sym else gist)
+        # A key carrying flags (an stbox, which a tpcbox begins with, or a tbox)
+        # answers by its tier, the TIER block of the template; a span carries
+        # no flags and keys the pieces alone, so its twin answers the same span
+        # from the keys of the pieces, as contained by, the PIECES block
+        keytype = ("STBox" if sym.startswith(("Stbox_", "Tpcbox_")) else
+                   "TBox" if sym.startswith(("Tnumber_", "Tbox_")) else None)
+        keep, drop = ("TIER", "PIECES") if keytype else ("PIECES", "TIER")
+        chunk = re.sub(rf"/\* {keep}-(BEGIN|END) \*/\n", "", chunk)
+        chunk = re.sub(rf"/\* {drop}-BEGIN \*/\n.*?/\* {drop}-END \*/\n", "", chunk,
+                       flags=re.S)
+        if keytype:
+            chunk = chunk.replace("{KEYTYPE}", keytype)
+        out.append(chunk.replace("{SYM}", sym)
+                   .replace("{TWIN}", mest_twin_symbol(sym)).strip("\n") + "\n")
+    return "\n" + "\n".join(out) + "\n"
+
+
+def _mestconsistent_markers(fam: str):
+    """BEGIN/END markers of the consistent twins of a family file, as
+    #_boxmest_markers marks its extract methods"""
+    begin = (f"/* GENERATED-MESTCONSISTENT-BEGIN {fam} — tools/codegen/inherited/"
+             "generate.py from templates/mestconsistent.c.tmpl; DO NOT EDIT BY HAND;\n"
+             " * edit the template + manifest.d/boxtypes.yaml and re-run. */\n")
+    return begin, f"/* GENERATED-MESTCONSISTENT-END {fam} */\n"
+
+
+def splice_mestconsistent(filetext: str, fam: str, rendered: str) -> str:
+    """Replace the text strictly between the markers of a family file with
+    `rendered`, as #splice_boxmest does, a file without them gaining them at
+    its end"""
+    begin, end = _mestconsistent_markers(fam)
+    if begin not in filetext:
+        return filetext.rstrip("\n") + "\n\n" + begin + rendered + end
+    b = filetext.index(begin) + len(begin)
+    e = filetext.index(end)
+    return filetext[:b] + rendered + filetext[e:]
+
+
+def mest_consistent(signature: str) -> str:
+    """The consistent method of a multi-entry class standing for the GiST or
+    SP-GiST one of `signature`: its twin, which rechecks every leaf, a key
+    covering a part of a value (#render_mestconsistent)"""
+    return (signature.replace("_gist_consistent(", "_mgist_consistent(", 1)
+            .replace("_spgist_leaf_consistent(", "_mspgist_leaf_consistent(", 1))
+
+
+# The span methods a multi-entry class of a set or a span set takes in the
+# twin keeping the keys of the extents of the values and those of their pieces
+# in subtrees of their own (temporal_mest.c, Span_mgist_union and siblings)
+_MEST_STRUCTURE_TWINS = (r"span_m(?:gist_(?:union|penalty|picksplit|same)|"
+                         r"(?:quadtree|kdtree)_(?:choose|picksplit))")
+
+
+def mest_structure(signature: str) -> str:
+    """The span method of a multi-entry class of a set or a span set standing
+    for that of `signature`: its twin keeping the keys of the extents of the
+    values and those of their pieces apart, or the method itself"""
+    return re.sub(r"^span_(gist_(?:union|penalty|picksplit|same)|"
+                  r"(?:quadtree|kdtree)_(?:choose|picksplit))\(", r"span_m\1(",
+                  signature, count=1)
+
+
+def _span_index_sql() -> str:
+    """The SQL files declaring the GiST and SP-GiST methods of the spans"""
+    return "".join((ROOT / f).read_text() for f in
+                   ("mobilitydb/sql/temporal/011_span_gist.in.sql",
+                    "mobilitydb/sql/temporal/011_span_spgist.in.sql"))
+
+
+def mest_distance(signature: str) -> str:
+    """The GiST distance method of a multi-entry class of a set or a span set
+    standing for that of `signature`: its twin, which reads the distance of a
+    value from the key of its extent alone (#render_mestconsistent)"""
+    return signature.replace("_gist_distance(", "_mgist_distance(", 1)
+
+
+def mest_inner_consistent(sfn: str, kind: str, box: str) -> str:
+    """The SP-GiST inner consistent method of a multi-entry class of the tree
+    `kind` over the box type `box`: that of the SP-GiST class of `sfn`, whose
+    nodes a key carrying flags reaches as a key of the class does, or, for a key
+    of a span, its twin choosing the nodes of the same span as of contained by
+    (#render_mestconsistent)"""
+    sig = f"{sfn}_{kind}_inner_consistent(internal, internal)"
+    return sig if box in MEST_WHOLE_BOXES else sig.replace(
+        f"_{kind}_inner_consistent(", f"_m{kind}_inner_consistent(", 1)
+
+
+def render_mestfile(bt: dict, am: str, partners: list, strategies: list,
+                    declared: set) -> str:
+    """The part of a file of the extension mobilitydb_mest holding the
+    multi-entry classes of the access method `am` (gist or spgist) of the
+    partners of the box type `bt` written in one GiST or SP-GiST file, a class
+    per partner, tree and split as #render_tempopclass renders the class of a
+    tree. A partner takes the splits and the extraction methods of the box
+    type, or the `mestsplits` and `meststem` it states; each extraction method
+    is declared before the first class taking it, `declared` holding those the
+    files before declare. Empty where no partner has a class. Several box types
+    share a file, as they share its GiST or SP-GiST file, after the header #main
+    writes once"""
+    oc = bt.get("opclasses") or {}
+    out = []
+    for part in partners:
+        if _ever_overlaps_box(part["type"]) != bt["box"]:
+            continue
+        stem = part.get("meststem") or oc["meststem"]
+        splits = part.get("mestsplits") or oc["mestsplits"]
+        classes = []
+        for kind, kam in TEMPOPCLASS_KINDS.items():
+            if kam != am:
+                continue
+            for split in splits:
+                classes.append(render_mestopclass(part["type"], bt, kind, split,
+                                                  strategies, part.get("opnames"),
+                                                  stem))
+        if not classes:
+            continue
+        for split in splits:
+            if (stem, split) in declared:
+                continue
+            declared.add((stem, split))
+            out.append(f"CREATE FUNCTION {stem.lower()}_mest_{split}split"
+                       "(internal, internal, internal)\n  RETURNS internal\n"
+                       f"  AS 'MODULE_PATHNAME', '{stem}_mest_{split}split'\n"
+                       "  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;\n")
+        # The consistent twins, each declared once (#mest_consistent)
+        for twin, args, orig in mest_twins_of("\n".join(classes)):
+            if ("consistent", twin, args) in declared:
+                continue
+            declared.add(("consistent", twin, args))
+            rettype = "void" if twin.endswith("_inner_consistent") else "boolean"
+            out.append(f"CREATE FUNCTION {twin}({args})\n  RETURNS {rettype}\n"
+                       f"  AS 'MODULE_PATHNAME', "
+                       f"'{mest_twin_symbol(sql_c_symbol(orig))}'\n"
+                       "  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;\n")
+        out += classes
+    return "\n".join(out)
+
+
 def splice_tempopclass(filetext: str, name: str, rendered: str) -> str:
     """Replace the text strictly between the class's markers with `rendered`, as
     #splice_boxopclass replaces its region."""
@@ -1075,6 +2407,27 @@ def tempsql_stanzas(bt: dict) -> list:
     return stanzas if isinstance(stanzas, list) else [stanzas]
 
 
+def _with_spanset_pairs(groups: list) -> list:
+    """The pair groups of a `tempsql` stanza, each pair with a span box that
+    states a `spanset:` (#_box_spanset) followed by the same pair over the span
+    set, whose C suffix names it (`tstzspanset_temporal` after
+    `tstzspan_temporal`): the span set answers through the span bounding it."""
+    out = []
+    for group in groups:
+        pairs = []
+        for pair in group:
+            pairs.append(pair)
+            for side in (0, 1):
+                ss = _box_spanset(pair[side])
+                if ss:
+                    twin = list(pair)
+                    twin[side] = ss
+                    twin[2] = pair[2].replace(pair[side], ss, 1)
+                    pairs.append(twin)
+        out.append(pairs)
+    return out
+
+
 def render_tempbox_sql(bt: dict, stanza: dict, ops: list, pos: bool = False) -> str:
     """The temporal-by-box SQL of a box type, as #render_boxbox_sql writes its
     box-by-box SQL: per temporal type its banner, then its blocks separated by a
@@ -1110,6 +2463,7 @@ def render_tempbox_sql(bt: dict, stanza: dict, ops: list, pos: bool = False) -> 
             opers.append(sub(pos_t if pos else topo_t, vals))
         return "\n".join(fns) + "\n\n" + "\n".join(opers)
 
+    groups = _with_spanset_pairs(stanza["groups"])
     sections = []
     for temp in stanza["temps"]:
         names = {"{T}": temp["temp"], "{SPAN}": temp.get("span", "")}
@@ -1118,10 +2472,18 @@ def render_tempbox_sql(bt: dict, stanza: dict, ops: list, pos: bool = False) -> 
             blocks = [block(names, [(o, pair[:3]) for o in ops
                                     if o["axis"] in pair[3]
                                     and (axes is None or o["axis"] in axes)])
-                      for group in stanza["groups"] for pair in group]
+                      for group in groups for pair in group]
         else:
             blocks = [block(names, [(o, pair[:3]) for pair in group])
-                      for o in ops for group in stanza["groups"]]
+                      for o in ops for group in groups]
+            # A temporal type the stanza pairs with a timestamptz span has the
+            # time distance to it and to a span set, without an operator: <->
+            # with a temporal operand is the temporal distance (tDistance)
+            if any(pair[0] == "tstzspan" and pair[1] == "{T}"
+                   for group in groups for pair in group):
+                blocks.append(read_template("timedist.sql.tmpl").rstrip("\n")
+                              .replace("{OTHER}", temp["temp"])
+                              .replace("{CSIDE}", "temporal"))
         sections.append(sub(banner, {"DESC": temp["desc"]}) + "\n\n" +
                         f"\n\n{divider}\n\n".join(blocks))
     return "\n\n".join(sections) + "\n"
@@ -2636,31 +3998,49 @@ _XFORM_SYM = {
     "shiftScaleTime": "Temporal_shift_scale_time",
     "tsample": "Temporal_tsample",
     "tprecision": "Temporal_tprecision",
+    "occurrence": "Temporal_occurrence",
+    "occurrenceOrigins": "Temporal_occurrence_origins",
+    "occurrences": "Temporal_occurrences",
+}
+
+# CORE op -> return type when it is not the temporal type itself ({T} is the
+# temporal type): the origins whose occurrence meets a period are a timestamptz
+# set, and the occurrences are rows of an origin and its occurrence.
+_XFORM_RET = {
+    "occurrenceOrigins": "tstzset",
+    "occurrences": "TABLE(origin timestamptz, occurrence {T})",
 }
 
 
-def _xform_skeleton(sig: str, ret: str, sym: str, strict: bool, pre: str) -> str:
+# CORE op -> the planner support function of its declaration, as #_XFORM_RET
+# holds the return types other than the temporal type: the table function of the
+# occurrences gives the planner its number of rows.
+_XFORM_SUPPORT = {
+    "occurrences": "temporal_occurrences_supportfn",
+}
+
+
+def _xform_skeleton(sig: str, ret: str, sym: str, strict: bool, pre: str,
+                    support: str = "") -> str:
     """One transformation CREATE FUNCTION from the shared skeleton (no trailing
     newline). `pre` is a leading comment line (the `-- The function is not strict`
-    marker) or ""; `strict` toggles the ` STRICT` keyword."""
+    marker) or ""; `strict` toggles the ` STRICT` keyword; `support` names the
+    planner support function from #_XFORM_SUPPORT, stated on the line after `AS`
+    as the hand files state `SUPPORT temporal_supportfn`, or is ""."""
     tmpl = read_template("transformations.sql.tmpl")
     return (tmpl.replace("{PRE}", pre).replace("{SIG}", sig).replace("{RET}", ret)
                 .replace("{SYM}", sym)
+                .replace("{SUPPORT}", f"\n  SUPPORT {support}" if support else "")
                 .replace("{STRICT}", " STRICT" if strict else "").rstrip("\n"))
 
 
 def _xform_op_sig(op: str, fam: dict, temp: str) -> str:
     """The canonical signature for CORE transformation op `op` and temporal type
-    `temp`. `seqset_notext` drops the optional `text DEFAULT NULL` interpolation arg
-    from the SeqSet cast (the step-only json/pointcloud families)."""
+    `temp`. The Seq/SeqSet casts are rendered by #_xform_cast_fns, one signature
+    keeping the interpolation of the value and one stating it."""
     T = temp
     if op == "inst":
         return f"{T}Inst({T})"
-    if op == "seq":
-        return f"{T}Seq({T}, text DEFAULT NULL)"
-    if op == "seqset":
-        arg = T if fam.get("seqset_notext") else f"{T}, text DEFAULT NULL"
-        return f"{T}SeqSet({arg})"
     if op == "setInterp":
         return f"setInterp({T}, text)"
     if op == "shiftTime":
@@ -2676,17 +4056,41 @@ def _xform_op_sig(op: str, fam: dict, temp: str) -> str:
     if op == "tprecision":
         return (f"tprecision({T}, duration interval,\n"
                 f"  torigin timestamptz DEFAULT '2000-01-03')")
+    if op == "occurrence":
+        return f"occurrence({T}, ref timestamptz, origin timestamptz)"
+    if op == "occurrenceOrigins":
+        return (f"occurrenceOrigins({T}, ref timestamptz, origins tstzset,\n"
+                f"  period tstzspan)")
+    if op == "occurrences":
+        return (f"occurrences({T}, ref timestamptz, origins tstzset,\n"
+                f"  period tstzspan)")
     raise SystemExit(f"unknown transformation op {op!r}")
 
 
-def _xform_op_fn(op: str, fam: dict, temp: str) -> str:
-    """Render one CORE transformation function for op `op` and type `temp`. The Seq/
-    SeqSet casts are NON-strict and each carries the `-- The function is not strict`
-    marker as its leading comment; every other op is STRICT."""
-    strict = op not in ("seq", "seqset")
-    pre = "-- The function is not strict\n" if op in ("seq", "seqset") else ""
+def _xform_cast_fns(op: str, fam: dict, temp: str) -> str:
+    """Render the Seq or SeqSet cast of type `temp`: `<T>Seq(<T>)` keeps the
+    interpolation of the value, an instant taking the default one of its type, and
+    `<T>Seq(<T>, text)` states it, both STRICT, as shiftTime and scaleTime state
+    only the arguments they read. `seqset_notext` keeps the first alone for the
+    SeqSet cast (the families whose sequence sets have no interpolation to state)."""
+    T = temp
+    name = f"{T}Seq" if op == "seq" else f"{T}SeqSet"
     sym = fam.get("syms", {}).get(op, _XFORM_SYM[op])
-    return _xform_skeleton(_xform_op_sig(op, fam, temp), temp, sym, strict, pre)
+    sigs = [f"{name}({T})"]
+    if op == "seq" or not fam.get("seqset_notext"):
+        sigs.append(f"{name}({T}, text)")
+    return "\n".join(_xform_skeleton(sig, T, sym, True, "") for sig in sigs)
+
+
+def _xform_op_fn(op: str, fam: dict, temp: str) -> str:
+    """Render one CORE transformation function for op `op` and type `temp`; every
+    op is STRICT, the Seq/SeqSet casts rendered by #_xform_cast_fns."""
+    if op in ("seq", "seqset"):
+        return _xform_cast_fns(op, fam, temp)
+    sym = fam.get("syms", {}).get(op, _XFORM_SYM[op])
+    ret = _XFORM_RET.get(op, "{T}").replace("{T}", temp)
+    return _xform_skeleton(_xform_op_sig(op, fam, temp), ret, sym, True, "",
+                           _XFORM_SUPPORT.get(op, ""))
 
 
 def _xform_ops_block(blk: dict, fam: dict) -> str:
@@ -4703,28 +6107,38 @@ def _tiling_sub(text: str, t: dict) -> str:
 
 # The split functions of the manual's Splitting Operations, per box kind: the box
 # its name carries, the array its functions return and the prefix of the C
-# symbols they call, Temporal for the time spans, Tnumber for the value boxes and
-# Tgeo for the spatiotemporal boxes.
+# symbols they call, Temporal for the time spans, Tnumber for the value boxes,
+# Tgeo for the spatiotemporal boxes and Tpointcloud for the point cloud boxes.
 _SPLIT_KINDS = {"spans": ("Spans", "tstzspan[]", "Temporal"),
                 "tboxes": ("Tboxes", "tbox[]", "Tnumber"),
-                "stboxes": ("Stboxes", "stbox[]", "Tgeo")}
+                "stboxes": ("Stboxes", "stbox[]", "Tgeo"),
+                "tpcboxes": ("Tpcboxes", "tpcbox[]", "Tpointcloud")}
 
 
 def _tiling_splits(st: dict) -> str:
     """A `splits` stanza, expanded over its `temps` as the `gen` chunk of
     #render_tiling expands over a pool, each function from #_tiling_skeleton: per
     kind of its `kinds`, splitN<Box> and then splitEachN<Box>, each a group of one
-    function per type, packed with no blank line, the groups one blank line apart.
+    function per type, packed with no blank line, the groups one blank line apart,
+    and then their merge twins mergeN<Box> and mergeEachN<Box> and the query
+    merge mergeQuery<Box>, whose second argument is a box of the kind.
     `prefix` names, per kind, the C prefix of a type with kernels of its own
     (Trgeometry, Geo), and `comment` heads each group with its `-- <name>()` line."""
     groups = []
     for kind in st["kinds"]:
         box, ret, prefix = _SPLIT_KINDS[kind]
         prefix = (st.get("prefix") or {}).get(kind, prefix)
-        for name, sym in ((f"splitN{box}", f"split_n_{kind}"),
-                          (f"splitEachN{box}", f"split_each_n_{kind}")):
+        boxtype = ret[:-len("[]")]
+        for name, sym, arg in ((f"splitN{box}", f"split_n_{kind}", "integer"),
+                               (f"splitEachN{box}", f"split_each_n_{kind}",
+                                "integer"),
+                               (f"mergeN{box}", f"merge_n_{kind}", "integer"),
+                               (f"mergeEachN{box}", f"merge_each_n_{kind}",
+                                "integer"),
+                               (f"mergeQuery{box}", f"merge_query_{kind}",
+                                boxtype)):
             pre = f"-- {name}()\n" if st.get("comment") else ""
-            items = [_tiling_skeleton({"sig": f"{name}({t}, integer)", "ret": ret,
+            items = [_tiling_skeleton({"sig": f"{name}({t}, {arg})", "ret": ret,
                                        "sym": f"{prefix}_{sym}",
                                        "pre": pre if i == 0 else ""})
                      for i, t in enumerate(st["temps"])]
@@ -4892,7 +6306,75 @@ _COMPOPS_PREDICATES = [
     {"key": "ge", "cap": "GreaterEqual", "ordered": True,
      "ever_op": "?>=", "always_op": "%>=", "ever_neg": "%<", "always_neg": "?<",
      "t_op": "#>=", "t_comm": "#<="},
+    # The ever/always overlaps compares a temporal value with the BOX of its
+    # type (_compops_box) rather than with its base type: `temp ?&& box` holds
+    # when the value lies in the box at some instant, `temp1 ?&& temp2` when the
+    # boxes of the two values overlap at an instant they share. No operator
+    # negates it, and it has no temporal-valued form. A family states it with
+    # `overlaps: true` once MEOS answers it for the family's types.
+    {"key": "overlaps", "cap": "Overlaps", "ordered": False, "box": True,
+     "ever_op": "?&&", "always_op": "%&&", "ever_neg": None, "always_neg": None,
+     "t_op": None, "t_comm": None},
 ]
+
+
+def _compops_box(temp: str) -> str | None:
+    """The bounding box type of the temporal type `temp`, read where
+    #render_tempopclass reads it: the box whose index operator classes take
+    `temp` as a partner on the topological axis (manifest.d/boxtypes.yaml), the
+    box the overlaps operator `&&` of `temp` reads, or the spatiotemporal box
+    for a subtype whose `boxmembers` carry the topological axis, as
+    #render_family_tempopclass reads them; None when no box lists it."""
+    mf = load_manifest()
+    for bt in mf.get("boxtypes", []):
+        for p in (bt.get("opclasses") or {}).get("partners") or []:
+            if p["type"] == temp and "topo" in p.get("axes", []):
+                return bt["box"]
+    for sub in mf.get("subtypes", []):
+        if sub["temp"] == temp and "topo" in (sub.get("boxmembers") or []):
+            return "stbox"
+    return None
+
+def _box_spanset(box: str) -> str | None:
+    """The span set type the box type `box` states with `spanset:` in
+    manifest.d/boxtypes.yaml (`tstzspanset` for `tstzspan`), the operand its
+    operators also take; None for a box that is no span."""
+    for bt in load_manifest().get("boxtypes", []):
+        if bt["box"] == box:
+            return bt.get("spanset")
+    return None
+
+def _ever_overlaps_box(temp: str) -> str | None:
+    """The box with which the temporal type `temp` declares the ever and always
+    overlaps `?&&` and `%&&`, as #_compops_ea_group declares them for a
+    `compops_families` entry or a subtype stating `overlaps`, or None when its
+    family declares none. The index operator classes take these operators
+    against this box alone: a value lying in the box at some instant has a
+    bounding box overlapping it, which is the test the classes prune with,
+    whereas two values meeting within the band of a constructed point, as two
+    temporal network points do, need not have overlapping boxes."""
+    mf = load_manifest()
+    declared = any(fam.get("overlaps") and
+                   any(p["temp"] == temp for p in fam.get("pairs") or [])
+                   for fam in mf.get("compops_families", []))
+    declared = declared or any(sub["temp"] == temp and sub.get("overlaps")
+                               for sub in mf.get("subtypes", []))
+    return _compops_box(temp) if declared else None
+
+
+def _compops_box_tside(tempsym: str, box: str) -> str:
+    """The temporal side of the C symbol of an overlaps with the box `box`, the
+    narrower of the family's `tempsym` and the `tside` the box states in
+    manifest.d/boxtypes.yaml: `temporal`, the root of the temporal types, gives
+    way to the box's side (`tnumber` for `tbox`), and a family narrower than
+    the box's side keeps its own (`tgeo` for `stbox`, whose side is
+    `tspatial`). Two temporal values keep the family's `tempsym`."""
+    if tempsym != "temporal":
+        return tempsym
+    for bt in load_manifest().get("boxtypes", []):
+        if bt["box"] == box:
+            return bt.get("tside", tempsym)
+    return tempsym
 
 _COMPOPS_T_HEADING = {
     "eq": "Temporal equal", "ne": "Temporal not equal",
@@ -4920,12 +6402,30 @@ def _compops_func(sig: str, ret: str, sym: str, support: str | None) -> str:
                 .replace("{SUPPORT}", sup).rstrip("\n"))
 
 
-def _compops_op_ea(op: str, l: str, r: str, proc: str, neg: str, rest: str,
-                    join: str) -> str:
+def _compops_op_ea(op: str, l: str, r: str, proc: str, neg: str | None,
+                    rest: str, join: str, comm: str | None = None) -> str:
+    """An ever/always operator, written as #_compops_op_t writes a temporal
+    one; an operator no other operator negates states no NEGATOR, and one
+    whose arguments do not commute states no COMMUTATOR."""
     tmpl = read_template("compops_op_evalways.sql.tmpl")
+    if neg is None:
+        tmpl = tmpl.replace("  NEGATOR = {NEG},\n", "")
+    if comm is None:
+        tmpl = tmpl.replace("  COMMUTATOR = {COMM},\n", "")
     return (tmpl.replace("{OP}", op).replace("{L}", l).replace("{R}", r)
-                .replace("{PROC}", proc).replace("{NEG}", neg)
+                .replace("{PROC}", proc).replace("{NEG}", neg or "")
+                .replace("{COMM}", comm or "")
                 .replace("{REST}", rest).replace("{JOIN}", join).rstrip("\n"))
+
+
+def _compops_ea_commutator(pred: dict, op: str) -> str:
+    """The commutator of an ever or always operator, as #_compops_op_t's callers give a
+    temporal comparison its own: the operator itself for the overlaps and the (not)
+    equal (`?=`, `%<>`), its converse for an order comparison (`?<` and `?>`, `%<=` and
+    `%>=`)."""
+    if pred.get("box") or pred["key"] in ("eq", "ne"):
+        return op
+    return op.translate(str.maketrans("<>", "><"))
 
 
 def _compops_op_t(op: str, proc: str, l: str, r: str, comm: str) -> str:
@@ -4940,6 +6440,30 @@ def _compops_ea_group(pred: dict, direction: str, pairs: list, basesym: str,
     pair in this family carries the predicate (an orderable-only predicate on a
     family with no orderable pair)."""
     applic = [p for p in pairs if not pred["ordered"] or in_class(p["temp"], "orderable")]
+    if pred.get("box"):
+        # The overlaps compares the temporal value with its box: the box takes
+        # the place of the base type, in the SQL and in the C symbol alike, and
+        # the temporal side of a symbol with a box is #_compops_box_tside
+        applic = [{**p, "base": p["box"], "basesym": p["box"],
+                   "tempsym": _compops_box_tside(tempsym, p["box"])}
+                  for p in applic if p.get("box")]
+        # A pair stating `overlaps: box` has the forms with a box alone, MEOS
+        # answering no overlaps of two of its values
+        if direction == "temp_temp":
+            applic = [p for p in applic if p.get("overlaps") != "box"]
+        # A box that is a span has the forms with its span set too, in the two
+        # directions with a box (Ever_overlaps_tstzspanset_temporal)
+        else:
+            applic = applic + [{**p, "base": ss, "basesym": ss}
+                               for p in applic if (ss := _box_spanset(p["box"]))]
+    # The equal compares a temporal value with a set of its base values as the
+    # overlaps compares it with its box: the set takes the place of the base type,
+    # in the SQL and in the C symbol alike (Ever_eq_h3indexset_th3index), true
+    # when the value ever (always) takes a value of the set; it states no not
+    # equal, so no NEGATOR, and no index support of its own
+    elif pred["key"] == "eq" and direction != "temp_temp":
+        applic = applic + [{**p, "base": p["set"], "basesym": p["set"], "setform": True}
+                           for p in pairs if p.get("set")]
     if not applic:
         return ""
     out = ""
@@ -4948,13 +6472,23 @@ def _compops_ea_group(pred: dict, direction: str, pairs: list, basesym: str,
             ("Always", "a", "always_op", "always_neg")):
         funcs, ops = [], []
         for p in applic:
-            l, r, lsym, rsym = _compops_lr(direction, p, basesym, tempsym)
+            l, r, lsym, rsym = _compops_lr(direction, p, p.get("basesym", basesym),
+                tempsym if direction == "temp_temp" else p.get("tempsym", tempsym))
             sym = f"{qual}_{pred['key']}_{lsym}_{rsym}"
-            support = p.get("eqsupport") if pred["key"] == "eq" else None
+            support = (p.get("eqsupport") if pred["key"] == "eq" and not p.get("setform")
+                       else None)
             funcs.append(_compops_func(f"{prefix}{pred['cap']}({l}, {r})",
                                         "boolean", sym, support))
+            # Every ever or always comparison has a commutator, the operator
+            # answering it with its arguments swapped: the overlaps and the
+            # (not) equal ask the same of their two arguments in either order,
+            # so each is its own, and an order comparison commutes with its
+            # converse (x ?< t is t ?> x); the commutator lets an index on the
+            # temporal value answer the other operand written first
             ops.append(_compops_op_ea(pred[op_key], l, r, f"{prefix}{pred['cap']}",
-                                       pred[neg_key], p["rest"], p["join"]))
+                                       None if p.get("setform") else pred[neg_key],
+                                       p["rest"], p["join"],
+                                       _compops_ea_commutator(pred, pred[op_key])))
         out += "\n".join(funcs) + "\n\n" + "\n".join(ops) + "\n\n"
     return out
 
@@ -4962,7 +6496,9 @@ def _compops_ea_group(pred: dict, direction: str, pairs: list, basesym: str,
 def _compops_t_group(pred: dict, pairs: list, basesym: str, tempsym: str) -> str:
     """The temporal-valued (`#=`-family) region for one predicate: one
     base-temp/temp-base/temp-temp triad per applicable pair, pairs separated by a
-    plain section rule."""
+    plain section rule; empty for a predicate with no temporal-valued form."""
+    if pred["t_op"] is None:
+        return ""
     applic = [p for p in pairs if not pred["ordered"] or in_class(p["temp"], "orderable")]
     if not applic:
         return ""
@@ -5022,6 +6558,17 @@ def render_compops_body(spec: dict) -> str:
     return out.rstrip("\n") + "\n" + _COMPOPS_SOLO + "\n"
 
 
+def _base_set(base: str) -> str:
+    """The set type of a base type, as the `setfamilies:` table of
+    manifest.d/setfamilies.yaml pairs them (`h3index` -> `h3indexset`): what the
+    equal of a set form compares with, as #_compops_box gives the box the
+    overlaps compares with."""
+    for row in load_manifest().get("setfamilies", []):
+        if row.get("base") == base:
+            return row["set"]
+    raise SystemExit(f"setfamilies: no set of the base type {base!r}")
+
+
 def _compops_spec_from_subtype(sub: dict) -> dict:
     """The one-pair spec for a `subtypes:` family reaching compops via its generic
     `files:` list. The selectivity pair and the Eq support function follow the
@@ -5035,6 +6582,16 @@ def _compops_spec_from_subtype(sub: dict) -> dict:
             "rest": f"{family}_sel", "join": f"{family}_joinsel"}
     if family != "temporal":
         pair["eqsupport"] = f"{family}_supportfn"
+    # The ever and always overlaps, stated by the subtype as `overlaps: true`
+    # for the three forms or `overlaps: box` for the two forms with a box
+    if sub.get("overlaps"):
+        pair["box"] = _compops_box(sub["temp"])
+        pair["overlaps"] = sub["overlaps"]
+    # The ever and always equal to a value of a set of the base values, stated
+    # by the subtype as `eqset: true`; the set is the base's in the setfamilies
+    # table
+    if sub.get("eqset"):
+        pair["set"] = _base_set(sub["base"])
     return {
         "brief": sub["brief"],
         "basesym": sub.get("basesym", sub["base"]),
@@ -5068,7 +6625,10 @@ def render_compops(fam: dict) -> str:
                 f"compops_families {fam['family']!r}: temp={p['temp']!r} has "
                 "no temptype_basetype entry in meos_catalog.c's "
                 "MEOS_RELTYPE_CATALOG.")
-        pairs.append({**p, "base": bases[p["temp"]]})
+        pair = {**p, "base": bases[p["temp"]]}
+        if fam.get("overlaps"):
+            pair["box"] = _compops_box(p["temp"])
+        pairs.append(pair)
     spec = {**fam, "pairs": pairs}
     return generated(render_compops_body(spec), "compops.sql.tmpl")
 
@@ -5602,6 +7162,18 @@ _BOXGIST_BOUND = """
 """
 
 
+# A box type stating the lower bound its index reports (#stbox_index_distance)
+# reports it for an entry carrying a box and the operator's answer otherwise
+_BOXGIST_INDEXDISTANCE = """  /* An inner entry, and a leaf entry the executor rechecks, carry a bounding
+   * box rather than the value, so what they report is a lower bound of the
+   * distance the ordering operator computes (#{INDEXFN}). The exact
+   * leaf of a column of boxes reports the operator's own answer */
+  double distance = (! GIST_LEAF(entry) || *recheck) ?
+    {INDEXDISTANCE} : {DISTANCE};
+
+"""
+
+
 def render_boxgist(box: dict, samekinds: dict) -> str:
     """The GiST support functions of a box type, rendered from its template as
     #render_indextree renders a tree's constructors"""
@@ -5609,7 +7181,13 @@ def render_boxgist(box: dict, samekinds: dict) -> str:
     same = textwrap.indent(samekinds[box["same"]].replace("{FIELDS}", fields),
                            "    ")
     bound = _BOXGIST_BOUND if box["bound"] else "\n"
-    text = read_template("boxgist.c.tmpl").replace("{BOUND}", bound)
+    text = read_template("boxgist.c.tmpl")
+    if box.get("indexdistance"):
+        text = text.replace("  double distance = {DISTANCE};\n{BOUND}",
+                            _BOXGIST_INDEXDISTANCE
+                            .replace("{INDEXFN}", box["indexdistance"].split("(")[0])
+                            .replace("{INDEXDISTANCE}", box["indexdistance"]))
+    text = text.replace("{BOUND}", bound)
     for key, val in (("{SAME}", same), ("{CONSISTENT}", box["consistent"]),
                      ("{TEMPDISTANCE}", box["tempdistance"]),
                      ("{GETBOX}", box["getbox"]), ("{DATUMGET}", box["datumget"]),
@@ -5696,7 +7274,11 @@ def _boxspgist_nodetest(test: str, box: dict) -> str:
 def render_boxspgist(box: dict, posaxes: list, posops: list) -> str:
     """The SP-GiST support functions of a box type, rendered from its template
     as #render_boxgist renders the GiST ones"""
-    if box["bound"]:
+    if box.get("indexdistance"):
+        distance = ("      /* A leaf key is a bounding box the executor rechecks, so what it\n"
+                    "       * reports is a lower bound of the operator's own distance */\n"
+                    f"      distances[i] = {box['indexdistance']};")
+    elif box["bound"]:
         distance = ("      /* A leaf key is a bounding box the executor rechecks, so what it\n"
                     "       * reports is lowered to stay under the operator's own distance */\n"
                     f"      distances[i] = {box['box']}_index_distance_bound(\n"
@@ -5721,10 +7303,157 @@ def render_boxspgist(box: dict, posaxes: list, posops: list) -> str:
     return text
 
 
+def _boxmest_markers(row: str):
+    """BEGIN/END markers of the multi-entry extract methods of a box splitter
+    row, as #_boxspgist_markers marks the SP-GiST support of a box"""
+    begin = (f"/* GENERATED-BOXMEST-BEGIN {row} — tools/codegen/inherited/"
+             "generate.py from templates/boxmest.c.tmpl; DO NOT EDIT BY HAND;\n"
+             " * edit the template + manifest.d/boxsplit.yaml and re-run. */\n")
+    return begin, f"/* GENERATED-BOXMEST-END {row} */\n"
+
+
+def render_boxmest(row: dict) -> str:
+    """The multi-entry extract methods of a box splitter row, one per split it
+    states in `mestsplits`, from templates/boxmest.c.tmpl, whose method of a
+    split `<split>` is the chunk defining `{CSTEM}_mest_<split>split`; each
+    calls the internal twin of the row's splitter or merge"""
+    text = read_template("boxmest.c.tmpl")
+    chunks = {}
+    for chunk in text.split("\nPG_FUNCTION_INFO_V1(")[1:]:
+        name = re.match(r"\{CSTEM\}_mest_(\w+)split\)", chunk).group(1)
+        chunks[name] = "\nPG_FUNCTION_INFO_V1(" + chunk.rstrip("\n") + "\n"
+    out = "".join(chunks[s] for s in row["mestsplits"])
+    # A box carrying flags (a tbox, an stbox, a tpcbox) gains the key of the box
+    # of the whole value, marked as a structure of its own (#mest_keys_whole),
+    # which the box operators read; a span carries no flags and keys the pieces
+    # alone
+    keys = ("mest_keys(boxes, sizeof(Span), *nkeys)" if row["CTYPE"] == "Span"
+            else "mest_keys_whole(temp, boxes, sizeof({CTYPE}), nkeys)")
+    out = out.replace("{KEYS}", keys)
+    for key in ("CSTEM", "PFX", "BOXES", "CTYPE", "NOUN", "NOUNBOXES"):
+        out = out.replace("{" + key + "}", row[key])
+    return out + "\n"
+
+
+def splice_boxmest(filetext: str, row: str, rendered: str) -> str:
+    """Replace the text strictly between the row's markers with `rendered`, as
+    #splice_boxspgist does for the SP-GiST support"""
+    begin, end = _boxmest_markers(row)
+    if begin not in filetext:
+        # A row without a region yet gains one at the end of the file
+        return filetext.rstrip("\n") + "\n\n" + begin + rendered + end
+    b = filetext.index(begin) + len(begin)
+    e = filetext.index(end)
+    return filetext[:b] + rendered + filetext[e:]
+
+
 def splice_boxspgist(filetext: str, box: str, rendered: str) -> str:
     """Replace the text strictly between the box's markers with `rendered`, as
     #splice_boxgist does for the GiST ones"""
     begin, end = _boxspgist_markers(box)
+    b = filetext.index(begin) + len(begin)
+    e = filetext.index(end)
+    return filetext[:b] + rendered + filetext[e:]
+
+
+# --- C box splitters (box-type axis) -----------------------------------------
+# The functions returning the boxes of the instants or segments of a temporal
+# value and splitting them into N boxes or N elements per box, one set per
+# entry of `rows` in manifest.d/boxsplit.yaml, are generated into the region
+# between the row's markers in its `file`, as #render_boxgist writes the GiST
+# support functions. A row names the box type, the prefixes of its instant,
+# sequence and sequence set functions, and a C expression for each primitive
+# the template calls, so the reading of a box that differs from one type to
+# another is data of the row: #render_boxsplit replaces each call
+# {NAME}(a, b, ...) of the template by the row's expression for NAME, {0},
+# {1}, ... being the arguments, the first of them the value the box is read
+# from, which a temporal rigid geometry reads its reference geometry from.
+def _boxsplit_markers(row: str):
+    """BEGIN/END markers of a row's box splitters, as #_boxgist_markers names
+    the GiST support functions of a box type"""
+    begin = (f"/* GENERATED-BOXSPLIT-BEGIN {row} — tools/codegen/inherited/"
+             "generate.py from templates/boxsplit.c.tmpl; DO NOT EDIT BY HAND;\n"
+             " * edit the template + manifest.d/boxsplit.yaml and re-run. */\n")
+    return begin, f"/* GENERATED-BOXSPLIT-END {row} */\n"
+
+
+def _boxsplit_call_args(text: str, start: int):
+    """The arguments of the call whose '(' is at `start`, split at the commas
+    outside any parenthesis, and the index just past its ')'"""
+    depth, args, cur, i = 0, [], "", start + 1
+    while True:
+        c = text[i]
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            if depth == 0:
+                args.append(cur.strip())
+                return args, i + 1
+            depth -= 1
+        elif c == "," and depth == 0:
+            args.append(cur.strip())
+            cur = ""
+            i += 1
+            continue
+        cur += c
+        i += 1
+
+
+def _wrap_code(text: str, width: int = 80) -> str:
+    """Refill at ', ' every code statement or signature of a rendered region
+    that a long row name pushes past `width`, its continuation lines indented
+    two columns past its first line as the templates lay them out; a statement
+    within `width` keeps the template's layout, and comment lines go to
+    #_wrap_doc"""
+    lines, out, i = text.split("\n"), [], 0
+    while i < len(lines):
+        unit = [lines[i]]
+        while unit[-1].endswith(",") and i + 1 < len(lines) and \
+                not unit[-1].lstrip().startswith(("*", "/*")):
+            i += 1
+            unit.append(lines[i])
+        i += 1
+        if all(len(line) <= width for line in unit) or \
+                unit[0].lstrip().startswith(("*", "/*")):
+            out += unit
+            continue
+        indent = unit[0][:len(unit[0]) - len(unit[0].lstrip())]
+        cont = indent + "  "
+        words = " ".join(line.strip() for line in unit).split(", ")
+        line = indent + words[0]
+        for n, word in enumerate(words[1:], 2):
+            # A word other than the last carries the ',' that follows it
+            comma = 0 if n == len(words) else 1
+            if len(line) + 2 + len(word) + comma <= width:
+                line += ", " + word
+            else:
+                out.append(line + ",")
+                line = cont + word
+        out.append(line)
+    return _wrap_doc("\n".join(out), width)
+
+
+def render_boxsplit(row: dict) -> str:
+    """The box splitters of a row, rendered from their template as
+    #render_boxgist renders the GiST support functions of a box type: the
+    primitive calls first, then the plain tokens"""
+    text = read_template("boxsplit.c.tmpl")
+    for name, expr in row["calls"].items():
+        token = "{" + name + "}("
+        while token in text:
+            i = text.index(token)
+            args, end = _boxsplit_call_args(text, i + len(token) - 1)
+            text = text[:i] + expr.format(*args) + text[end:]
+    for key, val in row.items():
+        if key not in ("row", "file", "calls", "mestfile", "mestsplits"):
+            text = text.replace("{" + key + "}", val)
+    return _wrap_code(text)
+
+
+def splice_boxsplit(filetext: str, row: str, rendered: str) -> str:
+    """Replace the text strictly between the row's markers with `rendered`, as
+    #splice_boxgist does for a box type"""
+    begin, end = _boxsplit_markers(row)
     b = filetext.index(begin) + len(begin)
     e = filetext.index(end)
     return filetext[:b] + rendered + filetext[e:]
@@ -5784,6 +7513,53 @@ def main() -> int:
                             break
                     if len(g) != len(c):
                         print(f"     line count gen={len(g)} cur={len(c)}")
+        # The multi-entry test of the temporal point clouds
+        p = ROOT / MEST_TPC_TEST
+        same = p.exists() and p.read_text() == render_tpcmesttest()
+        ok = ok and same
+        print(f"[{'OK ' if same else 'DIFF'}] self-regen mest tpc -> {MEST_TPC_TEST}")
+        # The control of the multi-entry tests
+        p = ROOT / MEST_CONTROL_TEST
+        same = p.exists() and p.read_text() == render_mestcontroltest()
+        ok = ok and same
+        print(f"[{'OK ' if same else 'DIFF'}] self-regen mest control -> "
+              f"{MEST_CONTROL_TEST}")
+        # The multi-entry tests of the sets and span sets
+        for typ, base, f in valuemest_test_files():
+            p = ROOT / f
+            same = p.exists() and p.read_text() == render_valuemesttest(typ, base)
+            ok = ok and same
+            print(f"[{'OK ' if same else 'DIFF'}] self-regen mest valuetest {typ} "
+                  f"-> {f}")
+        # The index tests, each the test #render_indextest writes for its type
+        bytemp = {sub["temp"]: sub for sub in mf["subtypes"]}
+        for test, which, f in [(t, i, f) for t in mf.get("indextests", [])
+                               for i, f in enumerate(indextest_files(t))]:
+            p = ROOT / f
+            gen = render_indextest(test, bytemp.get(test["temp"]) or {"temp": test["temp"], "base": test["base"]}, which)
+            mgen = render_mestindextest(test, bytemp.get(test["temp"]) or
+                                        {"temp": test["temp"], "base": test["base"]},
+                                        which)
+            if mgen:
+                mp = ROOT / mest_indextest_file(f)
+                msame = mp.exists() and mp.read_text() == mgen
+                ok = ok and msame
+                print(f"[{'OK ' if msame else 'DIFF'}] self-regen mest indextest "
+                      f"{test['temp']} -> {mp.relative_to(ROOT)}")
+            cur = p.read_text() if p.exists() else ""
+            same = gen == cur
+            ok = ok and same
+            print(f"[{'OK ' if same else 'DIFF'}] self-regen indextest {test['temp']} "
+                  f"-> {p.relative_to(ROOT)}")
+            if not same:
+                g, c = gen.splitlines(), cur.splitlines()
+                for n, (a, b) in enumerate(zip(g, c), 1):
+                    if a != b:
+                        print(f"     first diff line {n}:\n       gen: {a!r}\n"
+                              f"       cur: {b!r}")
+                        break
+                if len(g) != len(c):
+                    print(f"     line count gen={len(g)} cur={len(c)}")
         for bt in mf.get("boxtypes", []):
             if not (bt.get("posaxes") and bt.get("posreference")):
                 continue
@@ -6263,6 +8039,34 @@ def main() -> int:
             p.write_text(render(beh, sub))
             print(f"wrote {p.relative_to(ROOT)}")
 
+    # The index test of each type the axis lists (#render_indextest)
+    bytemp = {sub["temp"]: sub for sub in subs}
+    for test in mf.get("indextests", []):
+        for which, f in enumerate(indextest_files(test)):
+            p = ROOT / f
+            if args.check:
+                print(f"would write {p.relative_to(ROOT)}")
+                continue
+            p.write_text(render_indextest(test, bytemp.get(test["temp"]) or {"temp": test["temp"], "base": test["base"]}, which))
+            print(f"wrote {p.relative_to(ROOT)}")
+            # Its multi-entry twin, where the type has a multi-entry class
+            # (#render_mestindextest)
+            text = render_mestindextest(test, bytemp.get(test["temp"]) or
+                                        {"temp": test["temp"], "base": test["base"]},
+                                        which)
+            if text:
+                mp = ROOT / mest_indextest_file(f)
+                mp.write_text(text)
+                print(f"wrote {mp.relative_to(ROOT)}")
+    # The multi-entry tests of the sets and span sets
+    for typ, base, f in valuemest_test_files():
+        p = ROOT / f
+        if args.check:
+            print(f"would write {f}")
+            continue
+        p.write_text(render_valuemesttest(typ, base))
+        print(f"wrote {f}")
+
     for fam in mf.get("tempspatialrel_families", []):
         p = ROOT / fam["file"]
         if args.check:
@@ -6342,6 +8146,71 @@ def main() -> int:
                                               part.get("valspan"), part.get("opnames"))
                 p.write_text(splice_tempopclass(p.read_text(), name, rendered))
                 print(f"spliced tempopclass {name} -> {path}")
+
+    # The files of the extension mobilitydb_mest, written whole: each clones a
+    # GiST or SP-GiST file and holds the multi-entry classes of the box types
+    # whose partners that file holds (#render_mestfile)
+    mestfiles = {}
+    # The extraction methods each declared once, in the first file holding a
+    # class taking it, as #render_mestfile states; a file holding no class is
+    # left out
+    declared = set()
+    # The multi-entry classes of the sets and span sets, whose files load
+    # first and so declare the twins of the span the later files take
+    for path in MEST_VALUE_FILES:
+        mestfiles.setdefault(mest_path(path), []).append(
+            render_valuemestfile(path, declared))
+    for bt in mf.get("boxtypes", []):
+        oc = bt.get("opclasses") or {}
+        if not oc.get("mestsplits"):
+            continue
+        # The partners of the box type, then the subtype families over it
+        # stating their splits, their files those #target_path writes their
+        # GiST and SP-GiST classes to (#render_family_tempopclass)
+        partners = list(oc.get("partners") or [])
+        if bt["box"] == "stbox":
+            for sub in subs:
+                if not sub.get("mestsplits"):
+                    continue
+                files = {am: str(target_path(am, sub, positions)
+                                 .relative_to(ROOT))
+                         for am in ("gist", "spgist")
+                         if am in (sub.get("files") or [])}
+                partners.append({"type": sub["temp"], "files": files,
+                                 "mestsplits": sub["mestsplits"],
+                                 "meststem": sub.get("meststem")})
+        for am in ("gist", "spgist"):
+            groups = {}
+            for part in partners:
+                path = (part.get("files") or {}).get(am)
+                if path:
+                    groups.setdefault(path, []).append(part)
+            for path, parts in groups.items():
+                text = render_mestfile(bt, am, parts, mf.get("boxstrategies", []),
+                                       declared)
+                if text:
+                    mestfiles.setdefault(mest_path(path), []).append(text)
+    if mestfiles:
+        # The functions every multi-entry class takes, loaded first
+        path = "mobilitydb/mest/temporal/000_mest.in.sql"
+        if args.check:
+            print(f"would write mest {path}")
+        else:
+            p = ROOT / path
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(read_template("mestcommon.sql.tmpl"))
+            print(f"wrote mest {path}")
+    for path, parts in mestfiles.items():
+        am = "mgist" if path.endswith("_mgist.in.sql") else "mspgist"
+        text = (read_template("mestfile.sql.tmpl").replace("{AM}", am)
+                + "\n".join(parts))
+        if args.check:
+            print(f"would write mest {path}")
+            continue
+        p = ROOT / path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+        print(f"wrote mest {path}")
 
     for bt in mf.get("boxtypes", []):
         for stanza in tempsql_stanzas(bt):
@@ -6803,6 +8672,70 @@ def main() -> int:
                                       render_boxspgist(box, posaxes[box["box"]],
                                                        mf["boxposops"])))
         print(f"spliced boxspgist {box['box']} -> {box['file']}")
+    for row in (mf.get("boxsplit") or {}).get("rows", []):
+        p = ROOT / row["file"]
+        if args.check:
+            print(f"would splice boxsplit {row['row']} -> {row['file']}")
+            continue
+        p.write_text(splice_boxsplit(p.read_text(), row["row"],
+                                     render_boxsplit(row)))
+        print(f"spliced boxsplit {row['row']} -> {row['file']}")
+    for row in (mf.get("boxsplit") or {}).get("rows", []):
+        if not row.get("mestfile"):
+            continue
+        p = ROOT / row["mestfile"]
+        if args.check:
+            print(f"would splice boxmest {row['row']} -> {row['mestfile']}")
+            continue
+        p.write_text(splice_boxmest(p.read_text(), row["row"],
+                                    render_boxmest(row)))
+        print(f"spliced boxmest {row['row']} -> {row['mestfile']}")
+    # The C bodies of the consistent twins the classes call, each in the
+    # multi-entry file of the directory defining the method it stands for
+    mestdirs = {str(pathlib.Path(r["mestfile"]).parent): r["mestfile"]
+                for r in (mf.get("boxsplit") or {}).get("rows", [])
+                if r.get("mestfile")}
+    twins = {}
+    for path, parts in mestfiles.items():
+        for twin, a, orig in mest_twins_of("\n".join(parts)):
+            sym = sql_c_symbol(orig)
+            src = next(f for f in sorted((ROOT / "mobilitydb/src").rglob("*.c"))
+                       if re.search(rf"^{sym}\(PG_FUNCTION_ARGS\)", f.read_text(),
+                                    re.M))
+            target = mestdirs[str(src.parent.relative_to(ROOT))]
+            twins.setdefault(target, [])
+            if sym not in twins[target]:
+                twins[target].append(sym)
+    # The control of the multi-entry tests (#render_mestcontroltest), from the
+    # classes the files above hold
+    if args.check:
+        print(f"would write {MEST_CONTROL_TEST}")
+    else:
+        (ROOT / MEST_CONTROL_TEST).write_text(render_mestcontroltest())
+        print(f"wrote {MEST_CONTROL_TEST}")
+    # The multi-entry test of the temporal point clouds (#render_tpcmesttest)
+    if args.check:
+        print(f"would write {MEST_TPC_TEST}")
+    else:
+        (ROOT / MEST_TPC_TEST).write_text(render_tpcmesttest())
+        print(f"wrote {MEST_TPC_TEST}")
+    # The tiers of the multi-entry classes (#render_mesttiers)
+    target = "mobilitydb/src/temporal/temporal_mest.c"
+    if args.check:
+        print(f"would splice mesttiers -> {target}")
+    else:
+        p = ROOT / target
+        p.write_text(splice_mesttiers(p.read_text(), render_mesttiers()))
+        print(f"spliced mesttiers -> {target}")
+    for target, syms in sorted(twins.items()):
+        fam = pathlib.Path(target).parent.name
+        if args.check:
+            print(f"would splice mestconsistent {fam} -> {target}")
+            continue
+        p = ROOT / target
+        p.write_text(splice_mestconsistent(p.read_text(), fam,
+                                           render_mestconsistent(sorted(syms))))
+        print(f"spliced mestconsistent {fam} -> {target}")
     return 0
 
 

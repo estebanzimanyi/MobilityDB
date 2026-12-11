@@ -49,6 +49,7 @@ CREATE FUNCTION eEqual(pcpoint, tpcpoint)
 CREATE OPERATOR ?= (
   LEFTARG = pcpoint, RIGHTARG = tpcpoint,
   PROCEDURE = eEqual,
+  COMMUTATOR = ?=,
   NEGATOR = %<>,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -62,6 +63,7 @@ CREATE FUNCTION aEqual(pcpoint, tpcpoint)
 CREATE OPERATOR %= (
   LEFTARG = pcpoint, RIGHTARG = tpcpoint,
   PROCEDURE = aEqual,
+  COMMUTATOR = %=,
   NEGATOR = ?<>,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -74,6 +76,7 @@ CREATE FUNCTION eNotEqual(pcpoint, tpcpoint)
 CREATE OPERATOR ?<> (
   LEFTARG = pcpoint, RIGHTARG = tpcpoint,
   PROCEDURE = eNotEqual,
+  COMMUTATOR = ?<>,
   NEGATOR = %=,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -86,7 +89,32 @@ CREATE FUNCTION aNotEqual(pcpoint, tpcpoint)
 CREATE OPERATOR %<> (
   LEFTARG = pcpoint, RIGHTARG = tpcpoint,
   PROCEDURE = aNotEqual,
+  COMMUTATOR = %<>,
   NEGATOR = ?=,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+
+CREATE FUNCTION eOverlaps(tpcbox, tpcpoint)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Ever_overlaps_tpcbox_tpcpoint'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR ?&& (
+  LEFTARG = tpcbox, RIGHTARG = tpcpoint,
+  PROCEDURE = eOverlaps,
+  COMMUTATOR = ?&&,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+
+CREATE FUNCTION aOverlaps(tpcbox, tpcpoint)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Always_overlaps_tpcbox_tpcpoint'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR %&& (
+  LEFTARG = tpcbox, RIGHTARG = tpcpoint,
+  PROCEDURE = aOverlaps,
+  COMMUTATOR = %&&,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
 
@@ -101,6 +129,7 @@ CREATE FUNCTION eEqual(tpcpoint, pcpoint)
 CREATE OPERATOR ?= (
   LEFTARG = tpcpoint, RIGHTARG = pcpoint,
   PROCEDURE = eEqual,
+  COMMUTATOR = ?=,
   NEGATOR = %<>,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -114,6 +143,7 @@ CREATE FUNCTION aEqual(tpcpoint, pcpoint)
 CREATE OPERATOR %= (
   LEFTARG = tpcpoint, RIGHTARG = pcpoint,
   PROCEDURE = aEqual,
+  COMMUTATOR = %=,
   NEGATOR = ?<>,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -126,6 +156,7 @@ CREATE FUNCTION eNotEqual(tpcpoint, pcpoint)
 CREATE OPERATOR ?<> (
   LEFTARG = tpcpoint, RIGHTARG = pcpoint,
   PROCEDURE = eNotEqual,
+  COMMUTATOR = ?<>,
   NEGATOR = %=,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -138,7 +169,32 @@ CREATE FUNCTION aNotEqual(tpcpoint, pcpoint)
 CREATE OPERATOR %<> (
   LEFTARG = tpcpoint, RIGHTARG = pcpoint,
   PROCEDURE = aNotEqual,
+  COMMUTATOR = %<>,
   NEGATOR = ?=,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+
+CREATE FUNCTION eOverlaps(tpcpoint, tpcbox)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Ever_overlaps_tpcpoint_tpcbox'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR ?&& (
+  LEFTARG = tpcpoint, RIGHTARG = tpcbox,
+  PROCEDURE = eOverlaps,
+  COMMUTATOR = ?&&,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+
+CREATE FUNCTION aOverlaps(tpcpoint, tpcbox)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Always_overlaps_tpcpoint_tpcbox'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR %&& (
+  LEFTARG = tpcpoint, RIGHTARG = tpcbox,
+  PROCEDURE = aOverlaps,
+  COMMUTATOR = %&&,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
 
@@ -153,6 +209,7 @@ CREATE FUNCTION eEqual(tpcpoint, tpcpoint)
 CREATE OPERATOR ?= (
   LEFTARG = tpcpoint, RIGHTARG = tpcpoint,
   PROCEDURE = eEqual,
+  COMMUTATOR = ?=,
   NEGATOR = %<>,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -166,6 +223,7 @@ CREATE FUNCTION aEqual(tpcpoint, tpcpoint)
 CREATE OPERATOR %= (
   LEFTARG = tpcpoint, RIGHTARG = tpcpoint,
   PROCEDURE = aEqual,
+  COMMUTATOR = %=,
   NEGATOR = ?<>,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -178,6 +236,7 @@ CREATE FUNCTION eNotEqual(tpcpoint, tpcpoint)
 CREATE OPERATOR ?<> (
   LEFTARG = tpcpoint, RIGHTARG = tpcpoint,
   PROCEDURE = eNotEqual,
+  COMMUTATOR = ?<>,
   NEGATOR = %=,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -190,6 +249,7 @@ CREATE FUNCTION aNotEqual(tpcpoint, tpcpoint)
 CREATE OPERATOR %<> (
   LEFTARG = tpcpoint, RIGHTARG = tpcpoint,
   PROCEDURE = aNotEqual,
+  COMMUTATOR = %<>,
   NEGATOR = ?=,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );

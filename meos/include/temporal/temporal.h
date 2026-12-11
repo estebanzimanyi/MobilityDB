@@ -203,6 +203,8 @@ typedef enum
 #define RTFrontStrategyNumber         33    /* for <</ */
 #define RTBackStrategyNumber          34    /* for />> */
 #define RTOverBackStrategyNumber      35    /* for /&> */
+#define RTEverOverlapStrategyNumber   36    /* for ?&& */
+#define RTAlwaysOverlapStrategyNumber 37    /* for %&& */
 
 /*****************************************************************************
  * Well-Known Binary (WKB)
@@ -300,29 +302,44 @@ typedef int (*qsort_comparator) (const void *a, const void *b);
 /* Definition of a variadic function type for temporal lifting */
 typedef Datum (*varfunc) (Datum, ...);
 
-/* Definition of a turning point function for a unary temporal lift */
+/* Definition of a turning point function for a unary temporal lift. It writes
+ * in its array, in increasing order, at most as many instants of a segment as
+ * the capacity it receives, and returns how many there are, which may exceed
+ * the capacity */
 typedef int (*tpfunc_unary)(Datum, Datum, TimestampTz, TimestampTz,
-  TimestampTz *, TimestampTz *);
+  TimestampTz *, int);
 
-/* Definition of an exact turning point function for a unary temporal lift that
- * may have an arbitrary number of turning points per segment (e.g. the extrema
- * of sin/cos). It pallocs into its last argument an ordered array of the exact
- * critical timestamps strictly inside the segment and returns their count. */
-typedef int (*tpfunc_set)(Datum, Datum, TimestampTz, TimestampTz,
-  TimestampTz **);
-
-/* Definition of a turning point function for a temporal and a base types */
+/* Definition of a turning point function for a temporal and a base types,
+ * writing and counting its instants as a #tpfunc_unary does. When the array
+ * of values it receives is not NULL, it writes there, beside each instant,
+ * the value of the lifted function computed at the exact time of which the
+ * instant is the nearest microsecond, which the readers take in place of
+ * evaluating the function at the instant (field tpfn_value of
+ * LiftedFunctionInfo) */
 typedef int (*tpfunc_base)(Datum, Datum, Datum, TimestampTz, TimestampTz,
-  TimestampTz *, TimestampTz *);
+  TimestampTz *, Datum *, int);
 
-/* Definition of a turning point function for two temporal types */
+/* Definition of a turning point function for two temporal types, writing and
+ * counting its instants and their values as a #tpfunc_base does. The
+ * instants of a predicate are the interval of a segment during which it
+ * holds: its enter and exit instants, or the one instant of a touch */
 typedef int (*tpfunc_temp)(Datum, Datum, Datum, Datum, Datum, TimestampTz,
-  TimestampTz, TimestampTz *, TimestampTz *);
+  TimestampTz, TimestampTz *, Datum *, int);
+
+/* Capacity of the array a caller of a turning point function holds on its
+ * stack, which it replaces by a larger one only when the function counts more
+ * instants */
+#define TPFN_STACK_CAP 8
 
 /* Definition of the value of a predicate of two temporal types at a turning
  * point of a segment */
 typedef bool (*tpfunc_temp_at)(Datum, Datum, Datum, Datum, Datum,
   TimestampTz, TimestampTz, TimestampTz);
+
+/* Definition of the ever or always semantics of a predicate of two temporal
+ * types strictly inside a segment, decided over continuous time: whether it
+ * holds at some instant there (ever) or at every one */
+typedef bool (*tpfunc_temp_inside)(Datum, Datum, Datum, Datum, Datum, bool);
 
 /*****************************************************************************
  * fmgr macros temporal types
@@ -511,6 +528,34 @@ ensure_finite(double d)
   return false;
 }
 /**
+ * @brief Ensure that a timestamp is finite
+ * @details `infinity` and `-infinity` have no position on the time line a
+ * span, a set or a temporal value bounds and interpolates over, so MEOS
+ * refuses them where a timestamp enters a value, as #ensure_finite refuses a
+ * number
+ */
+static inline bool
+ensure_finite_timestamptz(TimestampTz t)
+{
+  if (! TIMESTAMP_NOT_FINITE(t))
+    return true;
+  meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE, "The timestamp must be finite");
+  return false;
+}
+/**
+ * @brief Ensure that a date is finite
+ * @details A date span, a date set and a date bound hold finite dates only,
+ * as #ensure_finite_timestamptz states for a timestamp
+ */
+static inline bool
+ensure_finite_date(DateADT d)
+{
+  if (! DATE_NOT_FINITE(d))
+    return true;
+  meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE, "The date must be finite");
+  return false;
+}
+/**
  * @brief Ensure that the result of an operation is finite
  * @details Every MEOS value is finite (#ensure_finite), and an operation on
  * finite operands can leave the doubles, as a sum or a product beyond
@@ -532,13 +577,18 @@ extern bool ensure_positive_datum(Datum size, MeosType basetype);
 extern bool ensure_valid_day_duration(const Interval *duration);
 extern bool positive_duration(const Interval *duration);
 extern bool ensure_positive_duration(const Interval *duration);
+extern bool positive_window(const Interval *interv);
+extern bool ensure_positive_window(const Interval *interv);
 
 /* General functions */
 
 extern void *temporal_bbox_ptr(const Temporal *temp);
+extern const GSERIALIZED *temporal_geom_p(const Temporal *temp);
 extern Temporal *temporal_strip_geom(const Temporal *temp,
   const GSERIALIZED **geom);
 extern Temporal *temporal_attach_geom(const GSERIALIZED *geom, Temporal *temp);
+extern void temporal_attach_geom_array(const GSERIALIZED *geom,
+  Temporal **temparr, int count);
 extern bool temporal_geom_combinable(const GSERIALIZED *geom1,
   const GSERIALIZED *geom2);
 

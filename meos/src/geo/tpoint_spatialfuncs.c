@@ -211,6 +211,60 @@ tpoint_get_z(const Temporal *temp)
   return tpoint_get_coord(temp, 2);
 }
 
+/**
+ * @ingroup meos_geo_accessor
+ * @brief Return the coordinates and the timestamps of the distinct instants
+ * of a temporal point as parallel arrays
+ * @details The arrays are those #tpointseq_make_coords takes, so a sequence
+ * is made again from the arrays of its instants. The instants of a sequence
+ * set follow one another across its sequences, an instant ending one sequence
+ * and starting the next being read once.
+ * @param[in] temp Temporal point
+ * @param[out] ycoords Array of the y coordinates
+ * @param[out] zcoords Array of the z coordinates, NULL for a point without Z
+ * @param[out] times Array of the timestamps
+ * @param[out] count Number of instants
+ * @return Array of the x coordinates
+ * @errval NULL
+ */
+double *
+tpoint_coords(const Temporal *temp, double **ycoords, double **zcoords,
+  TimestampTz **times, int *count)
+{
+  /* The out parameters are defined even when a later check fails */
+  VALIDATE_NOT_NULL(ycoords, NULL); VALIDATE_NOT_NULL(zcoords, NULL);
+  VALIDATE_NOT_NULL(times, NULL); VALIDATE_NOT_NULL(count, NULL);
+  *ycoords = *zcoords = NULL;
+  *times = NULL;
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  VALIDATE_TPOINT(temp, NULL);
+
+  int ninsts;
+  const TInstant **instants = temporal_insts_p(temp, &ninsts);
+  bool hasz = MEOS_FLAGS_GET_Z(temp->flags);
+  double *xs = palloc(sizeof(double) * ninsts);
+  double *ys = palloc(sizeof(double) * ninsts);
+  double *zs = hasz ? palloc(sizeof(double) * ninsts) : NULL;
+  TimestampTz *ts = palloc(sizeof(TimestampTz) * ninsts);
+  for (int i = 0; i < ninsts; i++)
+  {
+    POINT4D p;
+    datum_point4d(tinstant_value_p(instants[i]), &p);
+    xs[i] = p.x;
+    ys[i] = p.y;
+    if (hasz)
+      zs[i] = p.z;
+    ts[i] = instants[i]->t;
+  }
+  pfree(instants);
+  *ycoords = ys;
+  *zcoords = zs;
+  *times = ts;
+  *count = ninsts;
+  return xs;
+}
+
 /*****************************************************************************
  * Functions derived from PostGIS to increase floating-point precision
  *****************************************************************************/
@@ -344,6 +398,38 @@ interpolate_point4d_spheroid(const POINT4D *p1, const POINT4D *p2,
  *****************************************************************************/
 
 /**
+ * @brief Set the last argument to the coordinates of the point interpolated
+ * from the coordinates of a geometry/geography segment with respect to the
+ * fraction of its total length
+ * @details A geography segment is interpolated on the sphere by
+ * #interpolate_point4d_spheroid, and a geometry one coordinate by coordinate
+ * by #floatsegm_interpolate
+ * @param[in] p1,p2 Coordinates of the points defining the segment
+ * @param[in] geodetic True when the segment is a geography one
+ * @param[in] ratio Float between 0 and 1 representing the fraction of the
+ * total length of the segment where the point must be located
+ * @param[out] p Coordinates of the interpolated point
+ */
+void
+point4dsegm_interpolate(const POINT4D *p1, const POINT4D *p2, bool geodetic,
+  long double ratio, POINT4D *p)
+{
+  if (geodetic)
+    interpolate_point4d_spheroid(p1, p2, p, NULL, (double) ratio);
+  else
+  {
+    /* We cannot call the PostGIS function
+     * interpolate_point4d(&p1, &p2, &p, ratio);
+     * since it uses a double and not a long double for the interpolation */
+    p->x = floatsegm_interpolate(p1->x, p2->x, ratio);
+    p->y = floatsegm_interpolate(p1->y, p2->y, ratio);
+    p->z = floatsegm_interpolate(p1->z, p2->z, ratio);
+    p->m = 0.0;
+  }
+  return;
+}
+
+/**
  * @brief Return a point interpolated from the geometry/geography segment with
  * respect to the fraction of its total length
  * @param[in] start,end Points defining the segment
@@ -360,19 +446,7 @@ pointsegm_interpolate(Datum start, Datum end, long double ratio)
   datum_point4d(end, &p2);
   bool hasz = (bool) FLAGS_GET_Z(gs->gflags);
   bool geodetic = (bool) FLAGS_GET_GEODETIC(gs->gflags);
-  if (geodetic)
-    interpolate_point4d_spheroid(&p1, &p2, &p, NULL, (double) ratio);
-  else
-  {
-    /* We cannot call the PostGIS function
-     * interpolate_point4d(&p1, &p2, &p, ratio);
-     * since it uses a double and not a long double for the interpolation */
-    p.x = floatsegm_interpolate(p1.x, p2.x, ratio);
-    p.y = floatsegm_interpolate(p1.y, p2.y, ratio);
-    p.z = floatsegm_interpolate(p1.z, p2.z, ratio);
-    p.m = 0.0;
-  }
-
+  point4dsegm_interpolate(&p1, &p2, geodetic, ratio, &p);
   Datum result = PointerGetDatum(geopoint_make(p.x, p.y, p.z, hasz, geodetic,
     srid));
   return result;
@@ -426,8 +500,11 @@ pointsegm_locate(Datum start, Datum end, Datum point, double *dist)
       const POINT3DZ *p1 = DATUM_POINT3DZ_P(start);
       const POINT3DZ *p2 = DATUM_POINT3DZ_P(end);
       const POINT3DZ *p = DATUM_POINT3DZ_P(point);
-      POINT3DZ proj;
-      result = closest_point3dz_on_segment_ratio(p, p1, p2, &proj);
+      const double cp[3] = { p->x, p->y, p->z },
+        c1[3] = { p1->x, p1->y, p1->z }, c2[3] = { p2->x, p2->y, p2->z };
+      double foot[3];
+      result = point_segment_param_exact(cp, c1, c2, 3, foot);
+      POINT3DZ proj = { foot[0], foot[1], foot[2] };
       dist1 = distance3d_pt_pt((POINT3D *) p, (POINT3D *) &proj);
       if (fabs(dist1) >= MEOS_EPSILON ||
           p3d_same((POINT3D *) p1, (POINT3D *) &proj) ||
@@ -442,8 +519,11 @@ pointsegm_locate(Datum start, Datum end, Datum point, double *dist)
       const POINT2D *p1 = DATUM_POINT2D_P(start);
       const POINT2D *p2 = DATUM_POINT2D_P(end);
       const POINT2D *p = DATUM_POINT2D_P(point);
-      POINT2D proj;
-      result = closest_point2d_on_segment_ratio(p, p1, p2, &proj);
+      const double cp[2] = { p->x, p->y }, c1[2] = { p1->x, p1->y },
+        c2[2] = { p2->x, p2->y };
+      double foot[2];
+      result = point_segment_param_exact(cp, c1, c2, 2, foot);
+      POINT2D proj = { foot[0], foot[1] };
       dist1 = distance2d_pt_pt((POINT2D *) p, &proj);
       if (fabs(dist1) >= MEOS_EPSILON || p2d_same(p1, &proj) ||
           p2d_same(p2, &proj))
@@ -490,6 +570,119 @@ geogpointsegm_closest(Datum start, Datum end, Datum point)
  *****************************************************************************/
 
 /**
+ * @brief Return a coordinate of the difference of two temporal geometry point
+ * segments that changes sign strictly over their period, where they meet
+ * strictly inside it, decided exactly on the doubles of their ends, -1
+ * otherwise
+ * @details The difference of the two points moves linearly from
+ * `start1 - start2` to `end1 - end2`, so the points meet strictly inside the
+ * period where that difference passes through the origin: every coordinate
+ * of it changes sign strictly between the two ends, or is zero at both, and
+ * the two differences lie on one line through the origin, the cross product
+ * of each pair of their coordinates being zero (#cross_product_sign, which
+ * reads the differences of the doubles exactly). Nothing is constructed: the
+ * meeting is the time parameter both coordinates share, as
+ * #tgeogpointsegm_intersection reads the geodetic one, and every coordinate
+ * changing sign crosses zero at it
+ * @param[in] start1,end1 Coordinates of the ends of the first segment
+ * @param[in] start2,end2 Coordinates of the ends of the second segment
+ * @param[in] n Number of coordinates, those of a geometry point or the
+ * dimensions of a point cloud point
+ */
+int
+pointsegm_meet_coord(const double *start1, const double *end1,
+  const double *start2, const double *end2, int n)
+{
+  int result = -1;
+  for (int k = 0; k < n; k++)
+  {
+    int ds = (start1[k] > start2[k]) - (start1[k] < start2[k]);
+    int de = (end1[k] > end2[k]) - (end1[k] < end2[k]);
+    if (ds == 0 && de == 0)
+      continue;
+    if (ds == 0 || ds != - de)
+      return -1;
+    if (result < 0)
+      result = k;
+  }
+  if (result < 0)
+    return -1;
+  for (int i = 0; i < n; i++)
+    for (int j = i + 1; j < n; j++)
+      if (cross_product_sign(start2[i], start2[j], start1[i], start1[j],
+          end2[i], end2[j], end1[i], end1[j]) != 0)
+        return -1;
+  return result;
+}
+
+/**
+ * @brief Return in the last arguments the coordinates of the ends of two
+ * temporal geometry point segments and their number
+ */
+static int
+tgeompointsegm_coords(Datum start1, Datum end1, Datum start2, Datum end2,
+  double *s1, double *e1, double *s2, double *e2)
+{
+  POINT4D a1, a2, b1, b2;
+  datum_point4d(start1, &a1);
+  datum_point4d(end1, &a2);
+  datum_point4d(start2, &b1);
+  datum_point4d(end2, &b2);
+  s1[0] = a1.x; s1[1] = a1.y; s1[2] = a1.z;
+  e1[0] = a2.x; e1[1] = a2.y; e1[2] = a2.z;
+  s2[0] = b1.x; s2[1] = b1.y; s2[2] = b1.z;
+  e2[0] = b2.x; e2[1] = b2.y; e2[2] = b2.z;
+  return FLAGS_GET_Z(DatumGetGserializedP(start1)->gflags) ? 3 : 2;
+}
+
+/**
+ * @brief Return true if two temporal geometry point segments over one period
+ * meet strictly inside it, decided exactly on the doubles of their ends
+ * (#pointsegm_meet_coord)
+ * @param[in] start1,end1 Values defining the first segment
+ * @param[in] start2,end2 Values defining the second segment
+ */
+bool
+tgeompointsegm_meet(Datum start1, Datum end1, Datum start2, Datum end2)
+{
+  double s1[3], e1[3], s2[3], e2[3];
+  int n = tgeompointsegm_coords(start1, end1, start2, end2, s1, e1, s2, e2);
+  return pointsegm_meet_coord(s1, e1, s2, e2, n) >= 0;
+}
+
+/**
+ * @brief Return true if two temporal geometry point segments meet strictly
+ * inside their period, dated in the output argument by the microsecond
+ * nearest to the meeting
+ * @details The point twin of #tnumbersegm_crossing. The meeting is decided
+ * exactly (#pointsegm_meet_coord), and every coordinate of the difference of
+ * the two points that changes sign crosses zero at its time parameter, so
+ * the crossing of the two segments of one such coordinate dates it
+ * (#tnumbersegm_crossing)
+ * @param[in] start1,end1 Values defining the first segment
+ * @param[in] start2,end2 Values defining the second segment
+ * @param[in] lower,upper Timestamps defining the segments
+ * @param[out] t Microsecond nearest to the meeting, a tie going to the even
+ * timestamp, set where the segments meet inside the period, a bound where
+ * the meeting belongs to it
+ * @return False where the segments do not meet inside the period or where
+ * the microsecond nearest to the meeting is a bound
+ * @pre The segments are synchronized
+ */
+bool
+tgeompointsegm_crossing(Datum start1, Datum end1, Datum start2, Datum end2,
+  TimestampTz lower, TimestampTz upper, TimestampTz *t)
+{
+  assert(lower < upper); assert(t);
+  double s1[3], e1[3], s2[3], e2[3];
+  int n = tgeompointsegm_coords(start1, end1, start2, end2, s1, e1, s2, e2);
+  int k = pointsegm_meet_coord(s1, e1, s2, e2, n);
+  if (k < 0)
+    return false;
+  return tnumbersegm_crossing(s1[k], e1[k], s2[k], e2[k], lower, upper, t);
+}
+
+/**
  * @brief Return 1 or 2 if two temporal geometry point segments intersect
  * during the period defined by the output timestamps, return 0 otherwise
  * @param[in] start1,end1 Values defining the first segment
@@ -501,24 +694,1334 @@ int
 tgeompointsegm_intersection(Datum start1, Datum end1, Datum start2, Datum end2,
   TimestampTz lower, TimestampTz upper, TimestampTz *t1, TimestampTz *t2)
 {
-  return tgeompointsegm_distance_turnpt(start1, end1, start2, end2,
-    (Datum) 0.0, lower, upper, t1, t2);
+  assert(t1); assert(t2);
+  TimestampTz tps[2];
+  int result = tgeompointsegm_distance_turnpt(start1, end1, start2, end2,
+    (Datum) 0.0, lower, upper, tps, NULL, 2);
+  if (result)
+    *t1 = *t2 = tps[0];
+  return result;
 }
 
 /**
- * @brief Return 1 or 2 if two temporal geography point segments intersect
- * during the period defined by the output timestamps, return 0 otherwise
+ * @brief Set in the output arrays the coordinates of two geography point
+ * segments that move linearly in time, where their positions lie on the
+ * equator or on one meridian, and return their number, or 0 otherwise
+ * @details A geography point segment moves along the great circle of its ends
+ * at a constant angular speed (#GeogSegmPair). Where the four ends lie on the
+ * equator, their longitudes within less than 180 degrees of each other, a
+ * position is its longitude, which then moves linearly; where they lie on one
+ * meridian away from the poles, a position is its latitude, likewise. A Z
+ * coordinate moves linearly in every case and is the second coordinate.
+ * Every coordinate set is an input double: nothing is constructed
+ * @param[in] p Ends: the start and the end of the first segment, then those
+ * of the second
+ * @param[in] hasz True when the points have a Z coordinate
+ * @param[out] s1,e1,s2,e2 Coordinates of the ends
+ */
+static int
+geogpointsegm_linear(const POINT4D *p, bool hasz, double *s1, double *e1,
+  double *s2, double *e2)
+{
+  bool equator = true, meridian = true;
+  double lomin = p[0].x, lomax = p[0].x;
+  for (int i = 0; i < 4; i++)
+  {
+    equator = equator && p[i].y == 0.0;
+    meridian = meridian && p[i].x == p[0].x && fabs(p[i].y) < 90.0;
+    lomin = Min(lomin, p[i].x);
+    lomax = Max(lomax, p[i].x);
+  }
+  if (equator && lomax - lomin < 180.0)
+  {
+    s1[0] = p[0].x; e1[0] = p[1].x; s2[0] = p[2].x; e2[0] = p[3].x;
+  }
+  else if (meridian)
+  {
+    s1[0] = p[0].y; e1[0] = p[1].y; s2[0] = p[2].y; e2[0] = p[3].y;
+  }
+  else
+    return 0;
+  if (! hasz)
+    return 1;
+  s1[1] = p[0].z; e1[1] = p[1].z; s2[1] = p[2].z; e2[1] = p[3].z;
+  return 2;
+}
+
+/**
+ * @brief Return true if the second of two geography point segments runs the
+ * first one backward, its start the end of the first and its end the start
+ */
+static bool
+geogpointsegm_reversed(const POINT4D *p, bool hasz)
+{
+  return p[2].x == p[1].x && p[2].y == p[1].y && p[3].x == p[0].x &&
+    p[3].y == p[0].y && (p[0].x != p[1].x || p[0].y != p[1].y) &&
+    (! hasz || (p[2].z == p[1].z && p[3].z == p[0].z));
+}
+
+/**
+ * @brief Return true if the second of two geography point segments is the
+ * mirror of the first across the equator and the first crosses it
+ * @details The reflection across the plane of the equator maps the great
+ * circle of a segment and its motion at a constant angular speed to those of
+ * its mirror, so the two stand at one point where the first crosses the
+ * equator, at a parameter no double computation states exactly
+ */
+static bool
+geogpointsegm_mirrored(const POINT4D *p, bool hasz)
+{
+  return p[2].x == p[0].x && p[2].y == - p[0].y && p[3].x == p[1].x &&
+    p[3].y == - p[1].y && ((p[0].y > 0.0 && p[1].y < 0.0) ||
+      (p[0].y < 0.0 && p[1].y > 0.0)) &&
+    (! hasz || (p[2].z == p[0].z && p[3].z == p[1].z));
+}
+
+/**
+ * @brief Return true if the sum of the doubles of an array is exactly zero
+ * @details The terms are gathered into an expansion by error-free sums
+ * (#two_diff of the negated term), whose nonzero components do not overlap,
+ * so that the sum is zero exactly where every component is zero
+ * @param[in] x Terms, finite
+ * @param[in] n Number of terms, at most 8
+ */
+static bool
+double_sum_zero(const double *x, int n)
+{
+  assert(n <= 8);
+  double e[8];
+  int len = 0;
+  for (int i = 0; i < n; i++)
+  {
+    double q = x[i];
+    for (int j = 0; j < len; j++)
+    {
+      double s, r;
+      two_diff(q, - e[j], &s, &r);
+      e[j] = r;
+      q = s;
+    }
+    e[len++] = q;
+  }
+  for (int j = 0; j < len; j++)
+  {
+    if (e[j] != 0.0)
+      return false;
+  }
+  return true;
+}
+
+/**
+ * @brief Return true where two positions in degrees are one position on the
+ * sphere, or antipodal where @p antipode
+ * @details Their latitudes are equal (opposite), and either they are a pole
+ * or their longitudes differ by a multiple of 360 degrees (an odd multiple
+ * of 180), decided on the remainders modulo 360, which fmod gives exactly,
+ * whose difference lies within (-720, 720) (#double_sum_zero)
+ */
+bool
+lonlat_same_position(const POINT2D *a, const POINT2D *b, bool antipode)
+{
+  if (a->y != (antipode ? - b->y : b->y))
+    return false;
+  if (fabs(a->y) == 90.0)
+    return true;
+  double ra = fmod(a->x, 360.0), rb = fmod(b->x, 360.0);
+  for (int k = antipode ? -540 : -360; k <= 540; k += 360)
+  {
+    const double d[3] = { ra, - rb, (double) - k };
+    if (double_sum_zero(d, 3))
+      return true;
+  }
+  return false;
+}
+
+/**
+ * @brief Return true if the second of two geography point segments is the
+ * mirror of the first across the plane of a meridian and the first crosses
+ * that plane strictly inside the period
+ * @details The twin of #geogpointsegm_mirrored across the plane of the
+ * meridian L, L + 180, where 2L is the sum of the longitudes of each pair of
+ * mirrored ends, decided exactly (#double_sum_zero): the reflection maps the
+ * great circle of a segment and its motion at a constant angular speed to
+ * those of its mirror, so the two stand at one point where the first crosses
+ * the plane. The distance of a position of longitude l to the plane has the
+ * sign of sin(l - L), whose half difference of longitudes l - L is the half
+ * difference of a pair of mirrored ends, so the first crosses the plane
+ * strictly inside the period where those of its start and of its end have
+ * opposite signs, a half difference of 180 degrees, a point of the plane,
+ * crossing it at a bound. Ends at a pole are left to the other families
+ */
+static bool
+geogpointsegm_meridian_mirrored(const POINT4D *p, bool hasz)
+{
+  if (p[2].y != p[0].y || p[3].y != p[1].y || fabs(p[0].y) == 90.0 ||
+      fabs(p[1].y) == 90.0 || (hasz && (p[2].z != p[0].z ||
+      p[3].z != p[1].z)))
+    return false;
+  const double x[4] = { p[0].x, p[2].x, - p[1].x, - p[3].x };
+  if (! double_sum_zero(x, 4))
+    return false;
+  /* The half differences of the mirrored ends, exact in sign */
+  double d0 = p[0].x - p[2].x, d1 = p[1].x - p[3].x;
+  if (fabs(d0) == 360.0 || fabs(d1) == 360.0)
+    return false;
+  return (d0 > 0.0 && d1 < 0.0) || (d0 < 0.0 && d1 > 0.0);
+}
+
+/**
+ * @brief Return the point at which a geography point segment stands at the
+ * middle of its period where a half turn exchanging its ends proves it
+ * @details A half turn about an axis maps the great circle of a segment
+ * whose ends it exchanges to itself, and its motion at a constant angular
+ * speed to the same motion backward, so at the middle of the period the
+ * segment stands at a point of the axis. Two axes are recognised exactly on
+ * the doubles of the ends, their longitudes within [-180, 180] and their
+ * latitudes strictly between -90 and 90, the ends not antipodal:
+ * - the half turn about the axis through the point of the equator at the
+ *   longitude L exchanges the ends (L + d, f) and (L - d, -f); the segment
+ *   then stands at (L, 0) where the longitudes of its ends differ by less
+ *   than 180 degrees and at its antipode otherwise. The middle is returned as
+ *   the three terms whose sum is twice its longitude: the two end longitudes
+ *   and 360 or 0;
+ * - the half turn about the axis of the poles exchanges the ends (l, f) and
+ *   (l + 180, f); the segment then crosses the pole on the side of f.
+ * @param[in] a,b Ends of the segment
+ * @param[out] twice Terms of twice the longitude of a middle on the equator
+ * @return 1 for a middle on the equator, 2 for the north pole, 3 for the
+ * south pole, 0 where no half turn proves the middle
+ */
+static int
+geogpointsegm_middle(const POINT4D *a, const POINT4D *b, double *twice)
+{
+  if (! (fabs(a->x) <= 180.0 && fabs(b->x) <= 180.0 &&
+         fabs(a->y) < 90.0 && fabs(b->y) < 90.0))
+    return 0;
+  /* The difference of the longitudes, exactly d + dlo, lies within
+   * [-360, 360]; 180 being a double, the rounding d compares with 180 as the
+   * difference does, except where d is 180, where dlo decides */
+  double d, dlo;
+  two_diff(a->x, b->x, &d, &dlo);
+  double ad = fabs(d);
+  bool half = (ad == 180.0 && dlo == 0.0);
+  bool beyond = ad > 180.0 ||
+    (ad == 180.0 && (d > 0.0 ? dlo > 0.0 : dlo < 0.0));
+  if (b->y == - a->y)
+  {
+    /* Antipodal ends state no great circle */
+    const POINT2D pa = { a->x, a->y }, pb = { b->x, b->y };
+    if (lonlat_same_position(&pa, &pb, true))
+      return 0;
+    twice[0] = a->x;
+    twice[1] = b->x;
+    twice[2] = beyond ? 360.0 : 0.0;
+    return 1;
+  }
+  if (b->y == a->y && half)
+    return a->y > 0.0 ? 2 : 3;
+  return 0;
+}
+
+/**
+ * @brief Return true if two geography points are the same point of the sphere
+ * (#lonlat_same_position), with the same Z coordinate where @p hasz
+ */
+static bool
+geogpoint_same(const POINT4D *a, const POINT4D *b, bool hasz)
+{
+  const POINT2D pa = { a->x, a->y }, pb = { b->x, b->y };
+  return lonlat_same_position(&pa, &pb, false) && (! hasz || a->z == b->z);
+}
+
+/**
+ * @brief Return true if two geography point segments stand at one point at
+ * the middle of their period, the point proved on the doubles of their ends
+ * (#geogpointsegm_middle), and differ in their motion
+ * @details Two segments standing at one point at the middle meet there and
+ * nowhere else in the period. On two great circles they share only that
+ * point and its antipode, and a minor arc passes through it once and never
+ * through both; on one great circle the arc between their positions moves
+ * at the difference of their speeds, over less than half a turn in each half
+ * of the period, so it is zero only at the middle unless the two motions are
+ * the same. A Z coordinate moves linearly, so it meets at the middle where
+ * the sums of the Z coordinates of the ends are equal. Every comparison is
+ * an exact sum of input doubles (#double_sum_zero)
+ */
+static bool
+geogpointsegm_middle_meet(const POINT4D *p, bool hasz)
+{
+  double t1[3], t2[3];
+  int k1 = geogpointsegm_middle(&p[0], &p[1], t1);
+  if (k1 == 0 || geogpointsegm_middle(&p[2], &p[3], t2) != k1)
+    return false;
+  if (geogpoint_same(&p[0], &p[2], hasz) &&
+      geogpoint_same(&p[1], &p[3], hasz))
+    return false;
+  if (hasz)
+  {
+    const double z[4] = { p[0].z, p[1].z, - p[2].z, - p[3].z };
+    if (! double_sum_zero(z, 4))
+      return false;
+  }
+  if (k1 != 1)
+    return true;
+  /* Twice the longitudes of the two middles lie within [-360, 720], so they
+   * name one point where they differ by 0, 720 or -720 */
+  for (int j = -1; j <= 1; j++)
+  {
+    const double s[7] = { t1[0], t1[1], t1[2], - t2[0], - t2[1], - t2[2],
+      720.0 * j };
+    if (double_sum_zero(s, 7))
+      return true;
+  }
+  return false;
+}
+
+/* The correctly rounded trigonometry vendored under core-math/ */
+extern double cr_sinpi(double x);
+extern double cr_cospi(double x);
+extern double cr_atan2(double y, double x);
+extern double cr_sin(double x);
+extern double cr_cos(double x);
+
+/**
+ * @brief A double and a bound on its distance to the real number it computes
+ * @details The bounds follow those of #polynomial_sign_pairs: with
+ * u = DBL_EPSILON / 2, a rounding of a result c moves it by at most u |c|, and
+ * each bound is inflated by 1 + 16 DBL_EPSILON for its own rounding. A
+ * result whose magnitude is below 2^-900 or not finite, where underflow could
+ * lose its error, makes the evaluation decline
+ */
+typedef struct
+{
+  double v;   /**< Computed value */
+  double e;   /**< Bound on its distance to the exact value */
+} BoundedDouble;
+
+#define BD_U (DBL_EPSILON / 2.0)
+#define BD_INFLATE (1.0 + 16.0 * DBL_EPSILON)
+
+/**
+ * @brief Return true if a computed value keeps its error bound
+ */
+static bool
+bd_valid(BoundedDouble a)
+{
+  return isfinite(a.v) && isfinite(a.e) &&
+    (a.v == 0.0 || fabs(a.v) >= 0x1p-900);
+}
+
+/**
+ * @brief Return the sum of two bounded doubles
+ */
+static BoundedDouble
+bd_add(BoundedDouble a, BoundedDouble b)
+{
+  BoundedDouble r;
+  r.v = a.v + b.v;
+  r.e = (a.e + b.e + BD_U * fabs(r.v)) * BD_INFLATE;
+  return r;
+}
+
+/**
+ * @brief Return the difference of two bounded doubles
+ */
+static BoundedDouble
+bd_sub(BoundedDouble a, BoundedDouble b)
+{
+  b.v = - b.v;
+  return bd_add(a, b);
+}
+
+/**
+ * @brief Return the product of two bounded doubles
+ */
+static BoundedDouble
+bd_mul(BoundedDouble a, BoundedDouble b)
+{
+  BoundedDouble r;
+  r.v = a.v * b.v;
+  r.e = (fabs(a.v) * b.e + fabs(b.v) * a.e + a.e * b.e +
+    BD_U * fabs(r.v)) * BD_INFLATE;
+  return r;
+}
+
+/**
+ * @brief Return the quotient of two bounded doubles, the error unbounded
+ * where the divisor may be zero
+ */
+static BoundedDouble
+bd_div(BoundedDouble a, BoundedDouble b)
+{
+  BoundedDouble r;
+  r.v = a.v / b.v;
+  double lo = fabs(b.v) - b.e;
+  r.e = (lo > 0.0) ?
+    ((a.e + fabs(r.v) * b.e) / lo + BD_U * fabs(r.v)) * BD_INFLATE :
+    INFINITY;
+  return r;
+}
+
+/**
+ * @brief Return the square root of a bounded double, the error unbounded
+ * where the argument may be zero or negative
+ * @details |sqrt(x) - sqrt(y)| <= |x - y| / sqrt(min(x, y))
+ */
+static BoundedDouble
+bd_sqrt(BoundedDouble a)
+{
+  BoundedDouble r;
+  double lo = a.v - a.e;
+  r.v = sqrt(a.v);
+  r.e = (lo > 0.0) ?
+    (a.e / sqrt(lo) + BD_U * r.v) * BD_INFLATE : INFINITY;
+  return r;
+}
+
+/**
+ * @brief Return the angle of a vector of bounded coordinates, the error
+ * unbounded where the vector may be zero or cross the cut of the angle
+ * @details The gradient of the angle is (-y, x) / (x^2 + y^2), so over the
+ * box of the vector, whose norm is at least lo, the angle moves by at most
+ * (|y| ex + |x| ey) / lo^2, |x| and |y| taken at their largest in the box;
+ * #cr_atan2 rounds it correctly
+ */
+static BoundedDouble
+bd_atan2(BoundedDouble y, BoundedDouble x)
+{
+  BoundedDouble r;
+  r.v = cr_atan2(y.v, x.v);
+  double lo = hypot(x.v, y.v) * (1.0 - 4.0 * DBL_EPSILON) - (x.e + y.e);
+  bool cut = fabs(y.v) <= y.e && x.v - x.e <= 0.0;
+  r.e = (lo > 0.0 && ! cut) ?
+    (((fabs(y.v) + y.e) * x.e + (fabs(x.v) + x.e) * y.e) / (lo * lo) +
+      BD_U * fabs(r.v)) * BD_INFLATE : INFINITY;
+  return r;
+}
+
+/* Relative error of #bd_sincospi on each of its two values, in units u */
+#define BD_SINCOSPI_U 40.0
+
+/**
+ * @brief Set the sine and the cosine of pi x for |x| at most a little above
+ * 1/4, each within #BD_SINCOSPI_U u of itself
+ * @details Their Taylor polynomials in y = x^2, of degrees 15 and 16 in x,
+ * whose coefficients are the doubles nearest to (-1)^k pi^n / n!, evaluated
+ * by Horner's rule with at most two roundings a step, the sine as x P(y).
+ * The terms left out are below 5e-17 times the value. On |x| <= 1/4 the sums
+ * of the magnitudes of the terms are at most sinh(pi / 4) / sin(pi / 4) <
+ * 1.23 and cosh(pi / 4) / cos(pi / 4) < 1.88 times the values, so that the 7
+ * and 8 steps of Horner's rule move them by at most 14 u 1.23 and 16 u 1.88,
+ * the rounding of the coefficients by 1.23 u and 1.88 u, that of y and of
+ * the product x P(y) by 2 u: under 21 u for the sine and 34 u for the
+ * cosine, both within #BD_SINCOSPI_U u. The bound is relative, so that a
+ * small sine keeps its relative accuracy, as the correctly rounded #cr_sinpi
+ * does, at about a quarter of the cost of #cr_sinpi and #cr_cospi. A NULL
+ * output is not evaluated
+ */
+static void
+bd_sincospi(double x, double *s, double *c)
+{
+  static const double S[8] = {
+    0x1.921fb54442d18p+1, -0x1.4abbce625be53p+2, 0x1.466bc6775aae2p+1,
+    -0x1.32d2cce62bd86p-1, 0x1.50783487ee782p-4, -0x1.e3074fde8871fp-8,
+    0x1.e8f434d018d63p-12, -0x1.6fadb9f155744p-16 };
+  static const double C[9] = {
+    0x1p+0, -0x1.3bd3cc9be45dep+2, 0x1.03c1f081b5ac4p+2,
+    -0x1.55d3c7e3cbffap+0, 0x1.e1f506891babbp-3, -0x1.a6d1f2a204a8cp-6,
+    0x1.f9d38a3763cc3p-10, -0x1.b6e24f44b128fp-14, 0x1.20c62c2f2d7f5p-18 };
+  double y = x * x, p = S[7], q = C[8];
+  if (s)
+  {
+    for (int k = 6; k >= 0; k--)
+      p = p * y + S[k];
+    *s = x * p;
+  }
+  if (c)
+  {
+    for (int k = 7; k >= 0; k--)
+      q = q * y + C[k];
+    *c = q;
+  }
+}
+
+/**
+ * @brief Set the sine and the cosine of an angle given in degrees, known
+ * within an absolute error
+ * @details The angle is reduced to [0, 45] degrees by the subtractions from
+ * 360, 180 and 90 degrees, each exact by Sterbenz's lemma in the range where
+ * it is taken, so that the error of the angle stays the given one. #cr_sinpi
+ * and #cr_cospi round correctly the sine and the cosine of pi times the
+ * reduced angle divided by 180, which is within u of itself, so that each
+ * moves by at most pi / 180 times the error of the angle more. A reduced
+ * angle near 0 keeps the relative accuracy of a small sine, which an angle
+ * near 90 or 180 degrees divided by 180 loses. The bounded twin of the
+ * trigonometry #geogsegm_circle reads in doubles from the ends of a segment.
+ * Where @p taylor, #bd_sincospi gives them in place of #cr_sinpi and
+ * #cr_cospi, within #BD_SINCOSPI_U u of themselves, for a reader whose
+ * bounds only filter an exact sign, and the cosine only where @p c is not
+ * NULL
+ * @param[in] deg,lo Angle in degrees, between -360 and 360, as the sum of
+ * a double and a correction much smaller than it
+ * @param[in] err Bound on the distance of the sum to the exact angle
+ * @param[in] taylor True for the sine and cosine of #bd_sincospi
+ * @param[out] s,c Sine and cosine, @p c NULL where only the sine is read
+ * and @p taylor
+ */
+static void
+bd_sincos_deg_by(double deg, double lo, double err, bool taylor,
+  BoundedDouble *s, BoundedDouble *c)
+{
+  double a = fabs(deg), ssign = (deg < 0.0) ? -1.0 : 1.0, csign = 1.0;
+  bool swap = false;
+  if (deg < 0.0)
+    lo = - lo;
+  if (a > 180.0)
+  {
+    a = 360.0 - a;
+    lo = - lo;
+    ssign = - ssign;
+  }
+  if (a > 90.0)
+  {
+    a = 180.0 - a;
+    lo = - lo;
+    csign = - csign;
+  }
+  if (a > 45.0)
+  {
+    a = 90.0 - a;
+    lo = - lo;
+    swap = true;
+  }
+  /* The correction is added after the reduction, the sum rounded once */
+  a += lo;
+  double x = a / 180.0;
+  double ex = ((err + BD_U * fabs(a)) / 180.0 + BD_U * fabs(x)) *
+    BD_INFLATE;
+  double sv = 0.0, cv = 0.0, u = BD_U;
+  if (taylor)
+  {
+    /* The sine of the angle is the cosine of the reduced one where swapped */
+    bd_sincospi(x, (c || ! swap) ? &sv : NULL, (c || swap) ? &cv : NULL);
+    u *= BD_SINCOSPI_U;
+  }
+  else
+  {
+    sv = cr_sinpi(x);
+    cv = cr_cospi(x);
+  }
+  double se = (3.15 * ex + u * fabs(sv)) * BD_INFLATE;
+  double ce = (3.15 * ex + u * fabs(cv)) * BD_INFLATE;
+  s->v = ssign * (swap ? cv : sv);
+  s->e = swap ? ce : se;
+  if (c)
+  {
+    c->v = csign * (swap ? sv : cv);
+    c->e = swap ? se : ce;
+  }
+}
+
+/* The sine and the cosine of an angle in degrees, correctly rounded before
+ * their bounds (#bd_sincos_deg_by) */
+static void
+bd_sincos_deg(double deg, double lo, double err, BoundedDouble *s,
+  BoundedDouble *c)
+{
+  bd_sincos_deg_by(deg, lo, err, false, s, c);
+}
+
+/**
+ * @brief Set the sine and the cosine of an angle given in radians, known
+ * within an absolute error
+ * @details The radians twin of #bd_sincos_deg: #cr_sin and #cr_cos of
+ * core-math/ round correctly the sine and the cosine of the double, and each
+ * moves by at most the error of the angle more, their derivatives being
+ * bounded by 1
+ * @param[in] a Angle in radians with its error
+ * @param[out] s,c Sine and cosine
+ */
+static void
+bd_sincos_rad(BoundedDouble a, BoundedDouble *s, BoundedDouble *c)
+{
+  double sv = cr_sin(a.v), cv = cr_cos(a.v);
+  s->v = sv;
+  s->e = (a.e + BD_U * fabs(sv)) * BD_INFLATE;
+  c->v = cv;
+  c->e = (a.e + BD_U * fabs(cv)) * BD_INFLATE;
+}
+
+/**
+ * @brief Set the bounded unit vector of a longitude in degrees and of the
+ * sine and the cosine of a latitude: cos(lat) cos(lon), cos(lat) sin(lon)
+ * and sin(lat), the sine and the cosine of the longitude those of
+ * #bd_sincos_deg_by
+ */
+static void
+bd_unit_vector(BoundedDouble sla, BoundedDouble cla, double lon, bool taylor,
+  BoundedDouble *v)
+{
+  BoundedDouble slo, clo;
+  bd_sincos_deg_by(lon, 0.0, 0.0, taylor, &slo, &clo);
+  v[0] = bd_mul(cla, clo);
+  v[1] = bd_mul(cla, slo);
+  v[2] = sla;
+}
+
+/**
+ * @brief Set the unit vector of a longitude and a latitude in degrees,
+ * cos(lat) cos(lon), cos(lat) sin(lon) and sin(lat), and in @p v[3] a bound
+ * on the distance of each coordinate to the exact one
+ * @details The bounded trigonometry of #bd_sincos_deg_by, of the Taylor
+ * sine and cosine (#bd_sincospi), the longitude taken modulo 360 first,
+ * which fmod does exactly; the cheap position a filter of an exact sign
+ * reads, where the geodetic position (#lonlat_vector_nearest)
+ * rounds each coordinate correctly at a far greater cost
+ * @param[in] lon,lat Longitude and latitude, in degrees
+ * @param[out] v The three coordinates and their bound
+ */
+void
+lonlat_vector_bounded(double lon, double lat, double *v)
+{
+  /* The sine and the cosine of the latitude (#lat_sincos_bounded), then the
+   * vector from them (#lonlat_vector_bounded_lat) */
+  double z[4];
+  lat_sincos_bounded(lat, z);
+  lonlat_vector_bounded_lat(lon, z, v);
+}
+
+/**
+ * @brief Set the sine of a latitude in degrees and in @p z[1] a bound on its
+ * distance to the exact one, the third coordinate of the bounded unit vector
+ * of a position (#lonlat_vector_bounded), and in @p z[2] and @p z[3] its
+ * cosine and the bound of that, with no trigonometry of its longitude
+ * @details The sine and the cosine are those #lonlat_vector_bounded reads,
+ * so that #lonlat_vector_bounded_lat builds the same vector from them
+ * @param[in] lat Latitude, in degrees
+ * @param[out] z The sine, its bound, the cosine and its bound
+ */
+void
+lat_sincos_bounded(double lat, double *z)
+{
+  BoundedDouble sla, cla;
+  bd_sincos_deg_by(lat, 0.0, 0.0, true, &sla, &cla);
+  z[0] = sla.v;
+  z[1] = sla.e;
+  z[2] = cla.v;
+  z[3] = cla.e;
+}
+
+/**
+ * @brief Set the bounded unit vector of a longitude in degrees and of a
+ * latitude whose sine and cosine #lat_sincos_bounded set, the vector
+ * #lonlat_vector_bounded sets for the two, with no trigonometry of the
+ * latitude
+ * @param[in] lon Longitude, in degrees
+ * @param[in] z The sine and the cosine of the latitude with their bounds
+ * (#lat_sincos_bounded)
+ * @param[out] v The three coordinates and their bound
+ */
+void
+lonlat_vector_bounded_lat(double lon, const double *z, double *v)
+{
+  BoundedDouble sla = { z[0], z[1] }, cla = { z[2], z[3] }, u[3];
+  bd_unit_vector(sla, cla, fmod(lon, 360.0), true, u);
+  for (int i = 0; i < 3; i++)
+    v[i] = u[i].v;
+  v[3] = fmax(fmax(u[0].e, u[1].e), u[2].e);
+}
+
+/**
+ * @brief The sines and the cosines of a geography point segment, the angle
+ * om between its ends and the haversine of that angle, each with its bound
+ * @details Read by #geogpointsegm_mirror_date and #geog_dwithin_grid_set
+ */
+typedef struct
+{
+  BoundedDouble sa, ca, sb, cb;  /**< Sines and cosines of the end latitudes */
+  BoundedDouble sh, ch, sq, cq;  /**< Of half their difference and sum */
+  BoundedDouble sd, cd;          /**< Of half the difference of longitudes */
+  BoundedDouble hav;             /**< sin^2(om / 2) */
+  BoundedDouble comp;            /**< cos^2(om / 2) */
+  BoundedDouble om;              /**< Angle between the ends */
+  BoundedDouble sinom;           /**< Its sine */
+} GeogArcBounds;
+
+/**
+ * @brief Set the bounded trigonometry of a geography point segment
+ * @details The sines and cosines of the end latitudes, of half their
+ * difference and of half their sum, rounded once, and of half the difference
+ * of the longitudes, held exactly (#two_diff), so that its cosine near 90
+ * degrees, the ends nearly antipodal, keeps its relative accuracy. The
+ * haversine of the angle om between the ends and its complement,
+ * hav = sin^2(om / 2) and 1 - hav = cos^2(om / 2), are each a sum of positive
+ * terms, so that both keep their relative accuracy where om is near 0 or
+ * near 180 degrees
+ * @param[in] lon0,lat0,lon1,lat1 Ends of the segment, in degrees
+ * @param[out] arc Bounded trigonometry
+ */
+static void
+bd_geogsegm_arc(double lon0, double lat0, double lon1, double lat1,
+  GeogArcBounds *arc)
+{
+  double dlat = lat1 - lat0, slat = lat0 + lat1, dlon, dlonlo;
+  two_diff(lon1, lon0, &dlon, &dlonlo);
+  bd_sincos_deg(lat0, 0.0, 0.0, &arc->sa, &arc->ca);
+  bd_sincos_deg(lat1, 0.0, 0.0, &arc->sb, &arc->cb);
+  bd_sincos_deg(dlat / 2.0, 0.0, BD_U * fabs(dlat) / 2.0, &arc->sh, &arc->ch);
+  bd_sincos_deg(slat / 2.0, 0.0, BD_U * fabs(slat) / 2.0, &arc->sq, &arc->cq);
+  bd_sincos_deg(dlon / 2.0, dlonlo / 2.0, 0.0, &arc->sd, &arc->cd);
+  BoundedDouble cacb = bd_mul(arc->ca, arc->cb);
+  arc->hav = bd_add(bd_mul(arc->sh, arc->sh),
+    bd_mul(cacb, bd_mul(arc->sd, arc->sd)));
+  arc->comp = bd_add(bd_mul(arc->sq, arc->sq),
+    bd_mul(cacb, bd_mul(arc->cd, arc->cd)));
+  BoundedDouble rh = bd_sqrt(arc->hav), rc = bd_sqrt(arc->comp);
+  BoundedDouble two = { 2.0, 0.0 };
+  arc->om = bd_mul(two, bd_atan2(rh, rc));
+  arc->sinom = bd_mul(two, bd_mul(rh, rc));
+  return;
+}
+
+/**
+ * @brief The great circles of two geography point segments over one segment
+ * of time, read with bounds, for the exact within distance on the sphere
+ * @details The geodetic twin of the planar DWithinGrid of geo_funcs.c. A
+ * segment moves along the great circle of its ends at a constant angular
+ * speed (#GeogSegmPair): at the fraction f it stands at
+ * P(f) = A cos(om f) + C sin(om f), A the unit vector of its start, B that of
+ * its end, C = (B - cos(om) A) / sin(om); a segment whose ends are one
+ * position stands still at A
+ */
+typedef struct
+{
+  BoundedDouble A[2][3];  /**< Unit vectors of the starts */
+  BoundedDouble C[2][3];  /**< Unit vectors orthogonal to them */
+  BoundedDouble om[2];    /**< Angles the segments sweep */
+  bool rest[2];           /**< True for a segment standing still */
+  BoundedDouble lim2;     /**< Square of the chord of the distance */
+  bool all;               /**< True for a distance of half the circumference
+                               or more, which every position satisfies */
+  double w2;              /**< Bound on |P1'' - P2''|, om1^2 + om2^2 */
+  int64 D;                /**< Duration of the segment in microseconds */
+  const POINT2D *ends[4]; /**< Ends of the two segments, for the precise
+                               tier (#geog_motion_dwithin_at_wide) */
+  double dist;            /**< Distance */
+  double radius;          /**< Radius of the sphere */
+} GeogDWithinGrid;
+
+/**
+ * @brief Set the bounded great circle of one geography point segment
+ * @return False where the ends are antipodal, which states no great circle
+ */
+static bool
+geog_dwithin_grid_circle(GeogDWithinGrid *g, int k, const POINT2D *p0,
+  const POINT2D *p1)
+{
+  GeogArcBounds arc;
+  bd_geogsegm_arc(p0->x, p0->y, p1->x, p1->y, &arc);
+  BoundedDouble *A = g->A[k], *C = g->C[k], B[3];
+  bd_unit_vector(arc.sa, arc.ca, p0->x, false, A);
+  bd_unit_vector(arc.sb, arc.cb, p1->x, false, B);
+  /* The ends are one position, at the same degrees or at a pole */
+  if (lonlat_same_position(p0, p1, false))
+  {
+    const BoundedDouble zero = { 0.0, 0.0 };
+    g->rest[k] = true;
+    g->om[k] = zero;
+    for (int i = 0; i < 3; i++)
+      C[i] = zero;
+    return true;
+  }
+  if (lonlat_same_position(p0, p1, true))
+    return false;
+  g->rest[k] = false;
+  g->om[k] = arc.om;
+  /* cos(om) = cos^2(om / 2) - sin^2(om / 2) */
+  BoundedDouble cosom = bd_sub(arc.comp, arc.hav);
+  for (int i = 0; i < 3; i++)
+    C[i] = bd_div(bd_sub(B[i], bd_mul(cosom, A[i])), arc.sinom);
+  return true;
+}
+
+/**
+ * @brief Set the bounded great circles of two geography point segments and
+ * the chord of a distance on the sphere
+ * @details Two positions of the unit sphere are within the distance d on the
+ * sphere of radius R where their chord is at most 2 sin(d / 2R), the square
+ * of the chord |P1 - P2|^2 = 2 - 2 P1.P2 being a difference of positions that
+ * keeps its relative accuracy for positions near each other, where 1 - P1.P2
+ * cancels
+ * @return False where the ends of a segment are antipodal
+ */
+static bool
+geog_dwithin_grid_set(GeogDWithinGrid *g, const POINT2D *a0,
+  const POINT2D *a1, const POINT2D *b0, const POINT2D *b1, double dist,
+  double radius, int64 D)
+{
+  if (! geog_dwithin_grid_circle(g, 0, a0, a1) ||
+      ! geog_dwithin_grid_circle(g, 1, b0, b1))
+    return false;
+  g->D = D;
+  g->ends[0] = a0; g->ends[1] = a1; g->ends[2] = b0; g->ends[3] = b1;
+  g->dist = dist;
+  g->radius = radius;
+  BoundedDouble d = { dist, 0.0 }, r2 = { 2.0 * radius, 0.0 };
+  BoundedDouble x = bd_div(d, r2);
+  /* d / 2R at pi / 2 or more: the chord of every pair of positions is within
+   * 2 = 2 sin(pi / 2) */
+  g->all = (x.v - x.e >= M_PI_2);
+  BoundedDouble s, c, four = { 4.0, 0.0 };
+  bd_sincos_rad(x, &s, &c);
+  g->lim2 = bd_mul(four, bd_mul(s, s));
+  double w0 = g->om[0].v + g->om[0].e, w1 = g->om[1].v + g->om[1].e;
+  g->w2 = (w0 * w0 + w1 * w1) * (1.0 + 8.0 * DBL_EPSILON);
+  return true;
+}
+
+/**
+ * @brief Set the difference of the positions of the two segments of a grid
+ * at a fraction, and of their derivatives with respect to the fraction
+ */
+static void
+geog_dwithin_grid_diff(const GeogDWithinGrid *g, BoundedDouble f,
+  BoundedDouble *dp, BoundedDouble *dv)
+{
+  BoundedDouble P[2][3], V[2][3];
+  for (int k = 0; k < 2; k++)
+  {
+    if (g->rest[k])
+    {
+      for (int i = 0; i < 3; i++)
+      {
+        P[k][i] = g->A[k][i];
+        V[k][i] = g->om[k];
+      }
+      continue;
+    }
+    BoundedDouble st, ct;
+    bd_sincos_rad(bd_mul(g->om[k], f), &st, &ct);
+    for (int i = 0; i < 3; i++)
+    {
+      P[k][i] = bd_add(bd_mul(g->A[k][i], ct), bd_mul(g->C[k][i], st));
+      V[k][i] = bd_mul(g->om[k], bd_sub(bd_mul(g->C[k][i], ct),
+        bd_mul(g->A[k][i], st)));
+    }
+  }
+  for (int i = 0; i < 3; i++)
+  {
+    dp[i] = bd_sub(P[0][i], P[1][i]);
+    dv[i] = bd_sub(V[0][i], V[1][i]);
+  }
+  return;
+}
+
+/**
+ * @brief Return the fraction of the microsecond @p n of the segment of a grid
+ * with its bound, @p n and the duration being exact doubles
+ */
+static inline BoundedDouble
+geog_dwithin_grid_frac(const GeogDWithinGrid *g, int64 n)
+{
+  BoundedDouble f;
+  f.v = (double) n / (double) g->D;
+  f.e = BD_U * f.v * BD_INFLATE;
+  return f;
+}
+
+/**
+ * @brief Return h = 4 sin^2(d / 2R) - |P1 - P2|^2, not negative where the
+ * positions of the two segments are within the distance, at a fraction
+ */
+static BoundedDouble
+geog_dwithin_grid_h(const GeogDWithinGrid *g, const BoundedDouble *dp)
+{
+  BoundedDouble sq = bd_add(bd_add(bd_mul(dp[0], dp[0]),
+    bd_mul(dp[1], dp[1])), bd_mul(dp[2], dp[2]));
+  return bd_sub(g->lim2, sq);
+}
+
+/**
+ * @brief Return 1 or 0 where the positions of the two segments of a grid are
+ * within the distance at the microsecond @p n, or not, decided exactly, -1
+ * where no precision decides it
+ * @details The geodetic twin of #dwithin_grid_sign of geo_funcs.c: the
+ * bounded doubles first, the precise tier where their bound does not decide
+ * (#geog_motion_dwithin_at_wide)
+ */
+static int
+geog_dwithin_grid_sign(const GeogDWithinGrid *g, int64 n)
+{
+  if (g->all)
+    return 1;
+  BoundedDouble dp[3], dv[3];
+  geog_dwithin_grid_diff(g, geog_dwithin_grid_frac(g, n), dp, dv);
+  BoundedDouble h = geog_dwithin_grid_h(g, dp);
+  if (isfinite(h.v) && isfinite(h.e))
+  {
+    if (h.v - h.e >= 0.0)
+      return 1;
+    if (h.v + h.e < 0.0)
+      return 0;
+  }
+  int w = geog_motion_dwithin_at_wide(g->ends[0], g->ends[1], g->ends[2],
+    g->ends[3], g->dist, g->radius, g->D, n);
+  return (w == 2) ? -1 : w;
+}
+
+/**
+ * @brief Return true where two geography point segments are within a
+ * distance on the sphere at the microsecond @p n of a segment of @p D
+ * microseconds, set in @p result, decided exactly
+ * @details The geodetic twin of #point_motion_dwithin_at_exact. Each segment
+ * moves along the great circle of its ends at a constant angular speed
+ * (#GeogSegmPair); the two are within the distance where the square of the
+ * chord of their positions is at most 4 sin^2(d / 2R), read with the bounds
+ * of the correctly rounded trigonometry of core-math/ (#bd_sincos_deg,
+ * #bd_sincos_rad, #bd_atan2), no position being constructed
+ * @param[in] a0,a1 Ends of the first segment, longitude and latitude
+ * @param[in] b0,b1 Ends of the second segment
+ * @param[in] dist Distance in the units of @p radius, positive
+ * @param[in] radius Radius of the sphere
+ * @param[in] D Duration of the segment in microseconds
+ * @param[in] n Microsecond from the start of the segment
+ * @param[out] result True where the two are within the distance
+ * @return False where an end pair is antipodal or the bound does not decide
+ * @pre `0 < D`, `0 <= n <= D`
+ */
+bool
+geog_motion_dwithin_at_exact(const POINT2D *a0, const POINT2D *a1,
+  const POINT2D *b0, const POINT2D *b1, double dist, double radius, int64 D,
+  int64 n, bool *result)
+{
+  assert(D > 0); assert(0 <= n && n <= D); assert(dist > 0.0);
+  GeogDWithinGrid g;
+  /* A fraction of the segment is read from the microsecond and the duration
+   * as exact doubles, as #geogpointsegm_mirror_date reads one */
+  if (D >= FLOATSEGM_FILTER_MAXD ||
+      ! geog_dwithin_grid_set(&g, a0, a1, b0, b1, dist, radius, D))
+    return false;
+  int sign = geog_dwithin_grid_sign(&g, n);
+  if (sign < 0)
+    return false;
+  *result = (sign == 1);
+  return true;
+}
+
+/* The within sign of two geography point segments at a microsecond, as
+ * #grid_sign_within reads it: not positive where they are within the
+ * distance (#geog_dwithin_grid_sign) */
+static int
+geog_dwithin_within_sign(const void *ctx, int64 n)
+{
+  int s = geog_dwithin_grid_sign((const GeogDWithinGrid *) ctx, n);
+  if (s < 0)
+    return GRID_SIGN_UNDECIDED;
+  return (s == 1) ? 0 : 1;
+}
+
+/**
+ * @brief Add the crossing of the distance between the microseconds @p a and
+ * @p b, where the two are within it or not as @p wa and @p wb state and at
+ * most one crossing lies, dated as every within form dates one
+ * (#grid_sign_within)
+ * @return False where a sign is not decided or @p maxcross crossings are
+ * already held
+ */
+static bool
+geog_dwithin_grid_cross(const GeogDWithinGrid *g, int64 a, int64 b, bool wa,
+  bool wb, int64 *dated, bool *after, int *count, int maxcross)
+{
+  if (wa == wb)
+    return true;
+  if (*count == maxcross)
+    return false;
+  if (! grid_sign_within(g, &geog_dwithin_within_sign, a, b,
+      (double) (a + (b - a) / 2), ! wa, &dated[*count]))
+    return false;
+  after[(*count)++] = wb;
+  return true;
+}
+
+/**
+ * @brief Add the crossings of the distance between the microseconds @p a and
+ * @p b of a grid, at which the two segments are within it or not as @p wa
+ * and @p wb state, in increasing order
+ * @details The function h of #geog_dwithin_grid_h is read at the middle m of
+ * the interval with its bound. With V a bound on |P1' - P2'| over the
+ * interval, |P1' - P2'| at m plus w2 times the half width, and R a bound on
+ * |P1 - P2|, |P1 - P2| at m plus V times the half width, |h'| is at most
+ * 2 R V and |h''| at most 2 (V^2 + R w2): no crossing lies in the interval
+ * where |h(m)| exceeds 2 R V times the half width, and at most one where
+ * |h'(m)| exceeds 2 (V^2 + R w2) times it, which a search on the exact signs
+ * of the microseconds then dates (#geog_dwithin_grid_cross)
+ * @return False where a sign is not decided or more than @p maxcross
+ * crossings are found
+ */
+static bool
+geog_dwithin_grid_walk(const GeogDWithinGrid *g, int64 a, int64 b, bool wa,
+  bool wb, int64 *dated, bool *after, int *count, int maxcross)
+{
+  if (b - a <= 1)
+    return geog_dwithin_grid_cross(g, a, b, wa, wb, dated, after, count,
+      maxcross);
+  int64 m = a + (b - a) / 2;
+  BoundedDouble dp[3], dv[3];
+  geog_dwithin_grid_diff(g, geog_dwithin_grid_frac(g, m), dp, dv);
+  BoundedDouble h = geog_dwithin_grid_h(g, dp);
+  BoundedDouble dh = bd_add(bd_add(bd_mul(dp[0], dv[0]),
+    bd_mul(dp[1], dv[1])), bd_mul(dp[2], dv[2]));
+  double rp = 0.0, rv = 0.0;
+  for (int i = 0; i < 3; i++)
+  {
+    double x = fabs(dp[i].v) + dp[i].e, y = fabs(dv[i].v) + dv[i].e;
+    rp += x * x;
+    rv += y * y;
+  }
+  const double up = 1.0 + 16.0 * DBL_EPSILON;
+  double hw = ((double) Max(m - a, b - m) / (double) g->D) * up;
+  double V = (sqrt(rv) * up + g->w2 * hw) * up;
+  double R = (sqrt(rp) * up + V * hw) * up;
+  if (isfinite(h.v) && isfinite(h.e) && isfinite(R) &&
+      fabs(h.v) - h.e > 2.0 * R * V * hw * up)
+    return true;
+  if (isfinite(dh.v) && isfinite(dh.e) &&
+      2.0 * (fabs(dh.v) - dh.e) > 2.0 * (V * V + R * g->w2) * hw * up)
+  {
+    /* Monotone over the interval: no crossing where the ends agree, else
+     * one */
+    return geog_dwithin_grid_cross(g, a, b, wa, wb, dated, after, count,
+      maxcross);
+  }
+  int sm = geog_dwithin_grid_sign(g, m);
+  if (sm < 0)
+    return false;
+  return geog_dwithin_grid_walk(g, a, m, wa, sm == 1, dated, after, count,
+      maxcross) &&
+    geog_dwithin_grid_walk(g, m, b, sm == 1, wb, dated, after, count,
+      maxcross);
+}
+
+/**
+ * @brief Return the number of crossings of a distance on the sphere by two
+ * geography point segments over a segment of @p D microseconds, each dated
+ * in @p dated by the microsecond from the start of the segment at which the
+ * two are within on its side, the first within for a crossing entering the
+ * distance and the last for one leaving it, with in @p after the value the
+ * two take after it, decided exactly; -1
+ * where an end pair is antipodal, a sign is not decided or more than
+ * @p maxcross crossings are found
+ * @details The geodetic twin of #point_motion_dwithin_period_exact, whose
+ * distance on the sphere is not convex in time, so that the two segments may
+ * come within the distance and leave it several times. The answer at every
+ * microsecond is the exact one (#geog_motion_dwithin_at_exact), so that a
+ * within period holds exactly the whole microseconds at which the two are
+ * within, as #point_motion_dwithin_period_exact states a planar one, and a
+ * touch between two microseconds states no instant (#geog_dwithin_grid_walk)
+ * @param[in] a0,a1 Ends of the first segment, longitude and latitude
+ * @param[in] b0,b1 Ends of the second segment
+ * @param[in] dist Distance in the units of @p radius, positive
+ * @param[in] radius Radius of the sphere
+ * @param[in] D Duration of the segment in microseconds
+ * @param[out] in0 Whether the two are within the distance at the start
+ * @param[out] dated Microseconds dating the crossings, increasing
+ * @param[out] after Values after each crossing
+ * @param[in] maxcross Number of crossings @p dated holds
+ * @pre `0 < D`
+ */
+int
+geog_motion_dwithin_crossings_exact(const POINT2D *a0, const POINT2D *a1,
+  const POINT2D *b0, const POINT2D *b1, double dist, double radius, int64 D,
+  bool *in0, int64 *dated, bool *after, int maxcross)
+{
+  assert(D > 0); assert(dist > 0.0);
+  GeogDWithinGrid g;
+  if (D >= FLOATSEGM_FILTER_MAXD ||
+      ! geog_dwithin_grid_set(&g, a0, a1, b0, b1, dist, radius, D))
+    return -1;
+  int s0 = geog_dwithin_grid_sign(&g, 0), s1 = geog_dwithin_grid_sign(&g, D);
+  if (s0 < 0 || s1 < 0)
+    return -1;
+  *in0 = (s0 == 1);
+  int count = 0;
+  if (! g.all && ! geog_dwithin_grid_walk(&g, 0, D, s0 == 1, s1 == 1, dated,
+      after, &count, maxcross))
+    return -1;
+  return count;
+}
+
+/**
+ * @brief Return true if the microsecond nearest to the instant at which a
+ * geography point segment reaches the angle @p ang from its start is proved,
+ * set in the output argument
+ * @details The segment sweeps the angle om of its arc at a constant angular
+ * speed (#GeogSegmPair), so it reaches the angle at the parameter ang / om,
+ * computed with its error bound (#BoundedDouble). A transcendental offset is
+ * no tie, so the nearest microsecond is proved by #offset_nearest_bounded,
+ * where the bound keeps the offset away from the middle of two microseconds;
+ * elsewhere it is not stated
+ * @param[in] arc Bounded trigonometry of the segment (#bd_geogsegm_arc)
+ * @param[in] ang Angle from the start, with its bound
+ * @param[in] lower,upper Timestamps defining the segment
+ * @param[out] t Microsecond nearest to the instant, set where it is proved,
+ * a bound where the instant belongs to it
+ * @return False where the date is not proved or where it is a bound
+ */
+static bool
+geogpointsegm_angle_date(const GeogArcBounds *arc, BoundedDouble ang,
+  TimestampTz lower, TimestampTz upper, TimestampTz *t)
+{
+  int64 d = upper - lower;
+  if (d >= FLOATSEGM_FILTER_MAXD)
+    return false;
+  BoundedDouble dur = { (double) d, 0.0 };
+  BoundedDouble x = bd_mul(bd_div(ang, arc->om), dur);
+  if (! bd_valid(arc->hav) || ! bd_valid(arc->comp) || ! bd_valid(arc->om) ||
+      ! bd_valid(ang) || ! bd_valid(x))
+    return false;
+  /* The offset lies within x.e of x.v */
+  int64 est;
+  if (! offset_nearest_bounded(x.v, x.e * BD_INFLATE, d, &est))
+    return false;
+  /* An instant whose nearest microsecond is a bound belongs to the bound,
+   * which dates it */
+  *t = lower + est;
+  return (est > 0 && est < d);
+}
+
+/**
+ * @brief Return true if the microsecond nearest to the meeting of a geography
+ * point segment and its mirror across the equator is proved, set in the
+ * output argument
+ * @details The first segment moves along the great circle of its ends A and B
+ * at a constant angular speed (#GeogSegmPair), its mirror at the mirror
+ * position, so the two meet where the first crosses the equator. With sa and
+ * sb the sines of the end latitudes and om the angle between the ends, its
+ * position at the angle t from A along the circle, sin(om - t) A + sin(t) B
+ * over sin(om), is on the equator where
+ * tan t = sin(om) sa / (cos(om) sa - sb), so at the parameter t / om. The
+ * parameter is computed with its error bound from the correctly rounded
+ * trigonometry of core-math/ (#BoundedDouble), om from the haversine of the
+ * ends and its complement, sums of positive terms that keep their relative
+ * accuracy for ends very near each other or nearly antipodal. A transcendental
+ * offset is no tie, so the nearest microsecond is proved by
+ * #offset_nearest_bounded, where the bound keeps the offset away from the
+ * middle of two microseconds; elsewhere it is not stated
+ * @param[in] p Ends: the start and the end of the first segment, then those
+ * of the second
+ * @param[in] lower,upper Timestamps defining the segments
+ * @param[out] t Microsecond nearest to the meeting, set where it is proved,
+ * a bound where the meeting belongs to it
+ * @return False where the date is not proved or where it is a bound
+ */
+static bool
+geogpointsegm_mirror_date(const POINT4D *p, TimestampTz lower,
+  TimestampTz upper, TimestampTz *t)
+{
+  /* The bounded trigonometry of the segment (#bd_geogsegm_arc) */
+  GeogArcBounds arc;
+  bd_geogsegm_arc(p[0].x, p[0].y, p[1].x, p[1].y, &arc);
+  BoundedDouble sa = arc.sa, sh = arc.sh, cq = arc.cq, hav = arc.hav,
+    sinom = arc.sinom;
+  /* cos(om) sa - sb, which cancels where the ends are near each other or
+   * nearly antipodal, in the form that does not: with cos(om) = 1 - 2 hav and
+   * sa - sb = -2 cos(Q / 2) sin(P / 2), P and Q the difference and the sum of
+   * the end latitudes, it is -2 (cq sh + hav sa) for om up to 90 degrees;
+   * with cos(om) = 2 (1 - hav) - 1 and sa + sb = 2 sin(Q / 2) cos(P / 2), it
+   * is 2 ((1 - hav) sa - sq ch) beyond */
+  BoundedDouble half = bd_add(bd_mul(cq, sh), bd_mul(hav, sa));
+  if (hav.v > 0.5)
+    half = bd_sub(bd_mul(arc.sq, arc.ch), bd_mul(arc.comp, sa));
+  BoundedDouble mtwo = { -2.0, 0.0 };
+  BoundedDouble ang = bd_atan2(bd_mul(sinom, sa), bd_mul(mtwo, half));
+  return geogpointsegm_angle_date(&arc, ang, lower, upper, t);
+}
+
+/**
+ * @brief Return true if the microsecond nearest to the meeting of a geography
+ * point segment and its mirror across the plane of a meridian is proved, set
+ * in the output argument
+ * @details The twin of #geogpointsegm_mirror_date across the plane of the
+ * meridian L (#geogpointsegm_meridian_mirrored). The distances of the ends A
+ * and B of the first segment to the plane are a = cos(lat A) sin(lon A - L)
+ * and b = cos(lat B) sin(lon B - L), of opposite signs, each half difference
+ * lon - L the half difference of a pair of mirrored ends, held exactly
+ * (#two_diff). The position at the angle t from A, sin(om - t) A + sin(t) B
+ * over sin(om), is on the plane where
+ * tan t = |a| sin(om) / (|a| cos(om) + |b|), a sum of positive terms where
+ * om is up to 90 degrees, dated as #geogpointsegm_angle_date dates it
+ * @param[in] p Ends: the start and the end of the first segment, then those
+ * of the second
+ * @param[in] lower,upper Timestamps defining the segments
+ * @param[out] t Microsecond nearest to the meeting, set where it is proved,
+ * a bound where the meeting belongs to it
+ * @return False where the date is not proved or where it is a bound
+ */
+static bool
+geogpointsegm_meridian_date(const POINT4D *p, TimestampTz lower,
+  TimestampTz upper, TimestampTz *t)
+{
+  GeogArcBounds arc;
+  bd_geogsegm_arc(p[0].x, p[0].y, p[1].x, p[1].y, &arc);
+  double h0, l0, h1, l1;
+  two_diff(p[0].x, p[2].x, &h0, &l0);
+  two_diff(p[1].x, p[3].x, &h1, &l1);
+  BoundedDouble s0, c0, s1, c1;
+  bd_sincos_deg(h0 / 2.0, l0 / 2.0, 0.0, &s0, &c0);
+  bd_sincos_deg(h1 / 2.0, l1 / 2.0, 0.0, &s1, &c1);
+  BoundedDouble a = bd_mul(arc.ca, s0), b = bd_mul(arc.cb, s1);
+  /* The magnitudes, a and b of opposite signs */
+  a.v = fabs(a.v);
+  b.v = fabs(b.v);
+  BoundedDouble cosom = bd_sub(arc.comp, arc.hav);
+  BoundedDouble ang = bd_atan2(bd_mul(a, arc.sinom),
+    bd_add(bd_mul(a, cosom), b));
+  return geogpointsegm_angle_date(&arc, ang, lower, upper, t);
+}
+
+/**
+ * @brief Return true if two temporal geography point segments meet strictly
+ * inside their period, proved on the doubles of their ends, setting in the
+ * output argument the microsecond nearest to the meeting
+ * @details A geography point segment moves along the great circle of its ends
+ * at a constant angular speed (#GeogSegmPair). Two segments meet where the
+ * inputs prove it: a segment and its reverse meet at the middle of the
+ * period, both standing at the middle of the arc; segments that a half turn
+ * exchanging the ends of each proves to stand at one point at the middle of
+ * the period meet there (#geogpointsegm_middle_meet), on one great circle or
+ * on two; segments on the equator or
+ * on one meridian move linearly in longitude or in latitude
+ * (#geogpointsegm_linear) and meet as two planar points do
+ * (#pointsegm_meet_coord); a segment and its mirror across the equator meet
+ * where the first crosses it (#geogpointsegm_mirrored), at the middle where
+ * the latitudes of its ends are opposite and at an instant that is not dated
+ * otherwise; a segment and its mirror across the plane of a meridian meet
+ * where the first crosses that plane (#geogpointsegm_meridian_mirrored).
+ * Elsewhere a meeting is the coincidence of two angles computed in
+ * floating trigonometry, which no input proves, and none is stated. The
+ * meeting is dated as #tnumbersegm_crossing dates the crossing of one
+ * coordinate that changes sign, a tie going to the even timestamp
  * @param[in] start1,end1 Values defining the first segment
  * @param[in] start2,end2 Values defining the second segment
  * @param[in] lower,upper Timestamps defining the segments
- * @param[out] t1,t2 Timestamps defining the resulting period, may be equal
+ * @param[out] meet True where the segments meet strictly inside the period
+ * @param[out] t Microsecond nearest to the meeting, set where they meet
+ * @return False where the segments meet nowhere strictly inside the period,
+ * where the microsecond nearest to the meeting is a bound, or where the
+ * meeting is not dated
+ */
+static bool
+geogpointsegm_meeting(Datum start1, Datum end1, Datum start2, Datum end2,
+  TimestampTz lower, TimestampTz upper, bool *meet, TimestampTz *t)
+{
+  POINT4D p[4];
+  datum_point4d(start1, &p[0]);
+  datum_point4d(end1, &p[1]);
+  datum_point4d(start2, &p[2]);
+  datum_point4d(end2, &p[3]);
+  bool hasz = FLAGS_GET_Z(DatumGetGserializedP(start1)->gflags);
+  *meet = false;
+  if (geogpointsegm_reversed(p, hasz))
+  {
+    *meet = true;
+    return tnumbersegm_crossing(0.0, 1.0, 1.0, 0.0, lower, upper, t);
+  }
+  /* Two segments that a half turn proves to stand at one point at the middle
+   * of the period meet there (#geogpointsegm_middle_meet) */
+  if (geogpointsegm_middle_meet(p, hasz))
+  {
+    *meet = true;
+    return tnumbersegm_crossing(0.0, 1.0, 1.0, 0.0, lower, upper, t);
+  }
+  /* A segment and its mirror across the equator meet where the first crosses
+   * it. A first segment whose end latitude is the opposite of its start one
+   * crosses it at its middle, the rotation by a half turn about the axis
+   * through the point of the equator at the middle longitude exchanging its
+   * ends; a pair on one meridian moves linearly in latitude and is dated
+   * below; elsewhere the instant is dated where its bound proves it
+   * (#geogpointsegm_mirror_date) */
+  if (geogpointsegm_mirrored(p, hasz) && p[1].x != p[0].x)
+  {
+    *meet = true;
+    if (p[1].y == - p[0].y)
+      return tnumbersegm_crossing(0.0, 1.0, 1.0, 0.0, lower, upper, t);
+    return geogpointsegm_mirror_date(p, lower, upper, t);
+  }
+  /* A segment and its mirror across the plane of a meridian meet where the
+   * first crosses the plane (#geogpointsegm_meridian_mirrored) */
+  if (geogpointsegm_meridian_mirrored(p, hasz))
+  {
+    *meet = true;
+    return geogpointsegm_meridian_date(p, lower, upper, t);
+  }
+  double s1[2], e1[2], s2[2], e2[2];
+  int n = geogpointsegm_linear(p, hasz, s1, e1, s2, e2);
+  int k = (n > 0) ? pointsegm_meet_coord(s1, e1, s2, e2, n) : -1;
+  if (k < 0)
+    return false;
+  *meet = true;
+  return tnumbersegm_crossing(s1[k], e1[k], s2[k], e2[k], lower, upper, t);
+}
+
+/**
+ * @brief Return true if two temporal geography point segments meet strictly
+ * inside their period, proved on the doubles of their ends
+ * (#geogpointsegm_meeting)
+ * @param[in] start1,end1 Values defining the first segment
+ * @param[in] start2,end2 Values defining the second segment
+ * @param[in] lower,upper Timestamps defining the segments
+ */
+bool
+tgeogpointsegm_meet(Datum start1, Datum end1, Datum start2, Datum end2,
+  TimestampTz lower, TimestampTz upper)
+{
+  bool meet;
+  TimestampTz t;
+  geogpointsegm_meeting(start1, end1, start2, end2, lower, upper, &meet, &t);
+  return meet;
+}
+
+/**
+ * @brief Return true if two temporal geography point segments meet strictly
+ * inside their period, dated in the output argument by the microsecond
+ * nearest to the meeting (#geogpointsegm_meeting)
+ * @param[in] start1,end1 Values defining the first segment
+ * @param[in] start2,end2 Values defining the second segment
+ * @param[in] lower,upper Timestamps defining the segments
+ * @param[out] t Microsecond nearest to the meeting, a tie going to the even
+ * timestamp
+ * @return False where the segments do not meet inside the period or where
+ * the microsecond nearest to the meeting is a bound
+ */
+bool
+tgeogpointsegm_crossing(Datum start1, Datum end1, Datum start2, Datum end2,
+  TimestampTz lower, TimestampTz upper, TimestampTz *t)
+{
+  assert(lower < upper); assert(t);
+  bool meet;
+  return geogpointsegm_meeting(start1, end1, start2, end2, lower, upper,
+    &meet, t);
+}
+
+/**
+ * @brief Return 1 if two temporal geography point segments intersect at the
+ * instant in the output timestamps, return 0 otherwise
+ * @details The meeting is proved on the doubles of the ends and dated by the
+ * microsecond nearest to it (#tgeogpointsegm_crossing)
+ * @param[in] start1,end1 Values defining the first segment
+ * @param[in] start2,end2 Values defining the second segment
+ * @param[in] lower,upper Timestamps defining the segments
+ * @param[out] t1,t2 Timestamps defining the resulting period, equal
  */
 int
 tgeogpointsegm_intersection(Datum start1, Datum end1, Datum start2, Datum end2,
   TimestampTz lower, TimestampTz upper, TimestampTz *t1, TimestampTz *t2)
 {
-  return tgeogpointsegm_distance_turnpt(start1, end1, start2, end2,
-    (Datum) 0.0, lower, upper, t1, t2);
+  assert(t1); assert(t2);
+  if (! tgeogpointsegm_crossing(start1, end1, start2, end2, lower, upper, t1))
+    return 0;
+  *t2 = *t1;
+  return 1;
 }
 
 /*****************************************************************************
@@ -528,45 +2031,63 @@ tgeogpointsegm_intersection(Datum start1, Datum end1, Datum start2, Datum end2,
 /**
  * @brief Return true if the three values are collinear
  * @details A planar point interpolates its coordinates linearly, so each of
- * them is collinear exactly as #float_collinear decides it. A geodetic point
- * interpolates its longitude and latitude along the great circle through the
- * other two, a point the engine CONSTRUCTS and rounds, so the middle point is
- * on the path where it lies within the rounding of that construction of it
- * (#coordinate_tolerance). A constructed middle point, the point at which a
- * restriction splits a segment, is rounded as well and lies within that
- * rounding of the interpolated point. The Z coordinate interpolates linearly
- * and is collinear as #float_collinear decides it
+ * them is collinear exactly as #float_collinear decides it. A geography point
+ * moves along the great circle of its neighbours at a constant angular speed
+ * (#GeogSegmPair), and the middle point is on that path where the doubles
+ * prove it: on the equator, the longitudes of the three within less than 180
+ * degrees of each other, the longitude moves linearly; on one meridian away
+ * from the poles, the latitude does; and at the middle of the period, a
+ * segment that a half turn exchanging its ends proves to stand at one point
+ * there (#geogpointsegm_middle) stands at the middle point where that is the
+ * point. Elsewhere the middle point is a point no input proves on the path,
+ * and it is kept. The Z coordinate interpolates linearly and is collinear as
+ * #float_collinear decides it
  * @param[in] value1,value2,value3 Values
  * @param[in] t1,t2,t3 Timestamps of the values, in increasing order
  * @param[in] hasz True if the points have Z coordinates
  * @param[in] geodetic True for geography, false for geometry
- * @param[in] constructed True when the middle value is constructed, false
- * when the three values are input values
  */
 bool
 geopoint_collinear(Datum value1, Datum value2, Datum value3,
-  TimestampTz t1, TimestampTz t2, TimestampTz t3, bool hasz, bool geodetic,
-  bool constructed)
+  TimestampTz t1, TimestampTz t2, TimestampTz t3, bool hasz, bool geodetic)
 {
   POINT4D p1, p2, p3;
   datum_point4d(value1, &p1);
   datum_point4d(value2, &p2);
   datum_point4d(value3, &p3);
-  if (hasz && ! float_collinear(p1.z, p2.z, p3.z, t1, t2, t3, constructed))
+  if (hasz && ! float_collinear(p1.z, p2.z, p3.z, t1, t2, t3))
     return false;
-  if (! geodetic && ! constructed)
-    return float_collinear(p1.x, p2.x, p3.x, t1, t2, t3, false) &&
-      float_collinear(p1.y, p2.y, p3.y, t1, t2, t3, false);
-  POINT4D p;
-  double ratio = (double) (t2 - t1) / (double) (t3 - t1);
-  if (geodetic)
-    interpolate_point4d_spheroid(&p1, &p3, &p, NULL, ratio);
-  else
-    interpolate_point4d(&p1, &p3, &p, ratio);
-  double maxcoord = Max(Max(fabs(p1.x), fabs(p1.y)),
-    Max(fabs(p3.x), fabs(p3.y)));
-  return (hypot(p2.x - p.x, p2.y - p.y) <= coordinate_tolerance(maxcoord,
-    Max(fabs(p2.x), fabs(p2.y))));
+  if (! geodetic)
+    return float_collinear(p1.x, p2.x, p3.x, t1, t2, t3) &&
+      float_collinear(p1.y, p2.y, p3.y, t1, t2, t3);
+  /* On the equator the longitude moves linearly */
+  if (p1.y == 0.0 && p2.y == 0.0 && p3.y == 0.0 &&
+      Max(p1.x, Max(p2.x, p3.x)) - Min(p1.x, Min(p2.x, p3.x)) < 180.0)
+    return float_collinear(p1.x, p2.x, p3.x, t1, t2, t3);
+  /* On one meridian away from the poles the latitude moves linearly */
+  if (p1.x == p2.x && p2.x == p3.x && fabs(p1.y) < 90.0 &&
+      fabs(p2.y) < 90.0 && fabs(p3.y) < 90.0)
+    return float_collinear(p1.y, p2.y, p3.y, t1, t2, t3);
+  /* At the middle of the period, the middle a half turn proves */
+  if (t2 - t1 != t3 - t2)
+    return false;
+  double twice[3];
+  int k = geogpointsegm_middle(&p1, &p3, twice);
+  if (k == 2 || k == 3)
+    return p2.y == (k == 2 ? 90.0 : -90.0);
+  if (k != 1 || p2.y != 0.0 || fabs(p2.x) > 180.0)
+    return false;
+  /* Twice the longitude of the middle against twice that of the point, which
+   * lie within [-360, 720] and name one point where they differ by 0, 720 or
+   * -720 */
+  for (int j = -1; j <= 1; j++)
+  {
+    const double sum[5] = { twice[0], twice[1], twice[2], - 2.0 * p2.x,
+      720.0 * j };
+    if (double_sum_zero(sum, 5))
+      return true;
+  }
+  return false;
 }
 
 /*****************************************************************************
@@ -765,8 +2286,10 @@ tpointseq_linear_trajectory(const TSequence *seq, bool unary_union)
   {
     GSERIALIZED *gs =
       DatumGetGserializedP(tinstant_value_p(TSEQUENCE_INST_N(seq, i)));
-    /* If linear interpolation, remove two equal consecutive points */
-    if (unary_union || ! geopoint_same(gs, points[npoints - 1]))
+    /* Two consecutive equal points are one vertex of the path. Points are
+     * compared exactly: two positions apart by any distance are two vertices,
+     * so the length of the path is the length the positions traverse */
+    if (unary_union || ! geopoint_eq(gs, points[npoints - 1]))
       points[npoints++] = gs;
   }
   GSERIALIZED *res = geopointarr_make_trajectory(points, npoints, LINEAR);
@@ -1930,7 +3453,7 @@ tpoint_mvt(const Temporal *tpoint, const STBox *box, uint32_t extent,
   Temporal *tpoint1 = tpoint_remove_repeated_points(tpoint, res, 2);
 
   /* Euclidean (not synchronized) distance, i.e., parameter set to false */
-  Temporal *tpoint2 = temporal_simplify_dp(tpoint1, res, false);
+  Temporal *tpoint2 = temporal_douglas_peucker_simplify(tpoint1, res, false);
   pfree(tpoint1);
 
   /* Transform into tile coordinate space */
@@ -2063,6 +3586,13 @@ tpointseq_decouple(const TSequence *seq, int64 **timesarr, int *count)
 /**
  * @brief Decouple the points and the timestamptz values of a temporal point
  * sequence set
+ * @details A vector tile cannot encode a geometry collection. As PostGIS
+ * `ST_AsMVTGeom` keeps the components of the highest dimension of a
+ * collection (`lwgeom_to_basic_type` in its `mvt.c`), the result is a line
+ * or a multiline composed of the sequences with more than one instant, each
+ * one decoupled by #tpointseq_decouple_iter, when the interpolation is linear
+ * and there is such a sequence, and a multipoint composed of every instant
+ * otherwise
  * @param[in] ss Temporal point
  * @param[out] timesarr Array of timestamps encoded in Unix epoch
  * @param[out] count Number of elements in the output array
@@ -2078,31 +3608,58 @@ tpointseqset_decouple(const TSequenceSet *ss, int64 **timesarr, int *count)
     return tpointseq_decouple(TSEQUENCESET_SEQ_N(ss, 0), timesarr, count);
 
   /* General case */
-  uint32_t colltype = 0;
-  LWGEOM **geoms = palloc(sizeof(LWGEOM *) * ss->count);
+  bool lines = false;
+  if (MEOS_FLAGS_LINEAR_INTERP(ss->flags))
+  {
+    for (int i = 0; i < ss->count; i++)
+    {
+      if (TSEQUENCESET_SEQ_N(ss, i)->count > 1)
+      {
+        lines = true;
+        break;
+      }
+    }
+  }
+  LWGEOM **geoms = palloc(sizeof(LWGEOM *) * ss->totalcount);
   int64 *times = palloc(sizeof(int64) * ss->totalcount);
-  int ntimes = 0;
+  int ngeoms = 0, ntimes = 0;
   for (int i = 0; i < ss->count; i++)
   {
     const TSequence *seq = TSEQUENCESET_SEQ_N(ss, i);
-    geoms[i] = tpointseq_decouple_iter(seq, &times[ntimes]);
-    ntimes += seq->count;
-    /* If output type not initialized make geom type as output type */
-    if (! colltype)
-      colltype = lwtype_get_collectiontype(geoms[i]->type);
-    /* If geom type is not compatible with current output type
-     * make output type a collection */
-    else if (colltype != COLLECTIONTYPE &&
-      lwtype_get_collectiontype(geoms[i]->type) != colltype)
-      colltype = COLLECTIONTYPE;
+    if (lines)
+    {
+      /* An instant beside the lines has a lower dimension */
+      if (seq->count == 1)
+        continue;
+      geoms[ngeoms++] = tpointseq_decouple_iter(seq, &times[ntimes]);
+      ntimes += seq->count;
+    }
+    else
+    {
+      for (int j = 0; j < seq->count; j++)
+      {
+        const TInstant *inst = TSEQUENCE_INST_N(seq, j);
+        geoms[ngeoms++] = lwgeom_from_gserialized(
+          DatumGetGserializedP(tinstant_value_p(inst)));
+        times[ntimes++] = timestamptz_unix_seconds(inst->t);
+      }
+    }
   }
-  LWGEOM *coll = (LWGEOM *) lwcollection_construct((uint8_t) colltype,
-    geoms[0]->srid, NULL, (uint32_t) ss->count, geoms);
-  GSERIALIZED *result = geo_serialize(coll);
+  LWGEOM *geom;
+  if (ngeoms == 1)
+  {
+    geom = geoms[0];
+    pfree(geoms);
+  }
+  else
+    /* The collection takes the ownership of the array and its elements */
+    geom = (LWGEOM *) lwcollection_construct(
+      lines ? MULTILINETYPE : MULTIPOINTTYPE, geoms[0]->srid, NULL,
+      (uint32_t) ngeoms, geoms);
+  GSERIALIZED *result = geo_serialize(geom);
   *timesarr = times;
-  *count = ss->totalcount;
-  /* We cannot lwgeom_free(geoms[i]) or pfree(geoms) */
-  lwgeom_free(coll);
+  *count = ntimes;
+  lwgeom_free(geom);
   return result;
 }
 
@@ -2152,9 +3709,12 @@ GSERIALIZED *
 tpoint_as_mvtgeom(const Temporal *temp, const STBox *bounds, int32_t extent,
   int32_t buffer, bool clip_geom, int64 **timesarr, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
   VALIDATE_TPOINT(temp, NULL); VALIDATE_NOT_NULL(bounds, NULL);
-  VALIDATE_NOT_NULL(timesarr, NULL); VALIDATE_NOT_NULL(count, NULL);
+  VALIDATE_NOT_NULL(timesarr, NULL);
   if (bounds->xmax - bounds->xmin <= 0 || bounds->ymax - bounds->ymin <= 0)
   {
     meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
@@ -2600,18 +4160,17 @@ datum_geog_azimuth(Datum geog1, Datum geog2)
 {
   const GSERIALIZED *g1 = DatumGetGserializedP(geog1);
   const GSERIALIZED *g2 = DatumGetGserializedP(geog2);
-  /* Deserializing ALLOCATES, and the two points are read here and held
-   * nowhere else, so this function releases them. The planar twin above
-   * reads its points straight out of the datum and has nothing to release */
-  LWGEOM *geom1 = lwgeom_from_gserialized(g1);
-  LWGEOM *geom2 = lwgeom_from_gserialized(g2);
+  /* The two points are read in place on their serialized form, as the planar
+   * twin above reads them, through views the kernel reads its coordinates
+   * from (#gs_lwpoint_view) */
+  POINTARRAY pa1, pa2;
+  LWPOINT p1, p2;
+  gs_lwpoint_view(&p1, &pa1, g1);
+  gs_lwpoint_view(&p2, &pa2, g2);
 
   SPHEROID s;
   spheroid_init(&s, WGS84_MAJOR_AXIS, WGS84_MINOR_AXIS);
-  double result = lwgeom_azumith_spheroid(lwgeom_as_lwpoint(geom1),
-    lwgeom_as_lwpoint(geom2), &s);
-  lwgeom_free(geom1); lwgeom_free(geom2);
-  return Float8GetDatum(result);
+  return Float8GetDatum(lwgeom_azumith_spheroid(&p1, &p2, &s));
 }
 
 /**
@@ -2952,15 +4511,19 @@ geo_bearing_fn(int16 flags)
  * @param[in] start,end Values defining the segment
  * @param[in] point Geometric/geography point to locate
  * @param[in] lower,upper Timestampts defining the segment
- * @param[out] t1,t2 Timestamps defining the resulting period, may be equal
+ * @param[out] tps Array of the instants found
+ * @param[out] values Values of the function at the instants, which this
+ * function does not write, NULL
+ * @param[in] cap Number of instants @p tps holds
  * @pre The segment is not constant and has linear interpolation
- * @post As there is a single turning point, `t2` is set to `t1`
  */
 static int
 tpoint_geo_bearing_turnpt(Datum start, Datum end, Datum point,
-  TimestampTz lower, TimestampTz upper, TimestampTz *t1, TimestampTz *t2)
+  TimestampTz lower, TimestampTz upper, TimestampTz *tps, Datum *values UNUSED,
+  int cap UNUSED)
 {
-  assert(lower < upper); assert(t1); assert(t2);
+  assert(! values);
+  assert(lower < upper); assert(tps); assert(cap >= 2);
   const POINT2D *p1 = DATUM_POINT2D_P(start);
   const POINT2D *p2 = DATUM_POINT2D_P(end);
   const POINT2D *p = DATUM_POINT2D_P(point);
@@ -2999,11 +4562,11 @@ tpoint_geo_bearing_turnpt(Datum start, Datum end, Datum point,
       return 0;
   }
   long double duration = (long double) (upper - lower);
-  *t1 = *t2 = lower + (TimestampTz) (duration * fraction);
+  tps[0] = lower + (TimestampTz) (duration * fraction);
   /* Compute the projected value only for geometries */
   if (! geodetic)
     proj = tsegment_value_at_timestamptz(start, end, T_TGEOMPOINT,
-      lower, upper, *t1);
+      lower, upper, tps[0]);
   q = DATUM_POINT2D_P(proj);
   /* We add a turning point only if p is to the North of q */
   int result = MEOS_FP_GE(p->y, q->y) ? 1 : 0;
@@ -3019,18 +4582,21 @@ tpoint_geo_bearing_turnpt(Datum start, Datum end, Datum point,
  * @param[in] start2,end2 Values defining the second segment
  * @param[in] param Additional parameter
  * @param[in] lower,upper Timestamps defining the segments
- * @param[out] t1,t2 Timestamps defining the resulting period, may be equal
+ * @param[out] tps Array of the instants found
+ * @param[out] values Values of the function at the instants, which this
+ * function does not write, NULL
+ * @param[in] cap Number of instants @p tps holds
  * @pre The segments are not both constants and are both linear
- * @post As there is a single turning point, `t2` is set to `t1`
  * @note This function is currently not available for two temporal geographic
  * points
  */
 static int
 tpointsegm_bearing_turnpt(Datum start1, Datum end1, Datum start2,
   Datum end2, Datum param UNUSED, TimestampTz lower, TimestampTz upper,
-  TimestampTz *t1, TimestampTz *t2)
+  TimestampTz *tps, Datum *values UNUSED, int cap UNUSED)
 {
-  assert(lower < upper); assert(t1); assert(t2);
+  assert(! values);
+  assert(lower < upper); assert(tps); assert(cap >= 2);
   assert(! FLAGS_GET_GEODETIC(DatumGetGserializedP(start1)->gflags));
   const POINT2D *sp1 = DATUM_POINT2D_P(start1);
   const POINT2D *ep1 = DATUM_POINT2D_P(end1);
@@ -3049,11 +4615,11 @@ tpointsegm_bearing_turnpt(Datum start1, Datum end1, Datum start2,
     return 0;
 
   long double duration = (long double) (upper - lower);
-  *t1 = *t2 = lower + (TimestampTz) (duration * fraction);
+  tps[0] = lower + (TimestampTz) (duration * fraction);
   Datum v1 = tsegment_value_at_timestamptz(start1, end1, T_TGEOMPOINT,
-    lower, upper, *t1);
+    lower, upper, tps[0]);
   Datum v2 = tsegment_value_at_timestamptz(start2, end2, T_TGEOMPOINT,
-    lower, upper, *t1);
+    lower, upper, tps[0]);
   /* We add a turning point only if the second point is to the North of the
    * first, where the bearing passes through 0 */
   int result = MEOS_FP_GE(DATUM_POINT2D_P(v2)->y, DATUM_POINT2D_P(v1)->y) ?
@@ -3077,6 +4643,7 @@ bearing_point_point(const GSERIALIZED *gs1, const GSERIALIZED *gs2,
   double *result)
 {
   /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(result, false);
   if (! ensure_valid_geo_geo(gs1, gs2) ||
       ! ensure_point_type(gs1) || ! ensure_point_type(gs2) ||
       ! ensure_has_not_Z_geo(gs1) || ! ensure_has_not_Z_geo(gs2) ||
@@ -3921,8 +5488,11 @@ tpointseqset_make_simple(const TSequenceSet *ss, int *count)
 Temporal **
 tpoint_make_simple(const Temporal *temp, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_TPOINT(temp, NULL); VALIDATE_NOT_NULL(count, NULL);
+  VALIDATE_TPOINT(temp, NULL);
 
   assert(temptype_subtype(temp->subtype));
   switch (temp->subtype)

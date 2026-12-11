@@ -75,6 +75,25 @@ Trgeometry_traversed_area(PG_FUNCTION_ARGS)
   PG_RETURN_POINTER(result);
 }
 
+PGDLLEXPORT Datum Trgeometry_space_time_volume(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Trgeometry_space_time_volume);
+/**
+ * @ingroup mobilitydb_rgeo_accessor
+ * @brief Return the space-time volume of a temporal rigid geometry, the
+ * integral of the area of its body over its time
+ * @sqlfn spaceTimeVolume()
+ */
+Datum
+Trgeometry_space_time_volume(PG_FUNCTION_ARGS)
+{
+  Temporal *temp = PG_GETARG_TEMPORAL_P(0);
+  double result = trgeometry_space_time_volume(temp);
+  PG_FREE_IF_COPY(temp, 0);
+  if (result == DBL_MAX)
+    PG_RETURN_NULL();
+  PG_RETURN_FLOAT8(result);
+}
+
 /*****************************************************************************
  * Restriction functions
  *****************************************************************************/
@@ -241,8 +260,8 @@ PGDLLEXPORT Datum Trgeometry_length(PG_FUNCTION_ARGS);
 PG_FUNCTION_INFO_V1(Trgeometry_length);
 /**
  * @ingroup mobilitydb_rgeo_accessor
- * @brief Return the length traversed by the centroid of a temporal rigid
- * geometry
+ * @brief Return the length traversed by the position of the pose of a
+ * temporal rigid geometry
  * @sqlfn length()
  * @altsqlfn geoLength()
  */
@@ -261,8 +280,8 @@ PGDLLEXPORT Datum Trgeometry_cumulative_length(PG_FUNCTION_ARGS);
 PG_FUNCTION_INFO_V1(Trgeometry_cumulative_length);
 /**
  * @ingroup mobilitydb_rgeo_accessor
- * @brief Return the cumulative length traversed by the centroid of a temporal
- * rigid geometry
+ * @brief Return the cumulative length traversed by the position of the pose
+ * of a temporal rigid geometry
  * @sqlfn cumulativeLength()
  * @altsqlfn geoCumulativeLength()
  */
@@ -279,7 +298,8 @@ PGDLLEXPORT Datum Trgeometry_speed(PG_FUNCTION_ARGS);
 PG_FUNCTION_INFO_V1(Trgeometry_speed);
 /**
  * @ingroup mobilitydb_rgeo_accessor
- * @brief Return the speed of the centroid of a temporal rigid geometry
+ * @brief Return the speed of the position of the pose of a temporal rigid
+ * geometry
  * @sqlfn speed()
  */
 Datum
@@ -316,8 +336,8 @@ PGDLLEXPORT Datum Trgeometry_twcentroid(PG_FUNCTION_ARGS);
 PG_FUNCTION_INFO_V1(Trgeometry_twcentroid);
 /**
  * @ingroup mobilitydb_rgeo_accessor
- * @brief Return the time-weighted centroid of the centroid trajectory of a
- * temporal rigid geometry
+ * @brief Return the time-weighted centroid of the trajectory of the position
+ * of the pose of a temporal rigid geometry
  * @sqlfn twCentroid()
  */
 Datum

@@ -25,61 +25,13 @@
 # PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 #
 
-# The loader uses \i with an absolute path to bring in the
-# create_test_tables_tpcpoint.sql function definition (which is not
-# part of the mobilitydb_datagen extension — only the random_* helpers
-# are).  configure_file expands @CMAKE_SOURCE_DIR@.
-configure_file(
-  data/load_pointcloud.sql.in
-  ${CMAKE_CURRENT_BINARY_DIR}/data/load_pointcloud.sql
-  @ONLY)
-
-add_test(
-  NAME load_pointcloud_tables
-  WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
-  COMMAND ${CMAKE_COMMAND} -D TEST_OPER=run_passfail
-    -D TEST_NAME=load_pointcloud_tables -D TEST_FILE=${CMAKE_CURRENT_BINARY_DIR}/data/load_pointcloud.sql
-    -P ${CMAKE_BINARY_DIR}/mobilitydb/test/scripts/test.cmake
-)
-
-set_tests_properties(load_pointcloud_tables PROPERTIES
-  DEPENDS test_setup
-  FIXTURES_SETUP DBPOINTCLOUD
-  FIXTURES_REQUIRED "DB;DBGEO;DBPOINT")
-
-file(GLOB testfiles "queries/*.sql")
-list(SORT testfiles)
-
-# Tests whose expected output is stale relative to the current behaviour
-# of the underlying functions. Re-enable once the expected output is
-# regenerated.
-set(SKIP_TESTS
-)
-
-foreach(file ${testfiles})
-  get_filename_component(TESTNAME ${file} NAME_WE)
-  set(DOTEST TRUE)
-  if(${TESTNAME} MATCHES "_pg([0-9]+)")
-    if(${POSTGRESQL_VERSION_MAJOR} LESS ${CMAKE_MATCH_1})
-      message("Disabling test ${TESTNAME}")
-      set(DOTEST FALSE)
-    endif()
-  endif()
-  list(FIND SKIP_TESTS ${TESTNAME} _skip_idx)
-  if(NOT _skip_idx EQUAL -1)
-    message("Disabling test ${TESTNAME}: in SKIP_TESTS")
-    set(DOTEST FALSE)
-  endif()
-  if(DOTEST)
-    add_test(
-      NAME ${TESTNAME}
-      WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
-      COMMAND ${CMAKE_COMMAND} -D TEST_OPER=run_compare
-        -D TEST_NAME=${TESTNAME} -D TEST_FILE=${file}
-        -P ${CMAKE_BINARY_DIR}/mobilitydb/test/scripts/test.cmake
-      )
-    set_tests_properties(${TESTNAME} PROPERTIES
-      FIXTURES_REQUIRED "DB;DBGEO;DBPOINT;DBPOINTCLOUD"
-      RESOURCE_LOCK DBLOCK)
-  endif()
-endforeach()
+# These tests register and remove point cloud schemas in the catalog of
+# pgPointCloud, which the other point cloud tests read
+mobilitydb_add_tests(SETUP load_pointcloud
+  ALONE
+    399_pointcloud_schemas 400_pcpoint_tbl 410_tpcbox 410_tpcbox_tbl
+    415_tpc_typmod 420_tpcpoint 421_tpcpoint_mfjson 430_tpcpatch
+    431_tpcpatch_cmp 432_tpcpatch_mfjson 438_tpc_distance
+    443_tpcpoint_spatialrels 444_tpcpoint_tempspatialrels
+    448_tpcpatch_tempspatialrels 449_tpcpatch_spatialrels
+    451_pointcloud_transform)

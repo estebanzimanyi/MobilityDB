@@ -44,6 +44,7 @@
 #include <common/hashfn.h>
 #include <common/int.h>
 #include "port/pg_bitutils.h"
+#include <utils/date.h>
 #include <utils/float.h>
 #include <utils/timestamp.h>
 /* MEOS */
@@ -56,6 +57,8 @@
 #include "temporal/type_parser.h"
 #include "temporal/type_inout.h"
 #include "temporal/type_util.h"
+#include "temporal/bbox_index.h"
+#include "temporal/span_index.h"
 
 #include <utils/jsonb.h>
 #include <utils/numeric.h>
@@ -205,10 +208,10 @@ span_lower_cmp(const Span *s1, const Span *s2)
     return 0;
   else if (s1->lower_inc)
     /* first is inclusive and second is exclusive */
-    return 1;
+    return -1;
   else
     /* first is exclusive and second is inclusive */
-    return -1;
+    return 1;
 }
 
 /**
@@ -543,6 +546,30 @@ tstzspan_in(const char *str)
  *****************************************************************************/
 
 /**
+ * @brief Ensure that a value entering a span is finite
+ * @details A float, a timestamp and a date bound are finite, as
+ * #ensure_finite, #ensure_finite_timestamptz and #ensure_finite_date state;
+ * the values of the other base types have no infinity
+ * @param[in] value Value
+ * @param[in] basetype Type of the value
+ */
+bool
+ensure_finite_span_value(Datum value, MeosType basetype)
+{
+  switch (basetype)
+  {
+    case T_FLOAT8:
+      return ensure_finite(DatumGetFloat8(value));
+    case T_TIMESTAMPTZ:
+      return ensure_finite_timestamptz(DatumGetTimestampTz(value));
+    case T_DATE:
+      return ensure_finite_date(DatumGetDateADT(value));
+    default:
+      return true;
+  }
+}
+
+/**
  * @ingroup meos_internal_setspan_constructor
  * @brief Return a span from the bounds
  * @param[in] lower,upper Bounds
@@ -556,6 +583,11 @@ span_make(Datum lower, Datum upper, bool lower_inc, bool upper_inc,
   /* Ensure that a float bound is finite */
   if (basetype == T_FLOAT8 && (! ensure_finite(DatumGetFloat8(lower)) ||
       ! ensure_finite(DatumGetFloat8(upper))))
+    return NULL;
+  /* Ensure that a timestamp or a date bound is finite */
+  if ((basetype == T_TIMESTAMPTZ || basetype == T_DATE) &&
+      (! ensure_finite_span_value(lower, basetype) ||
+       ! ensure_finite_span_value(upper, basetype)))
     return NULL;
   /* The span is zero-filled so that a span #span_set refuses to fill keeps
    * no span type */
@@ -730,6 +762,9 @@ floatspan_make(double lower, double upper, bool lower_inc, bool upper_inc)
 Span *
 datespan_make(DateADT lower, DateADT upper, bool lower_inc, bool upper_inc)
 {
+  /* Ensure that the bounds are finite */
+  if (! ensure_finite_date(lower) || ! ensure_finite_date(upper))
+    return NULL;
   /* The span is zero-filled so that a span #span_set refuses to fill keeps
    * no span type */
   Span *s = palloc0(sizeof(Span));
@@ -753,6 +788,9 @@ Span *
 tstzspan_make(TimestampTz lower, TimestampTz upper, bool lower_inc,
   bool upper_inc)
 {
+  /* Ensure that the bounds are finite */
+  if (! ensure_finite_timestamptz(lower) || ! ensure_finite_timestamptz(upper))
+    return NULL;
   /* The span is zero-filled so that a span #span_set refuses to fill keeps
    * no span type */
   Span *s = palloc0(sizeof(Span));
@@ -795,6 +833,8 @@ value_set_span(Datum value, MeosType basetype, Span *s)
 Span *
 value_span(Datum value, MeosType basetype)
 {
+  if (! ensure_finite_span_value(value, basetype))
+    return NULL;
   Span *result = palloc(sizeof(Span));
   value_set_span(value, basetype, result);
   return result;
@@ -1192,6 +1232,8 @@ float_to_span(double d)
 Span *
 date_to_span(DateADT d)
 {
+  if (! ensure_finite_date(d))
+    return NULL;
   Span *result = palloc(sizeof(Span));
   /* Account for canonicalized spans */
   span_set(DateADTGetDatum(d), DateADTGetDatum(d + 1), true, false, T_DATE,
@@ -1208,6 +1250,8 @@ date_to_span(DateADT d)
 Span *
 timestamptz_to_span(TimestampTz t)
 {
+  if (! ensure_finite_timestamptz(t))
+    return NULL;
   Span *result = palloc(sizeof(Span));
   span_set(TimestampTzGetDatum(t), TimestampTzGetDatum(t), true, true,
     T_TIMESTAMPTZ, T_TSTZSPAN, result);
@@ -1915,6 +1959,29 @@ numspan_delta_scale_iter(Span *s, Datum origin, Datum delta, bool hasdelta,
 }
 
 /**
+ * @brief Return true if the timestamps between two bounds hold a microsecond
+ * @details The first and last whole microseconds are set in the output
+ * arguments: a bound is a whole microsecond, and an exclusive one is moved a
+ * microsecond inward
+ * @param[in] lower,upper Bounds
+ * @param[in] lower_inc,upper_inc True when the bounds are inclusive
+ * @param[out] first,last First and last whole microseconds, the first after
+ * the last where the bounds hold none; either may be NULL
+ */
+bool
+tstz_bounds_whole_us(TimestampTz lower, TimestampTz upper, bool lower_inc,
+  bool upper_inc, TimestampTz *first, TimestampTz *last)
+{
+  TimestampTz lo = lower + (lower_inc ? 0 : 1);
+  TimestampTz hi = upper - (upper_inc ? 0 : 1);
+  if (first)
+    *first = lo;
+  if (last)
+    *last = hi;
+  return lo <= hi;
+}
+
+/**
  * @brief Shift and/or scale a timestamptz span by a delta and a scale
  */
 void
@@ -2124,6 +2191,314 @@ unix_us_to_timestamptz(int64 us)
 }
 
 /**
+ * @ingroup meos_base_timestamp
+ * @brief Return the milliseconds from the Unix epoch of a timestamptz
+ * @details A binding whose host counts its timestamps in milliseconds
+ * converts a timestamptz to them through this function and back through
+ * #unix_ms_to_timestamptz. The microseconds below a millisecond are dropped
+ * toward the past, so the instant a microsecond before the Unix epoch has the
+ * count -1. Every timestamptz of the range has a count, including those whose
+ * count of microseconds #timestamptz_to_unix_us cannot state.
+ * @param[in] t Timestamp
+ * @errval INT64_MAX
+ * @see #timestamptz_to_unix_us
+ */
+int64
+timestamptz_to_unix_ms(TimestampTz t)
+{
+  /* Ensure the validity of the arguments: an infinite timestamp is outside
+   * the range of timestamps and has no count */
+  if (! IS_VALID_TIMESTAMP(t))
+  {
+    meos_error(ERROR, MEOS_ERR_DATETIME_OUT_OF_RANGE,
+      "timestamp out of range");
+    return INT64_MAX;
+  }
+  /* The milliseconds from the PostgreSQL epoch, rounded toward the past */
+  int64 ms = t / 1000;
+  if (t % 1000 < 0)
+    ms--;
+  /* A timestamp of the range is far enough from the bounds of a 64-bit
+   * integer counted in milliseconds that adding the offset of the epochs
+   * cannot overflow */
+  return ms + DELTA_UNIX_POSTGRES_EPOCH * INT64CONST(1000);
+}
+
+/**
+ * @ingroup meos_base_timestamp
+ * @brief Return the timestamptz of a count of milliseconds from the Unix epoch
+ * @details A count whose timestamptz is outside the range of timestamps is
+ * refused, including one whose microseconds exceed a 64-bit integer, so a
+ * binding passes its host's count unchanged and reads the refusal from
+ * #meos_errno
+ * @param[in] ms Milliseconds from the Unix epoch
+ * @errval DT_NOEND
+ * @see #timestamptz_to_unix_ms
+ */
+TimestampTz
+unix_ms_to_timestamptz(int64 ms)
+{
+  int64 pgms;
+  TimestampTz result;
+  /* Ensure the validity of the arguments: the count is moved to the
+   * PostgreSQL epoch before it is scaled, so that a timestamp of the range
+   * whose microseconds from the Unix epoch exceed a 64-bit integer is
+   * reached, and a count whose scaling overflows is outside the range */
+  if (unlikely(pg_sub_s64_overflow(ms,
+        DELTA_UNIX_POSTGRES_EPOCH * INT64CONST(1000), &pgms)) ||
+      unlikely(pg_mul_s64_overflow(pgms, 1000, &result)) ||
+      ! IS_VALID_TIMESTAMP(result))
+  {
+    meos_error(ERROR, MEOS_ERR_DATETIME_OUT_OF_RANGE,
+      "timestamp out of range");
+    return DT_NOEND;
+  }
+  return result;
+}
+
+/**
+ * @ingroup meos_base_timestamp
+ * @brief Return the microseconds from the Unix epoch of a timestamp
+ * @details A binding converts a timestamp to the timestamp of its host
+ * through this function and back through #unix_us_to_timestamp, as
+ * #timestamptz_to_unix_us converts a timestamptz
+ * @param[in] ts Timestamp
+ * @errval INT64_MAX
+ */
+int64
+timestamp_to_unix_us(Timestamp ts)
+{
+  /* A timestamp counts microseconds from the PostgreSQL epoch as a
+   * timestamptz does, without a time zone */
+  return timestamptz_to_unix_us((TimestampTz) ts);
+}
+
+/**
+ * @ingroup meos_base_timestamp
+ * @brief Return the timestamp of a count of microseconds from the Unix epoch
+ * @param[in] us Microseconds from the Unix epoch
+ * @errval DT_NOEND
+ * @see #timestamp_to_unix_us
+ */
+Timestamp
+unix_us_to_timestamp(int64 us)
+{
+  /* A timestamp counts microseconds from the PostgreSQL epoch as a
+   * timestamptz does, without a time zone */
+  return (Timestamp) unix_us_to_timestamptz(us);
+}
+
+/**
+ * @ingroup meos_base_date
+ * @brief Return the days from the Unix epoch of a date
+ * @details A binding converts a date to the date of its host through this
+ * function and back through #unix_days_to_date, as #timestamptz_to_unix_us
+ * converts a timestamptz
+ * @param[in] d Date
+ * @errval INT_MAX
+ */
+int32
+date_to_unix_days(DateADT d)
+{
+  /* Ensure the validity of the arguments: an infinite date has no count, and
+   * the count of every finite date fits in 32 bits since the last date
+   * counted from the PostgreSQL epoch is later than the Unix one */
+  if (DATE_NOT_FINITE(d))
+  {
+    meos_error(ERROR, MEOS_ERR_DATETIME_OUT_OF_RANGE, "date out of range");
+    return INT_MAX;
+  }
+  return d + (POSTGRES_EPOCH_JDATE - UNIX_EPOCH_JDATE);
+}
+
+/**
+ * @ingroup meos_base_date
+ * @brief Return the date of a count of days from the Unix epoch
+ * @param[in] days Days from the Unix epoch
+ * @errval DATEVAL_NOEND
+ * @see #date_to_unix_days
+ */
+DateADT
+unix_days_to_date(int32 days)
+{
+  DateADT result;
+  /* Ensure the validity of the arguments, as the addition of an offset to a
+   * date refuses a result outside the range of dates */
+  if (unlikely(pg_sub_s32_overflow(days, POSTGRES_EPOCH_JDATE -
+        UNIX_EPOCH_JDATE, &result)) || ! IS_VALID_DATE(result))
+  {
+    meos_error(ERROR, MEOS_ERR_DATETIME_OUT_OF_RANGE, "date out of range");
+    return DATEVAL_NOEND;
+  }
+  return result;
+}
+
+/**
+ * @ingroup meos_base_interval
+ * @brief Return in the last three arguments the months, the days and the
+ * microseconds of an interval
+ * @details A binding converts an interval to the duration of its host
+ * through this function and back through #interval_from_parts, as
+ * #timestamptz_to_unix_us converts a timestamptz. The three parts are those
+ * the interval holds: a day of an interval is not 24 hours across a change of
+ * the offset of a time zone, nor a month a number of days, so a host duration
+ * counting time alone states an interval whose months and days are zero.
+ * @param[in] interv Interval
+ * @param[out] months Months
+ * @param[out] days Days
+ * @param[out] us Microseconds
+ * @errval false
+ */
+bool
+interval_to_parts(const Interval *interv, int32 *months, int32 *days,
+  int64 *us)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(interv, false); VALIDATE_NOT_NULL(months, false);
+  VALIDATE_NOT_NULL(days, false); VALIDATE_NOT_NULL(us, false);
+  /* An infinite interval has no parts a host states */
+  if (INTERVAL_NOT_FINITE(interv))
+  {
+    meos_error(ERROR, MEOS_ERR_DATETIME_OUT_OF_RANGE, "interval out of range");
+    return false;
+  }
+  *months = interv->month;
+  *days = interv->day;
+  *us = interv->time;
+  return true;
+}
+
+/**
+ * @ingroup meos_base_interval
+ * @brief Return the interval of a number of months, days and microseconds
+ * @details The exact counterpart of #interval_make, which reads the seconds
+ * as a double
+ * @param[in] months Months
+ * @param[in] days Days
+ * @param[in] us Microseconds
+ * @errval NULL
+ * @see #interval_to_parts
+ */
+Interval *
+interval_from_parts(int32 months, int32 days, int64 us)
+{
+  Interval *result = palloc(sizeof(Interval));
+  result->month = months;
+  result->day = days;
+  result->time = us;
+  /* Ensure the validity of the arguments: the three parts of an infinite
+   * interval are the extreme values of their types, which state no finite
+   * interval */
+  if (INTERVAL_NOT_FINITE(result))
+  {
+    pfree(result);
+    meos_error(ERROR, MEOS_ERR_DATETIME_OUT_OF_RANGE, "interval out of range");
+    return NULL;
+  }
+  return result;
+}
+
+/**
+ * @ingroup meos_base_time
+ * @brief Return in the last argument the microseconds from midnight of a time
+ * @details A binding converts a time to the time of its host through this
+ * function and back through #time_from_parts, as #timetz_to_parts converts a
+ * time with time zone
+ * @param[in] time Time
+ * @param[out] us Microseconds from midnight
+ * @errval false
+ */
+bool
+time_to_parts(TimeADT time, int64 *us)
+{
+  /* Ensure the validity of the arguments, as a time is a count within a day */
+  VALIDATE_NOT_NULL(us, false);
+  if (time < 0 || time > USECS_PER_DAY)
+  {
+    meos_error(ERROR, MEOS_ERR_DATETIME_OUT_OF_RANGE, "time out of range");
+    return false;
+  }
+  *us = time;
+  return true;
+}
+
+/**
+ * @ingroup meos_base_time
+ * @brief Return the time of a number of microseconds from midnight
+ * @param[in] us Microseconds from midnight, from 0 to 24:00:00
+ * @errval INT64_MAX
+ * @see #time_to_parts
+ */
+TimeADT
+time_from_parts(int64 us)
+{
+  /* Ensure the validity of the arguments, as a time refuses a count outside
+   * a day */
+  if (us < 0 || us > USECS_PER_DAY)
+  {
+    meos_error(ERROR, MEOS_ERR_DATETIME_OUT_OF_RANGE, "time out of range");
+    return INT64_MAX;
+  }
+  return (TimeADT) us;
+}
+
+/**
+ * @ingroup meos_base_time
+ * @brief Return in the last two arguments the microseconds from midnight and
+ * the offset from UTC of a time with time zone
+ * @details A binding converts a time with time zone to the time of its host
+ * through this function and back through #timetz_from_parts, as
+ * #timestamptz_to_unix_us converts a timestamptz. The offset is in seconds
+ * east of UTC, as ISO 8601 and the hosts state it: a time with time zone
+ * holds the seconds west of UTC, so that `12:00:00+01` has the offset 3600.
+ * @param[in] timetz Time with time zone
+ * @param[out] us Microseconds from midnight
+ * @param[out] offset Seconds east of UTC
+ * @errval false
+ */
+bool
+timetz_to_parts(const TimeTzADT *timetz, int64 *us, int32 *offset)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(timetz, false); VALIDATE_NOT_NULL(us, false);
+  VALIDATE_NOT_NULL(offset, false);
+  *us = timetz->time;
+  *offset = - timetz->zone;
+  return true;
+}
+
+/**
+ * @ingroup meos_base_time
+ * @brief Return the time with time zone of a number of microseconds from
+ * midnight and an offset from UTC
+ * @param[in] us Microseconds from midnight, from 0 to 24:00:00
+ * @param[in] offset Seconds east of UTC
+ * @errval NULL
+ * @see #timetz_to_parts
+ */
+TimeTzADT *
+timetz_from_parts(int64 us, int32 offset)
+{
+  /* Ensure the validity of the arguments, as a time with time zone refuses a
+   * time outside a day and an offset beyond the one PostgreSQL reads */
+  if (us < 0 || us > USECS_PER_DAY)
+  {
+    meos_error(ERROR, MEOS_ERR_DATETIME_OUT_OF_RANGE, "time out of range");
+    return NULL;
+  }
+  if (offset < - TZDISP_LIMIT || offset > TZDISP_LIMIT)
+  {
+    meos_error(ERROR, MEOS_ERR_DATETIME_OUT_OF_RANGE,
+      "time zone displacement out of range");
+    return NULL;
+  }
+  TimeTzADT *result = palloc(sizeof(TimeTzADT));
+  result->time = us;
+  result->zone = - offset;
+  return result;
+}
+
+/**
  * @ingroup meos_internal_setspan_transf
  * @brief Return a timestamptz span shifted and/or scaled by two intervals
  * @param[in] s Span
@@ -2203,84 +2578,197 @@ tstzspan_shift_scale(const Span *s, const Interval *shift,
 
 /**
  * @ingroup meos_setspan_transf
- * @brief Return an integer span shifted and/or scaled by the values
+ * @brief Return an integer span shifted by a value
+ * @param[in] s Span
+ * @param[in] shift Value for shifting the bounds
+ * @csqlfn #Numspan_shift()
+ */
+Span *
+intspan_shift(const Span *s, int shift)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_INTSPAN(s, NULL);
+  return numspan_shift_scale(s, Int32GetDatum(shift), 0, true, false);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return an integer span scaled to a width
+ * @param[in] s Span
+ * @param[in] width Width of the result
+ * @csqlfn #Numspan_scale()
+ */
+Span *
+intspan_scale(const Span *s, int width)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_INTSPAN(s, NULL);
+  return numspan_shift_scale(s, 0, Int32GetDatum(width), false, true);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return an integer span shifted by a value and scaled to a width
  * @param[in] s Span
  * @param[in] shift Value for shifting the bounds
  * @param[in] width Width of the result
- * @param[in] hasshift True when the shift argument is given
- * @param[in] haswidth True when the width argument is given
- * @csqlfn #Numspan_shift(), #Numspan_scale(), #Numspan_shift_scale()
+ * @csqlfn #Numspan_shift_scale()
  */
 Span *
-intspan_shift_scale(const Span *s, int shift, int width, bool hasshift,
-  bool haswidth)
+intspan_shift_scale(const Span *s, int shift, int width)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_INTSPAN(s, NULL);
   return numspan_shift_scale(s, Int32GetDatum(shift), Int32GetDatum(width),
-    hasshift, haswidth);
+    true, true);
 }
 
 /**
  * @ingroup meos_setspan_transf
- * @brief Return a big integer span shifted and/or scaled by the values
+ * @brief Return a big integer span shifted by a value
+ * @param[in] s Span
+ * @param[in] shift Value for shifting the bounds
+ * @csqlfn #Numspan_shift()
+ */
+Span *
+bigintspan_shift(const Span *s, int64 shift)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_BIGINTSPAN(s, NULL);
+  return numspan_shift_scale(s, Int64GetDatum(shift), 0, true, false);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return a big integer span scaled to a width
+ * @param[in] s Span
+ * @param[in] width Width of the result
+ * @csqlfn #Numspan_scale()
+ */
+Span *
+bigintspan_scale(const Span *s, int64 width)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_BIGINTSPAN(s, NULL);
+  return numspan_shift_scale(s, 0, Int64GetDatum(width), false, true);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return a big integer span shifted by a value and scaled to a width
  * @param[in] s Span
  * @param[in] shift Value for shifting the bounds
  * @param[in] width Width of the result
- * @param[in] hasshift True when the shift argument is given
- * @param[in] haswidth True when the width argument is given
- * @csqlfn #Numspan_shift(), #Numspan_scale(), #Numspan_shift_scale()
+ * @csqlfn #Numspan_shift_scale()
  */
 Span *
-bigintspan_shift_scale(const Span *s, int64 shift, int64 width, bool hasshift,
-  bool haswidth)
+bigintspan_shift_scale(const Span *s, int64 shift, int64 width)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_BIGINTSPAN(s, NULL);
   return numspan_shift_scale(s, Int64GetDatum(shift), Int64GetDatum(width),
-    hasshift, haswidth);
+    true, true);
 }
 
 /**
  * @ingroup meos_setspan_transf
- * @brief Return a float span shifted and/or scaled by the values
+ * @brief Return a float span shifted by a value
+ * @param[in] s Span
+ * @param[in] shift Value for shifting the bounds
+ * @csqlfn #Numspan_shift()
+ */
+Span *
+floatspan_shift(const Span *s, double shift)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_FLOATSPAN(s, NULL);
+  if (! ensure_finite(shift))
+    return NULL;
+  return numspan_shift_scale(s, Float8GetDatum(shift), 0, true, false);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return a float span scaled to a width
+ * @param[in] s Span
+ * @param[in] width Width of the result
+ * @csqlfn #Numspan_scale()
+ */
+Span *
+floatspan_scale(const Span *s, double width)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_FLOATSPAN(s, NULL);
+  if (! ensure_finite(width))
+    return NULL;
+  return numspan_shift_scale(s, 0, Float8GetDatum(width), false, true);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return a float span shifted by a value and scaled to a width
  * @param[in] s Span
  * @param[in] shift Value for shifting the bounds
  * @param[in] width Width of the result
- * @param[in] hasshift True when the shift argument is given
- * @param[in] haswidth True when the width argument is given
- * @csqlfn #Numspan_shift(), #Numspan_scale(), #Numspan_shift_scale()
+ * @csqlfn #Numspan_shift_scale()
  */
 Span *
-floatspan_shift_scale(const Span *s, double shift, double width, bool hasshift,
-  bool haswidth)
+floatspan_shift_scale(const Span *s, double shift, double width)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_FLOATSPAN(s, NULL);
   if (! ensure_finite(shift) || ! ensure_finite(width))
     return NULL;
   return numspan_shift_scale(s, Float8GetDatum(shift), Float8GetDatum(width),
-    hasshift, haswidth);
+    true, true);
 }
 
 /**
  * @ingroup meos_setspan_transf
- * @brief Return a date span shifted and/or scaled by the values
+ * @brief Return a date span shifted by a number of days
  * @param[in] s Span
- * @param[in] shift Value for shifting the bounds
- * @param[in] width Width of the result
- * @param[in] hasshift True when the shift argument is given
- * @param[in] haswidth True when the width argument is given
- * @csqlfn #Numspan_shift(), #Numspan_scale(), #Numspan_shift_scale()
+ * @param[in] shift Number of days for shifting the bounds
+ * @csqlfn #Numspan_shift()
  */
 Span *
-datespan_shift_scale(const Span *s, int shift, int width, bool hasshift,
-  bool haswidth)
+datespan_shift(const Span *s, int shift)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_DATESPAN(s, NULL);
+  return numspan_shift_scale(s, Int32GetDatum(shift), 0, true, false);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return a date span scaled to a width in days
+ * @param[in] s Span
+ * @param[in] width Width of the result in days
+ * @csqlfn #Numspan_scale()
+ */
+Span *
+datespan_scale(const Span *s, int width)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_DATESPAN(s, NULL);
+  return numspan_shift_scale(s, 0, Int32GetDatum(width), false, true);
+}
+
+/**
+ * @ingroup meos_setspan_transf
+ * @brief Return a date span shifted by a number of days and scaled to a width
+ * in days
+ * @param[in] s Span
+ * @param[in] shift Number of days for shifting the bounds
+ * @param[in] width Width of the result in days
+ * @csqlfn #Numspan_shift_scale()
+ */
+Span *
+datespan_shift_scale(const Span *s, int shift, int width)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_DATESPAN(s, NULL);
   return numspan_shift_scale(s, Int32GetDatum(shift), Int32GetDatum(width),
-    hasshift, haswidth);
+    true, true);
 }
 
 /*****************************************************************************
@@ -2298,8 +2786,11 @@ datespan_shift_scale(const Span *s, int shift, int width, bool hasshift,
 Span *
 set_spans(const Set *s, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(s, NULL); VALIDATE_NOT_NULL(count, NULL);
+  VALIDATE_NOT_NULL(s, NULL);
   /* Output the composing spans */
   Span *result = palloc(sizeof(Span) * s->count);
   for (int i = 0; i < s->count; i++)
@@ -2357,6 +2848,107 @@ set_split_n_spans(const Set *s, int span_count, int *count)
   *count = span_count;
   return result;
 }
+
+/**
+ * @ingroup meos_setspan_bbox_split
+ * @brief Return an array of N spans obtained by merging the boxes of the
+ * consecutive elements of a set, each time the consecutive pair whose union
+ * adds the least size to theirs
+ * @details The merge twin of #set_split_n_spans, by #bbox_merge_n
+ * @param[in] s Set
+ * @param[in] span_count Number of boxes
+ * @param[out] count Number of values of the output array
+ * @errval NULL
+ * @csqlfn #Set_merge_n_spans()
+ */
+Span *
+set_merge_n_spans(const Set *s, int span_count, int *count)
+{
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(s, NULL);
+  if (! ensure_set_spantype(s->settype))
+    return NULL;
+  if (! ensure_positive(span_count))
+    return NULL;
+
+  Span *result = set_spans(s, count);
+  if (result)
+    *count = bbox_merge_n(result->spantype, result, *count, span_count, &span_adjust,
+      &span_size);
+  return result;
+}
+
+/**
+ * @ingroup meos_setspan_bbox_split
+ * @brief Return an array of spans obtained by merging the boxes of the
+ * consecutive elements of a set, each time the consecutive pair whose union
+ * adds the least size to theirs, until a box holds on average a number of
+ * them
+ * @details The merge twin of the function splitting each N elements, by
+ * #bbox_merge_each_n
+ * @param[in] s Set
+ * @param[in] elems_per_span Number of input elements merged into an output box
+ * on average
+ * @param[out] count Number of values of the output array
+ * @errval NULL
+ * @csqlfn #Set_merge_each_n_spans()
+ */
+Span *
+set_merge_each_n_spans(const Set *s, int elems_per_span, int *count)
+{
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(s, NULL);
+  if (! ensure_set_spantype(s->settype))
+    return NULL;
+  if (! ensure_positive(elems_per_span))
+    return NULL;
+
+  Span *result = set_spans(s, count);
+  if (result)
+    *count = bbox_merge_each_n(result->spantype, result, *count, elems_per_span,
+      &span_adjust, &span_size);
+  return result;
+}
+
+/**
+ * @ingroup meos_setspan_bbox_split
+ * @brief Return an array of spans obtained by merging the boxes of the
+ * consecutive elements of a set into those a query of the width of a query
+ * span is expected to read least
+ * @details The query twin of #set_merge_n_spans, by #bbox_merge_query: the
+ * width of the query span is the extent of the query, its position is not
+ * read
+ * @param[in] s Set
+ * @param[in] query Query span, of the span type of the set
+ * @param[out] count Number of values of the output array
+ * @errval NULL
+ * @csqlfn #Set_merge_query_spans()
+ */
+Span *
+set_merge_query_spans(const Set *s, const Span *query, int *count)
+{
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(s, NULL); VALIDATE_NOT_NULL(query, NULL);
+  if (! ensure_set_spantype(s->settype) ||
+      ! ensure_span_isof_type(query, basetype_spantype(s->basetype)))
+    return NULL;
+
+  Span *result = set_spans(s, count);
+  if (result)
+    *count = bbox_merge_query(result->spantype, result, *count, query,
+      &span_adjust, &span_query_size);
+  return result;
+}
+
 
 /**
  * @ingroup meos_setspan_bbox_split

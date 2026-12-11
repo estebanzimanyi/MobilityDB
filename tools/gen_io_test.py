@@ -28,12 +28,12 @@
 
 """Generate the input and output regression test of every type and format.
 
-The test `mobilitydb/test/io/queries/700_io_every_type_tbl.test.sql` holds,
+The test `mobilitydb/test/io/sql/700_io_every_type_tbl.sql` holds,
 for every type MobilityDB declares and every format the type has, its
 written form and its round trip.  It is made of two parts:
 
   - the extracted queries: every query of a regression test
-    (`mobilitydb/test/<family>/queries/*.test.sql`, the test having its
+    (`mobilitydb/test/<family>/sql/*.sql`, the test having its
     expected output) that calls a reader `<type>From<Format>` or a writer
     `as<Format>`, or that prints a typed literal of a MobilityDB type, its
     text kept verbatim; a query reading a table other than the fixtures
@@ -82,7 +82,6 @@ Usage:
 
 import argparse
 import glob
-import lzma
 import os
 import re
 import sys
@@ -91,14 +90,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'tools', 'scripts'))
 from check_binding_io_ownership import (  # noqa: E402
   CREATE_TYPE_RE, INPUT_CLAUSE_RE, sql_files, strip_sql_comments)
-sys.path.insert(0, os.path.join(ROOT, 'tools'))
-from gen_test_csv import COPY_RE  # noqa: E402
-sys.path.insert(0, os.path.join(ROOT, 'tools', 'license'))
-from banner import render  # noqa: E402
 
 TEST_DIR = os.path.join(ROOT, 'mobilitydb', 'test')
 TEST_NAME = '700_io_every_type_tbl'
-TEST_FILE = os.path.join(TEST_DIR, 'io', 'queries', TEST_NAME + '.test.sql')
+TEST_FILE = os.path.join(TEST_DIR, 'io', 'sql', TEST_NAME + '.sql')
 
 # The portable formats, as the reader `<type>From<Format>` and the writer
 # `as<Format>` spell them, and the default output of a typed literal.
@@ -121,18 +116,14 @@ CREATE_EQ_RE = re.compile(
   r'CREATE\s+OPERATOR\s+=\s*\((?P<body>[^;]*?)\)\s*;', re.IGNORECASE)
 LEFTARG_RE = re.compile(r'\bLEFTARG\s*=\s*(\w+)', re.IGNORECASE)
 RIGHTARG_RE = re.compile(r'\bRIGHTARG\s*=\s*(\w+)', re.IGNORECASE)
-# `CREATE TABLE public.tbl_x (k integer ..., col public.type ...)` of a dump
-# and `CREATE TABLE tbl_x ... AS` of a generating script.
+# `CREATE TABLE tbl_x (k integer ..., col type ...)` of a setup script loading
+# a data file and `CREATE TABLE tbl_x ... AS` of a generating script.
 DUMP_TABLE_RE = re.compile(
   r'CREATE\s+TABLE\s+(?:public\.)?(?P<name>tbl_\w+)\s*\(\s*k\s+integer[^,]*,'
   r'\s*\w+\s+(?:public\.)?(?P<type>\w+)', re.IGNORECASE)
 AS_TABLE_RE = re.compile(
   r'CREATE\s+TABLE\s+(?:public\.)?(?P<name>tbl_\w+)\s*(?:\([^)]*\)\s*)?AS\b',
   re.IGNORECASE)
-COPY_LINE_RE = re.compile(r'^(COPY public\.\w+ \([^)]*\) FROM stdin;)\n(.*)$',
-  re.MULTILINE)
-INCLUDE_RE = re.compile(r'^\\i\s+@CMAKE_SOURCE_DIR@/(?P<path>\S+)',
-  re.MULTILINE)
 TABLE_REF_RE = re.compile(r'\b(tbl_\w+)', re.IGNORECASE)
 CREATED_RE = re.compile(
   r'\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP(?:ORARY)?\s+|UNLOGGED\s+)?'
@@ -161,8 +152,6 @@ LONG_FRACTION_RE = re.compile(r'\d\.\d{10,}')
 DECIMAL_RE = re.compile(r'(?<![\d.])(\d+)\.(\d+)(?![\d.])')
 EXPONENT_RE = re.compile(r'(?<![\w.])-?\d+(?:\.\d+)?[eE][-+]?\d+(?![\w.])')
 
-# The banner of a SQL test, as tools/license/banner.py stamps it.
-LICENSE = render('sql').rstrip('\n')
 RULE = '-' * 79
 
 
@@ -236,42 +225,31 @@ class Surface:
 # The fixtures
 # --------------------------------------------------------------------------
 
-def read_text(path):
-  """Return the text of a loader, decompressed when it is an archive."""
-  if path.endswith('.xz'):
-    with lzma.open(path, 'rt', encoding='utf-8') as handle:
-      return handle.read()
-  with open(path, encoding='utf-8') as handle:
-    return handle.read()
-
-
 def read_fixtures():
-  """Return ({table: type or None}, empty) of the `tbl_*` tables the loaders
-  create, `empty` being the set of the dumped tables holding no row.
+  """Return ({table: type or None}, empty) of the `tbl_*` tables the setup
+  scripts create, `empty` being the set of the loaded tables holding no row.
 
-  A dump states the type of the value column, and its rows follow the
-  `COPY` line #read_tables of tools/gen_test_csv.py reads; a table a script
-  creates with `CREATE TABLE ... AS` states none and is known by its name.
+  A setup script states the type of the value column of a table it loads,
+  and the rows of the table are those of its data file, which
+  tools/gen_test_csv.py reads; a table a script creates with `CREATE TABLE
+  ... AS` states none and is known by its name.
   """
   tables, empty = {}, set()
-  paths = sorted(glob.glob(os.path.join(TEST_DIR, '*', 'data', 'load*')))
-  pending = list(paths)
-  while pending:
-    path = pending.pop(0)
-    text = read_text(path)
-    if path.endswith('.xz'):
-      for match in DUMP_TABLE_RE.finditer(text):
-        tables[match.group('name').lower()] = match.group('type').lower()
-        empty.add(match.group('name').lower())
-      for line, rest in COPY_LINE_RE.findall(text):
-        match = COPY_RE.match(line)
-        if match and not rest.startswith('\\.'):
-          empty.discard(match.group(1).lower())
-      continue
+  for path in sorted(glob.glob(os.path.join(TEST_DIR, '*', 'sql',
+      'load_*.sql'))):
+    with open(path, encoding='utf-8') as handle:
+      text = handle.read()
+    data = os.path.join(os.path.dirname(os.path.dirname(path)), 'data')
+    for match in DUMP_TABLE_RE.finditer(text):
+      name = match.group('name').lower()
+      tables[name] = match.group('type').lower()
+      rows = os.path.join(data, name + '.data')
+      if not os.path.isfile(rows) or not os.path.getsize(rows):
+        empty.add(name)
+      else:
+        empty.discard(name)
     for match in AS_TABLE_RE.finditer(strip_sql_comments(text)):
       tables.setdefault(match.group('name').lower(), None)
-    for match in INCLUDE_RE.finditer(text):
-      pending.append(os.path.join(ROOT, match.group('path')))
   return tables, empty
 
 
@@ -371,14 +349,14 @@ def split_statements(text):
 def test_files():
   """Return every regression test having an expected output, in order."""
   result = []
-  for path in sorted(glob.glob(os.path.join(TEST_DIR, '*', 'queries',
-      '*.test.sql'))):
+  for path in sorted(glob.glob(os.path.join(TEST_DIR, '*', 'sql',
+      '*.sql'))):
     family = os.path.basename(os.path.dirname(os.path.dirname(path)))
-    name = os.path.basename(path)[:-len('.test.sql')]
+    name = os.path.basename(path)[:-len('.sql')]
     if family == 'io':
       continue
     if os.path.isfile(os.path.join(TEST_DIR, family, 'expected',
-        name + '.test.out')):
+        name + '.out')):
       result.append((family, name, path))
   return result
 
@@ -485,7 +463,7 @@ def extract(analyzer):
     if any(TRANSACTION_RE.match(code) for code in codes):
       continue
     expected = os.path.join(os.path.dirname(os.path.dirname(path)),
-      'expected', name + '.test.out')
+      'expected', name + '.out')
     blocks = out_blocks(expected, statements) \
       if os.path.exists(expected) else {}
     created = set()
@@ -648,7 +626,7 @@ def build():
     added.append((name, fmt, table, query))
     after[(name, fmt)] = full
 
-  lines = [LICENSE, '',
+  lines = [
     '-- This test is generated by tools/gen_io_test.py from the regression',
     '-- tests and the fixtures; regenerate it with that tool instead of',
     '-- editing it.', '']
@@ -656,7 +634,7 @@ def build():
   for family, name, stmt, _ in extracted:
     if (family, name) != current:
       current = (family, name)
-      lines += [RULE, '-- Extracted from %s/queries/%s.test.sql' %
+      lines += [RULE, '-- Extracted from %s/sql/%s.sql' %
         (family, name), RULE, '']
     lines.append(stmt)
   lines += ['', RULE, '-- Added for the pairs no extracted query covers', RULE]
@@ -695,10 +673,10 @@ def report(extracted, added, before, after, all_pairs, types, tables):
 def trim_echo(block):
   """Return the output of a block, the comments psql echoes after it removed.
 
-  psql echoes the comments before a statement with it once its query buffer
-  holds one, so they end the block of the statement before.  No tool of the
-  tree reads a psql output; this one reads comments as #strip_sql_comments
-  of tools/scripts/check_binding_io_ownership.py does.
+  psql echoes the comments and the blank lines before the next statement as
+  it reads them, so they end the block of the statement before.  No tool of
+  the tree reads a psql output; this one reads comments as
+  #strip_sql_comments of tools/scripts/check_binding_io_ownership.py does.
   """
   lines = block.split('\n')
   in_comment = False
@@ -708,81 +686,40 @@ def trim_echo(block):
       in_comment = not line.startswith('/*')
     elif line.rstrip().endswith('*/') and not line.startswith('/*'):
       in_comment = True
-    elif not (line.strip() == '' or line.startswith('/*') or
-        line.startswith('--')):
+    elif not (line.strip() == '' or line.lstrip().startswith('/*') or
+        line.lstrip().startswith('--')):
       break
     lines.pop()
   return '\n'.join(lines)
 
 
-# psql echoes \copy <table> TO|FROM '<file>' <options> as the COPY it runs,
-# reading from its standard input or writing to its standard output
-PSQL_COPY_RE = re.compile(r"\\copy\s+(\S+)\s+(TO|FROM)\s+'[^']*'(.*)$",
-  re.IGNORECASE | re.DOTALL)
-# A psql variable, :name, which psql replaces by its value before it echoes the
-# statement; a cast (::), a time (10:30) and a JSON key ("k":v) are not one
-PSQL_VAR_RE = re.compile(r"((?<![:\w\"']):[A-Za-z_]\w*)")
-
-
-def echo_of(stmt):
-  """Return the text psql echoes for a statement, None for one it does not.
-
-  A \\copy echoes the COPY it runs; any other meta-command echoes nothing.
-  """
-  if not stmt.startswith('\\'):
-    return stmt
-  match = PSQL_COPY_RE.match(stmt)
-  if not match:
-    return None
-  table, direction, rest = match.groups()
-  return 'COPY  %s %s%s' % (table,
-    'TO STDOUT' if direction.upper() == 'TO' else 'FROM STDIN', rest)
-
-
 def out_blocks(path, statements):
-  """Return {index: output} of the statements, in order, in a psql output.
+  """Return {index: output} of the statements, in order, in an expected file.
 
-  No tool of the tree reads a psql output; the statements are split as
-  #strip_sql_comments of tools/scripts/check_binding_io_ownership.py reads
-  them, and each block ends where the echo of the next statement begins, so a
-  \\copy, which psql echoes as the COPY it runs, ends the block before it.
-  A block ends at the trailing comments psql echoes with the next statement,
-  a rule of dashes included, since a table never ends a block with one.
+  pg_regress runs psql with -a, which echoes every line it reads, so a
+  statement is found as it is written, first on its line, and its block
+  is the statement and what follows the line ending it, up to the next
+  statement or meta-command.  The comments and the blank lines before that
+  one, echoed as well, are left out of the block.
   """
   with open(path, encoding='utf-8') as handle:
     text = handle.read()
   positions = []
   pos = 0
   for index, stmt in enumerate(statements):
-    stmt = echo_of(stmt)
-    if stmt is None:
-      continue
-    if PSQL_VAR_RE.search(stmt):
-      # psql echoes the value of a variable, so the statement is found by a
-      # pattern where each variable stands for any text; it ends the block
-      # before it, and its own output is not compared
-      pattern = re.compile(r'(?m)^' + ''.join(
-        '.*?' if PSQL_VAR_RE.fullmatch(part) else re.escape(part)
-        for part in PSQL_VAR_RE.split(stmt)) + r'\n', re.DOTALL)
-      match = pattern.search(text, pos)
-      if not match:
-        continue
-      positions.append((None, match.start()))
-      pos = match.end() - 1
-      continue
-    found = text.find(stmt + '\n', pos)
-    while found > 0 and text[found - 1] != '\n':
-      found = text.find(stmt + '\n', found + 1)
+    found = text.find(stmt, pos)
+    while found > 0 and text[text.rfind('\n', 0, found) + 1:found].strip():
+      found = text.find(stmt, found + 1)
     if found < 0:
       continue
-    positions.append((index, found))
-    pos = found + len(stmt)
+    end = text.find('\n', found + len(stmt))
+    end = len(text) if end < 0 else end
+    positions.append((index, found, end))
+    pos = end
   result = {}
-  for j, (index, found) in enumerate(positions):
-    if index is None:
-      continue
-    end = positions[j + 1][1] if j + 1 < len(positions) else len(text)
-    result[index] = trim_echo(text[found:end])
+  for j, (index, found, end) in enumerate(positions):
+    stop = positions[j + 1][1] if j + 1 < len(positions) else len(text)
+    result[index] = statements[index] + trim_echo(text[end:stop])
   return result
 
 
@@ -801,11 +738,11 @@ def verify(path):
   for family, name, stmt, _ in queries:
     key = (family, name)
     if key not in originals:
-      with open(os.path.join(TEST_DIR, family, 'queries', name + '.test.sql'),
+      with open(os.path.join(TEST_DIR, family, 'sql', name + '.sql'),
           encoding='utf-8') as handle:
         theirs = split_statements(handle.read())
       blocks = out_blocks(os.path.join(TEST_DIR, family, 'expected',
-        name + '.test.out'), theirs)
+        name + '.out'), theirs)
       originals[key] = {}
       for index, s in enumerate(theirs):
         originals[key].setdefault(s, []).append(blocks.get(index))
@@ -821,8 +758,7 @@ def verify(path):
       mismatches += 1
       print('differs, %s/%s: %s' % (family, name, stmt.splitlines()[0][:100]))
   print('%d of %d extracted queries differ from their expected output, '
-    '%d echo a psql variable psql substitutes and are not located' %
-    (mismatches, len(queries), unlocated))
+    '%d are not located' % (mismatches, len(queries), unlocated))
   return mismatches
 
 

@@ -74,6 +74,8 @@ stbox_index_leaf_consistent(const STBox *key, const STBox *query,
   switch (strategy)
   {
     case RTOverlapStrategyNumber:
+    case RTEverOverlapStrategyNumber:
+    case RTAlwaysOverlapStrategyNumber:
       retval = overlaps_stbox_stbox(key, query);
       break;
     case RTContainsStrategyNumber:
@@ -163,6 +165,8 @@ stbox_gist_inner_consistent(const STBox *key, const STBox *query,
   switch (strategy)
   {
     case RTOverlapStrategyNumber:
+    case RTEverOverlapStrategyNumber:
+    case RTAlwaysOverlapStrategyNumber:
     case RTContainedByStrategyNumber:
       retval = overlaps_stbox_stbox(key, query);
       break;
@@ -292,9 +296,10 @@ stbox_adjust(void *bbox1, void *bbox2)
  * @brief Return the size of a spatiotemporal box for penalty calculation
  * @note The result can be +Infinity, but not NaN
  */
-static double
-stbox_size(const STBox *box)
+double
+stbox_size(const void *bbox)
 {
+  const STBox *box = (const STBox *) bbox;
   double result_size = 1;
   bool hasx = MEOS_FLAGS_GET_X(box->flags),
        hasz = MEOS_FLAGS_GET_Z(box->flags),
@@ -331,6 +336,41 @@ stbox_size(const STBox *box)
     result_size *= (DatumGetTimestampTz(box->period.upper) -
       DatumGetTimestampTz(box->period.lower)) / USECS_PER_SEC;
   return result_size;
+}
+
+/**
+ * @brief Return the size of a spatiotemporal box for a query box: the
+ * product over the dimensions of both of the width of the box plus the width
+ * of the query box, to which a query of those widths placed at random reads
+ * it in proportion
+ * @details The query twin of #stbox_size, the widths read as it reads them,
+ * time in seconds; a dimension the query box lacks restricts no query and is
+ * not read. A point cloud box shares the layout of a spatiotemporal box on
+ * the fields read here, so it is measured by the same function.
+ * @param[in] bbox Spatiotemporal box
+ * @param[in] query Query box, in the reference system of the box when it has
+ * a spatial dimension
+ */
+double
+stbox_query_size(const void *bbox, const void *query)
+{
+  assert(bbox); assert(query);
+  const STBox *box = (const STBox *) bbox;
+  const STBox *q = (const STBox *) query;
+  double result = 1.0;
+  if (MEOS_FLAGS_GET_X(box->flags) && MEOS_FLAGS_GET_X(q->flags))
+  {
+    result *= (box->xmax - box->xmin + q->xmax - q->xmin) *
+      (box->ymax - box->ymin + q->ymax - q->ymin);
+    if (MEOS_FLAGS_GET_Z(box->flags) && MEOS_FLAGS_GET_Z(q->flags))
+      result *= box->zmax - box->zmin + q->zmax - q->zmin;
+  }
+  if (MEOS_FLAGS_GET_T(box->flags) && MEOS_FLAGS_GET_T(q->flags))
+    result *= (double) (DatumGetTimestampTz(box->period.upper) -
+        DatumGetTimestampTz(box->period.lower) +
+        DatumGetTimestampTz(q->period.upper) -
+        DatumGetTimestampTz(q->period.lower)) / USECS_PER_SEC;
+  return result;
 }
 
 /**

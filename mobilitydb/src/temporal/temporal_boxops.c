@@ -172,6 +172,79 @@ Temporal_split_each_n_spans(PG_FUNCTION_ARGS)
   PG_RETURN_ARRAYTYPE_P(result);
 }
 
+PGDLLEXPORT Datum Temporal_merge_n_spans(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Temporal_merge_n_spans);
+/**
+ * @ingroup mobilitydb_temporal_bbox_split
+ * @brief Return an array of N time spans obtained by merging the boxes of the
+ * elements of a temporal value, each time the consecutive pair whose union adds
+ * the least size to theirs
+ * @details The choice between instants or segments depends, respectively, on
+ * whether the interpolation is discrete or continuous.
+ * @sqlfn mergeNSpans()
+ */
+Datum
+Temporal_merge_n_spans(PG_FUNCTION_ARGS)
+{
+  Temporal *temp = PG_GETARG_TEMPORAL_P(0);
+  int max_count = PG_GETARG_INT32(1);
+  int count;
+  Span *spans = temporal_merge_n_spans(temp, max_count, &count);
+  PG_FREE_IF_COPY(temp, 0);
+  ArrayType *result = spanarr_to_array(spans, count);
+  pfree(spans);
+  PG_RETURN_ARRAYTYPE_P(result);
+}
+
+PGDLLEXPORT Datum Temporal_merge_each_n_spans(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Temporal_merge_each_n_spans);
+/**
+ * @ingroup mobilitydb_temporal_bbox_split
+ * @brief Return an array of time spans obtained by merging the boxes of the
+ * elements of a temporal value, each time the consecutive pair whose union adds
+ * the least size to theirs, until a box holds on average a given number of them
+ * @details The choice between instants or segments depends, respectively, on
+ * whether the interpolation is discrete or continuous.
+ * @sqlfn mergeEachNSpans()
+ */
+Datum
+Temporal_merge_each_n_spans(PG_FUNCTION_ARGS)
+{
+  Temporal *temp = PG_GETARG_TEMPORAL_P(0);
+  int max_count = PG_GETARG_INT32(1);
+  int count;
+  Span *spans = temporal_merge_each_n_spans(temp, max_count, &count);
+  PG_FREE_IF_COPY(temp, 0);
+  ArrayType *result = spanarr_to_array(spans, count);
+  pfree(spans);
+  PG_RETURN_ARRAYTYPE_P(result);
+}
+
+PGDLLEXPORT Datum Temporal_merge_query_spans(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Temporal_merge_query_spans);
+/**
+ * @ingroup mobilitydb_temporal_bbox_split
+ * @brief Return an array of boxes obtained by merging the boxes of
+ * the instants or segments of a temporal value into those a query of the width of
+ * a query time span is expected to read least
+ * @details The width of the query box are the extents of the query, its
+ * position is not read, and a dimension it lacks restricts no query
+ * @sqlfn mergeQuerySpans()
+ */
+Datum
+Temporal_merge_query_spans(PG_FUNCTION_ARGS)
+{
+  Temporal *temp = PG_GETARG_TEMPORAL_P(0);
+  Span *query = PG_GETARG_SPAN_P(1);
+  int count;
+  Span *spans = temporal_merge_query_spans(temp, query, &count);
+  PG_FREE_IF_COPY(temp, 0);
+  ArrayType *result = spanarr_to_array(spans, count);
+  pfree(spans);
+  PG_RETURN_ARRAYTYPE_P(result);
+}
+
+
 PGDLLEXPORT Datum Tnumber_split_each_n_tboxes(PG_FUNCTION_ARGS);
 PG_FUNCTION_INFO_V1(Tnumber_split_each_n_tboxes);
 /**
@@ -195,11 +268,120 @@ Tnumber_split_each_n_tboxes(PG_FUNCTION_ARGS)
   PG_RETURN_ARRAYTYPE_P(result);
 }
 
+PGDLLEXPORT Datum Tnumber_merge_n_tboxes(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Tnumber_merge_n_tboxes);
+/**
+ * @ingroup mobilitydb_temporal_bbox_split
+ * @brief Return an array of N temporal boxes obtained by merging the boxes of
+ * the elements of a temporal number, each time the consecutive pair whose union
+ * adds the least size to theirs
+ * @details The choice between instants or segments depends, respectively, on
+ * whether the interpolation is discrete or continuous.
+ * @sqlfn mergeNTboxes()
+ */
+Datum
+Tnumber_merge_n_tboxes(PG_FUNCTION_ARGS)
+{
+  Temporal *temp = PG_GETARG_TEMPORAL_P(0);
+  int max_count = PG_GETARG_INT32(1);
+  int count;
+  TBox *boxes = tnumber_merge_n_tboxes(temp, max_count, &count);
+  PG_FREE_IF_COPY(temp, 0);
+  ArrayType *result = tboxarr_to_array(boxes, count);
+  pfree(boxes);
+  PG_RETURN_ARRAYTYPE_P(result);
+}
+
+PGDLLEXPORT Datum Tnumber_merge_each_n_tboxes(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Tnumber_merge_each_n_tboxes);
+/**
+ * @ingroup mobilitydb_temporal_bbox_split
+ * @brief Return an array of temporal boxes obtained by merging the boxes of the
+ * elements of a temporal number, each time the consecutive pair whose union
+ * adds the least size to theirs, until a box holds on average a given number of
+ * them
+ * @details The choice between instants or segments depends, respectively, on
+ * whether the interpolation is discrete or continuous.
+ * @sqlfn mergeEachNTboxes()
+ */
+Datum
+Tnumber_merge_each_n_tboxes(PG_FUNCTION_ARGS)
+{
+  Temporal *temp = PG_GETARG_TEMPORAL_P(0);
+  int max_count = PG_GETARG_INT32(1);
+  int count;
+  TBox *boxes = tnumber_merge_each_n_tboxes(temp, max_count, &count);
+  PG_FREE_IF_COPY(temp, 0);
+  ArrayType *result = tboxarr_to_array(boxes, count);
+  pfree(boxes);
+  PG_RETURN_ARRAYTYPE_P(result);
+}
+
+PGDLLEXPORT Datum Tnumber_merge_query_tboxes(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Tnumber_merge_query_tboxes);
+/**
+ * @ingroup mobilitydb_temporal_bbox_split
+ * @brief Return an array of boxes obtained by merging the boxes of
+ * the instants or segments of a temporal number into those a query of the widths of
+ * a query box is expected to read least
+ * @details The widths of the query box are the extents of the query, its
+ * position is not read, and a dimension it lacks restricts no query
+ * @sqlfn mergeQueryTboxes()
+ */
+Datum
+Tnumber_merge_query_tboxes(PG_FUNCTION_ARGS)
+{
+  Temporal *temp = PG_GETARG_TEMPORAL_P(0);
+  TBox *query = PG_GETARG_TBOX_P(1);
+  int count;
+  TBox *boxes = tnumber_merge_query_tboxes(temp, query, &count);
+  PG_FREE_IF_COPY(temp, 0);
+  ArrayType *result = tboxarr_to_array(boxes, count);
+  pfree(boxes);
+  PG_RETURN_ARRAYTYPE_P(result);
+}
+
+
 /* GENERATED-BOXOPS-BEGIN tstzspan — tools/codegen/inherited/generate.py from templates/boxops.c.tmpl; DO NOT EDIT BY HAND;
  * edit the template + manifest.d/boxtypes.yaml and re-run. */
 /*****************************************************************************
  * Generic box functions
  *****************************************************************************/
+
+/**
+ * @brief Generic bounding box function for a timestamptz span set and a temporal value
+ * @param[in] fcinfo Catalog information about the external function
+ * @param[in] func Bounding box function
+ */
+Datum
+Boxop_tstzspanset_temporal(FunctionCallInfo fcinfo,
+  bool (*func)(const Span *, const Span *))
+{
+  SpanSet *box = PG_GETARG_SPANSET_P(0);
+  Temporal *temp = temporal_slice(PG_GETARG_DATUM(1));
+  bool result = boxop_temporal_tstzspanset(temp, box, func, INVERT);
+  PG_FREE_IF_COPY(temp, 1);
+  PG_FREE_IF_COPY(box, 0);
+  PG_RETURN_BOOL(result);
+}
+
+/**
+ * @brief Generic bounding box function for a temporal value and a
+ * timestamptz span set
+ * @param[in] fcinfo Catalog information about the external function
+ * @param[in] func Bounding box function
+ */
+Datum
+Boxop_temporal_tstzspanset(FunctionCallInfo fcinfo,
+  bool (*func)(const Span *, const Span *))
+{
+  Temporal *temp = temporal_slice(PG_GETARG_DATUM(0));
+  SpanSet *box = PG_GETARG_SPANSET_P(1);
+  bool result = boxop_temporal_tstzspanset(temp, box, func, INVERT_NO);
+  PG_FREE_IF_COPY(temp, 0);
+  PG_FREE_IF_COPY(box, 1);
+  PG_RETURN_BOOL(result);
+}
 
 /**
  * @brief Generic bounding box function for a timestamptz span and a temporal value
@@ -255,6 +437,36 @@ Boxop_temporal_temporal(FunctionCallInfo fcinfo,
  * overlaps
  *****************************************************************************/
 
+PGDLLEXPORT Datum Overlaps_tstzspanset_temporal(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Overlaps_tstzspanset_temporal);
+/**
+ * @ingroup mobilitydb_temporal_bbox_topo
+ * @brief Return true if a timestamptz span set and the timestamptz span set of a
+ * temporal value overlap
+ * @sqlfn spanOverlaps(), tboxOverlaps(), stboxOverlaps(), tpcboxOverlaps()
+ * @sqlop @p &&
+ */
+inline Datum
+Overlaps_tstzspanset_temporal(PG_FUNCTION_ARGS)
+{
+  return Boxop_tstzspanset_temporal(fcinfo, &overlaps_span_span);
+}
+
+PGDLLEXPORT Datum Overlaps_temporal_tstzspanset(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Overlaps_temporal_tstzspanset);
+/**
+ * @ingroup mobilitydb_temporal_bbox_topo
+ * @brief Return true if the timestamptz span set of a temporal value and
+ * a timestamptz span set overlap
+ * @sqlfn spanOverlaps(), tboxOverlaps(), stboxOverlaps(), tpcboxOverlaps()
+ * @sqlop @p &&
+ */
+inline Datum
+Overlaps_temporal_tstzspanset(PG_FUNCTION_ARGS)
+{
+  return Boxop_temporal_tstzspanset(fcinfo, &overlaps_span_span);
+}
+
 PGDLLEXPORT Datum Overlaps_tstzspan_temporal(PG_FUNCTION_ARGS);
 PG_FUNCTION_INFO_V1(Overlaps_tstzspan_temporal);
 /**
@@ -303,6 +515,36 @@ Overlaps_temporal_temporal(PG_FUNCTION_ARGS)
 /*****************************************************************************
  * contains
  *****************************************************************************/
+
+PGDLLEXPORT Datum Contains_tstzspanset_temporal(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Contains_tstzspanset_temporal);
+/**
+ * @ingroup mobilitydb_temporal_bbox_topo
+ * @brief Return true if a timestamptz span set contains the one of a
+ * temporal value
+ * @sqlfn spanContains(), tboxContains(), stboxContains(), tpcboxContains()
+ * @sqlop @p @>
+ */
+inline Datum
+Contains_tstzspanset_temporal(PG_FUNCTION_ARGS)
+{
+  return Boxop_tstzspanset_temporal(fcinfo, &contains_span_span);
+}
+
+PGDLLEXPORT Datum Contains_temporal_tstzspanset(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Contains_temporal_tstzspanset);
+/**
+ * @ingroup mobilitydb_temporal_bbox_topo
+ * @brief Return true if the timestamptz span set of a temporal value
+ * contains a timestamptz span set
+ * @sqlfn spanContains(), tboxContains(), stboxContains(), tpcboxContains()
+ * @sqlop @p @>
+ */
+inline Datum
+Contains_temporal_tstzspanset(PG_FUNCTION_ARGS)
+{
+  return Boxop_temporal_tstzspanset(fcinfo, &contains_span_span);
+}
 
 PGDLLEXPORT Datum Contains_tstzspan_temporal(PG_FUNCTION_ARGS);
 PG_FUNCTION_INFO_V1(Contains_tstzspan_temporal);
@@ -353,6 +595,36 @@ Contains_temporal_temporal(PG_FUNCTION_ARGS)
  * contained
  *****************************************************************************/
 
+PGDLLEXPORT Datum Contained_tstzspanset_temporal(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Contained_tstzspanset_temporal);
+/**
+ * @ingroup mobilitydb_temporal_bbox_topo
+ * @brief Return true if a timestamptz span set is contained in the
+ * timestamptz span set of a temporal value
+ * @sqlfn spanContained(), tboxContained(), stboxContained(), tpcboxContained()
+ * @sqlop @p <@
+ */
+inline Datum
+Contained_tstzspanset_temporal(PG_FUNCTION_ARGS)
+{
+  return Boxop_tstzspanset_temporal(fcinfo, &contained_span_span);
+}
+
+PGDLLEXPORT Datum Contained_temporal_tstzspanset(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Contained_temporal_tstzspanset);
+/**
+ * @ingroup mobilitydb_temporal_bbox_topo
+ * @brief Return true if the timestamptz span set of a temporal value is
+ * contained in the timestamptz span set
+ * @sqlfn spanContained(), tboxContained(), stboxContained(), tpcboxContained()
+ * @sqlop @p <@
+ */
+inline Datum
+Contained_temporal_tstzspanset(PG_FUNCTION_ARGS)
+{
+  return Boxop_temporal_tstzspanset(fcinfo, &contained_span_span);
+}
+
 PGDLLEXPORT Datum Contained_tstzspan_temporal(PG_FUNCTION_ARGS);
 PG_FUNCTION_INFO_V1(Contained_tstzspan_temporal);
 /**
@@ -402,6 +674,36 @@ Contained_temporal_temporal(PG_FUNCTION_ARGS)
  * same
  *****************************************************************************/
 
+PGDLLEXPORT Datum Same_tstzspanset_temporal(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Same_tstzspanset_temporal);
+/**
+ * @ingroup mobilitydb_temporal_bbox_topo
+ * @brief Return true if a timestamptz span set and the timestamptz span set of a
+ * temporal value are equal in the common dimensions
+ * @sqlfn spanSame(), tboxSame(), stboxSame(), tpcboxSame()
+ * @sqlop @p ~=
+ */
+inline Datum
+Same_tstzspanset_temporal(PG_FUNCTION_ARGS)
+{
+  return Boxop_tstzspanset_temporal(fcinfo, &same_span_span);
+}
+
+PGDLLEXPORT Datum Same_temporal_tstzspanset(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Same_temporal_tstzspanset);
+/**
+ * @ingroup mobilitydb_temporal_bbox_topo
+ * @brief Return true if the timestamptz span set of a temporal value and
+ * a timestamptz span set are equal in the common dimensions
+ * @sqlfn spanSame(), tboxSame(), stboxSame(), tpcboxSame()
+ * @sqlop @p ~=
+ */
+inline Datum
+Same_temporal_tstzspanset(PG_FUNCTION_ARGS)
+{
+  return Boxop_temporal_tstzspanset(fcinfo, &same_span_span);
+}
+
 PGDLLEXPORT Datum Same_tstzspan_temporal(PG_FUNCTION_ARGS);
 PG_FUNCTION_INFO_V1(Same_tstzspan_temporal);
 /**
@@ -450,6 +752,36 @@ Same_temporal_temporal(PG_FUNCTION_ARGS)
 /*****************************************************************************
  * adjacent
  *****************************************************************************/
+
+PGDLLEXPORT Datum Adjacent_tstzspanset_temporal(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Adjacent_tstzspanset_temporal);
+/**
+ * @ingroup mobilitydb_temporal_bbox_topo
+ * @brief Return true if a timestamptz span set and the timestamptz span set of a
+ * temporal value are adjacent
+ * @sqlfn spanAdjacent(), tboxAdjacent(), stboxAdjacent(), tpcboxAdjacent()
+ * @sqlop @p -|-
+ */
+inline Datum
+Adjacent_tstzspanset_temporal(PG_FUNCTION_ARGS)
+{
+  return Boxop_tstzspanset_temporal(fcinfo, &adjacent_span_span);
+}
+
+PGDLLEXPORT Datum Adjacent_temporal_tstzspanset(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Adjacent_temporal_tstzspanset);
+/**
+ * @ingroup mobilitydb_temporal_bbox_topo
+ * @brief Return true if the timestamptz span set of a temporal value
+ * and a timestamptz span set are adjacent
+ * @sqlfn spanAdjacent(), tboxAdjacent(), stboxAdjacent(), tpcboxAdjacent()
+ * @sqlop @p -|-
+ */
+inline Datum
+Adjacent_temporal_tstzspanset(PG_FUNCTION_ARGS)
+{
+  return Boxop_temporal_tstzspanset(fcinfo, &adjacent_span_span);
+}
 
 PGDLLEXPORT Datum Adjacent_tstzspan_temporal(PG_FUNCTION_ARGS);
 PG_FUNCTION_INFO_V1(Adjacent_tstzspan_temporal);
@@ -985,3 +1317,83 @@ Adjacent_tnumber_tnumber(PG_FUNCTION_ARGS)
 
 /*****************************************************************************/
 /* GENERATED-BOXOPS-END tbox */
+
+/*****************************************************************************
+ * Distance of a timestamptz span or span set and the time span of a value
+ *****************************************************************************/
+
+PGDLLEXPORT Datum Distance_tstzspan_temporal(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Distance_tstzspan_temporal);
+/**
+ * @ingroup mobilitydb_temporal_dist
+ * @brief Return the distance between a timestamptz span and the time span of a temporal value
+ * @sqlfn spanDistance()
+ */
+Datum
+Distance_tstzspan_temporal(PG_FUNCTION_ARGS)
+{
+  Span *s = PG_GETARG_SPAN_P(0);
+  Temporal *temp = PG_GETARG_TEMPORAL_P(1);
+  Interval *result = distance_tstzspan_temporal(s, temp);
+  PG_FREE_IF_COPY(s, 0);
+  PG_FREE_IF_COPY(temp, 1);
+  PG_RETURN_INTERVAL_P(result);
+}
+
+PGDLLEXPORT Datum Distance_temporal_tstzspan(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Distance_temporal_tstzspan);
+/**
+ * @ingroup mobilitydb_temporal_dist
+ * @brief Return the distance between the time span of a temporal value and a timestamptz span, the twin of
+ * #Distance_tstzspan_temporal
+ * @sqlfn spanDistance()
+ */
+Datum
+Distance_temporal_tstzspan(PG_FUNCTION_ARGS)
+{
+  Temporal *temp = PG_GETARG_TEMPORAL_P(0);
+  Span *s = PG_GETARG_SPAN_P(1);
+  Interval *result = distance_tstzspan_temporal(s, temp);
+  PG_FREE_IF_COPY(temp, 0);
+  PG_FREE_IF_COPY(s, 1);
+  PG_RETURN_INTERVAL_P(result);
+}
+
+PGDLLEXPORT Datum Distance_tstzspanset_temporal(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Distance_tstzspanset_temporal);
+/**
+ * @ingroup mobilitydb_temporal_dist
+ * @brief Return the distance between a timestamptz span set and the time span of a temporal value
+ * @sqlfn spansetDistance()
+ */
+Datum
+Distance_tstzspanset_temporal(PG_FUNCTION_ARGS)
+{
+  SpanSet *ss = PG_GETARG_SPANSET_P(0);
+  Temporal *temp = PG_GETARG_TEMPORAL_P(1);
+  Interval *result = distance_tstzspanset_temporal(ss, temp);
+  PG_FREE_IF_COPY(ss, 0);
+  PG_FREE_IF_COPY(temp, 1);
+  PG_RETURN_INTERVAL_P(result);
+}
+
+PGDLLEXPORT Datum Distance_temporal_tstzspanset(PG_FUNCTION_ARGS);
+PG_FUNCTION_INFO_V1(Distance_temporal_tstzspanset);
+/**
+ * @ingroup mobilitydb_temporal_dist
+ * @brief Return the distance between the time span of a temporal value and a timestamptz span set, the twin of
+ * #Distance_tstzspanset_temporal
+ * @sqlfn spansetDistance()
+ */
+Datum
+Distance_temporal_tstzspanset(PG_FUNCTION_ARGS)
+{
+  Temporal *temp = PG_GETARG_TEMPORAL_P(0);
+  SpanSet *ss = PG_GETARG_SPANSET_P(1);
+  Interval *result = distance_tstzspanset_temporal(ss, temp);
+  PG_FREE_IF_COPY(temp, 0);
+  PG_FREE_IF_COPY(ss, 1);
+  PG_RETURN_INTERVAL_P(result);
+}
+
+/*****************************************************************************/

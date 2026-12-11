@@ -57,7 +57,15 @@ extern bool ensure_valid_trgeometry_trgeometry(const Temporal *temp1,
   const Temporal *temp2);
 extern bool ensure_valid_trgeometry_tpoint(const Temporal *temp1,
   const Temporal *temp2);
+extern int trgeometry_geo_common_dims(const Temporal *temp,
+  const GSERIALIZED *gs, const Temporal **outt, const GSERIALIZED **outg);
+extern int trgeometry_temporal_common_dims(const Temporal *temp1,
+  const Temporal *temp2, const Temporal **out1, const Temporal **out2);
+extern void trgeometry_operand_free(const void *arg, const void *operand);
 extern const GSERIALIZED *trgeometry_geom_p(const Temporal *temp);
+extern bool trgeometry_ref_is_flat(const GSERIALIZED *gs);
+extern bool trgeometry_shadow_rigid(const Temporal *temp);
+extern Temporal *trgeometry_shadow(const Temporal *temp);
 
 /* Input/output functions */
 
@@ -82,6 +90,13 @@ extern Temporal *geometry_tpose_to_trgeometry_intl(const GSERIALIZED *gs,
 
 extern bool trgeometry_value_at_timestamptz_intl(const Temporal *temp, TimestampTz t,
   bool strict, Datum *result);
+
+/* Modification functions */
+
+extern Temporal *trgeometry_append_tinstant(const Temporal *temp, const TInstant *inst, interpType interp, double maxdist, const Interval *maxt, bool expand);
+extern Temporal *trgeometry_append_tsequence(const Temporal *temp, const TSequence *seq, bool expand);
+extern Temporal *trgeometry_merge(const Temporal *temp1, const Temporal *temp2);
+extern Temporal *trgeometry_merge_array(Temporal **temparr, int count);
 
 /* Restriction functions */
 

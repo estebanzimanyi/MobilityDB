@@ -88,16 +88,13 @@
  * collinear as #float_collinear decides it
  * @param[in] np1,np2,np3 Values
  * @param[in] t1,t2,t3 Timestamps of the values, in increasing order
- * @param[in] constructed True when the middle value is constructed, false
- * when the three values are input values
  */
 bool
 npoint_collinear(const Npoint *np1, const Npoint *np2, const Npoint *np3,
-  TimestampTz t1, TimestampTz t2, TimestampTz t3, bool constructed)
+  TimestampTz t1, TimestampTz t2, TimestampTz t3)
 {
   assert(np1->rid == np2->rid); assert(np1->rid == np3->rid);
-  return float_collinear(np1->pos, np2->pos, np3->pos, t1, t2, t3,
-    constructed);
+  return float_collinear(np1->pos, np2->pos, np3->pos, t1, t2, t3);
 }
 
 /**
@@ -116,44 +113,6 @@ npointsegm_interpolate(const Npoint *start, const Npoint *end,
     (double) ((long double)(end->pos - start->pos) * ratio);
   Npoint *result = npoint_make(start->rid, pos);
   return result;
-}
-
-/**
- * @brief Return the location of a network point in a network point segment
- * @details The location is a float in (0,1) if the segment intersects the
- * network point. The function returns -1.0 if the network point is not located
- * in the segment or if it is approximately equal to the start or the end
- * values.
- * @param[in] start,end Values defining the segment
- * @param[in] value Value to locate
- * @note The function returns -1.0 if the network point is approximately equal 
- * to the start or the end network points since it is used in the lifting
- * infrastructure for determining the crossings or the turning points after
- * verifying that the bounds of the segment are not equal to the value.
- */
-long double
-npointsegm_locate(const Npoint *start, const Npoint *end, const Npoint *value)
-{
-  /* This function is called for temporal sequences and thus the start and
-   * end values have the same road identifier */
-  assert(start->rid == end->rid); 
-   /* Return if the value to locate has a different road identifier */
-  if (start->rid != value->rid)
-    return -1.0;
-  double min = Min(start->pos, end->pos);
-  double max = Max(start->pos, end->pos);
-  /* If value is to the left or to the right of the position range */
-  if ((value->pos < start->pos && value->pos < end->pos) ||
-      (value->pos > start->pos && value->pos > end->pos))
-    return -1.0;
-
-  double range = (max - min);
-  double partial = (value->pos - min);
-  double fraction = start->pos < end->pos ? 
-    partial / range : 1 - partial / range;
-  if (fabs(fraction) < MEOS_EPSILON || fabs(fraction - 1.0) < MEOS_EPSILON)
-    return -1.0;
-  return fraction;
 }
 
 /*****************************************************************************
@@ -588,6 +547,60 @@ npoint_as_ewkt(const Npoint *np, int maxdd, size_t *size_out)
 }
 
 /**
+ * @brief Return the (Extended) Well-Known Text (WKT or EWKT) representation
+ * of an array of network points, each written by #npoint_as_text or #npoint_as_ewkt
+ * @param[in] nparr Array of network points
+ * @param[in] count Number of elements in the input array
+ * @param[in] maxdd Maximum number of decimal digits
+ * @param[in] extended True when the output is in EWKT
+ */
+static char **
+npointarr_wkt_out(const Npoint **nparr, int count, int maxdd, bool extended)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(nparr, NULL);
+  if (! ensure_positive(count) || ! ensure_not_negative(maxdd))
+    return NULL;
+
+  char **result = palloc(sizeof(char *) * count);
+  size_t size_out;
+  for (int i = 0; i < count; i++)
+    result[i] = extended ? npoint_as_ewkt(nparr[i], maxdd, &size_out) :
+      npoint_as_text(nparr[i], maxdd, &size_out);
+  return result;
+}
+
+/**
+ * @ingroup meos_npoint_base_inout
+ * @brief Return the Well-Known Text (WKT) representation of an array of
+ * network points
+ * @param[in] nparr Array of network points
+ * @param[in] count Number of elements in the input array
+ * @param[in] maxdd Maximum number of decimal digits
+ * @csqlfn #Spatialarr_as_text()
+ */
+char **
+npointarr_as_text(const Npoint **nparr, int count, int maxdd)
+{
+  return npointarr_wkt_out(nparr, count, maxdd, false);
+}
+
+/**
+ * @ingroup meos_npoint_base_inout
+ * @brief Return the Extended Well-Known Text (EWKT) representation of an
+ * array of network points
+ * @param[in] nparr Array of network points
+ * @param[in] count Number of elements in the input array
+ * @param[in] maxdd Maximum number of decimal digits
+ * @csqlfn #Spatialarr_as_ewkt()
+ */
+char **
+npointarr_as_ewkt(const Npoint **nparr, int count, int maxdd)
+{
+  return npointarr_wkt_out(nparr, count, maxdd, true);
+}
+
+/**
  * @ingroup meos_npoint_base_inout
  * @brief Return the Well-Known Text (WKT) representation of a network segment
  * @param[in] ns Network segment
@@ -1011,27 +1024,44 @@ npoint_to_nsegment(const Npoint *np)
 /**
  * @ingroup meos_internal_box_constructor
  * @brief Return in the last argument the spatiotemporal box of a network point
+ * @details The box is the point of the route at the position, whose
+ * coordinates #route_point_at reads from the line and the fractions of the
+ * route kept by the ways cache, as #tnpointinst_tgeompointinst reads them for
+ * the conversion, so they are the coordinates of #npoint_to_geompoint. A
+ * route is a planar line without Z (#ensure_valid_route)
  * @param[in] np Network point
  * @param[out] box Spatiotemporal box
+ * @return False where the route is not found
  */
 bool
 npoint_set_stbox(const Npoint *np, STBox *box)
 {
-  GSERIALIZED *geom = npoint_to_geompoint(np);
-  bool result = geo_set_stbox(geom, box);
-  pfree(geom);
-  return result;
+  assert(np); assert(box);
+  /* A route that is found is not empty. The line belongs to the ways cache */
+  const double *fracs;
+  const LWLINE *line = route_line_bound(np->rid, NULL, &fracs);
+  if (! line)
+    return false;
+  POINT4D pt;
+  route_point_at(line->points, ptarray_length_2d(line->points), fracs,
+    np->pos, &pt);
+  stbox_set(true, false, false, line->srid, pt.x, pt.x, pt.y, pt.y, 0.0, 0.0,
+    NULL, box);
+  return true;
 }
 
 /**
  * @ingroup meos_npoint_base_conversion
  * @brief Convert a network point into a spatiotemporal box
+ * @details The argument is validated as #npoint_to_geompoint validates it
  * @param[in] np Network point
  * @csqlfn #Npoint_to_stbox()
  */
 STBox *
 npoint_to_stbox(const Npoint *np)
 {
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(np, NULL);
   STBox box;
   if (! npoint_set_stbox(np, &box))
     return NULL;
@@ -1042,11 +1072,11 @@ npoint_to_stbox(const Npoint *np)
  * @ingroup meos_internal_box_constructor
  * @brief Return in the last argument a spatiotemporal box constructed from
  * an array of network points
- * @details The geometry of a route is read once for each run of points on
- * it, which the order of the points of a set makes one run per route, and each
- * point is located on the route as #npointarr_geom locates it. The box of a
- * point is its coordinates, the ones #npoint_set_stbox reads back from the
- * serialized point
+ * @details The line of a route is read from the ways cache once for each run
+ * of points on it, which the order of the points of a set makes one run per
+ * route, and each point is located on it by #route_point_at, as
+ * #npoint_set_stbox locates one, so the box of a point is its coordinates. A
+ * route is a planar line without Z (#ensure_valid_route)
  * @param[in] values Network points
  * @param[in] count Number of elements in the array
  * @param[out] box Spatiotemporal box
@@ -1054,44 +1084,34 @@ npoint_to_stbox(const Npoint *np)
 void
 npointarr_set_stbox(const Datum *values, int count, STBox *box)
 {
-  LWGEOM *line = NULL;
+  const LWLINE *line = NULL;
+  const double *fracs = NULL;
+  double length = 0.0;
   int64 rid = 0;
-  int32_t srid = SRID_UNKNOWN;
-  bool hasz = false, geodetic = false;
   for (int i = 0; i < count; i++)
   {
     const Npoint *np = DatumGetNpointP(values[i]);
     if (! line || np->rid != rid)
     {
-      if (line)
-        lwgeom_free(line);
-      const GSERIALIZED *gsline = route_geom(np->rid);
-      if (! gsline)
+      /* A route that is found is not empty. The line belongs to the ways
+       * cache, which keeps the route used last while the next one is read */
+      line = route_line_bound(np->rid, NULL, &fracs);
+      if (! line)
         return;
       rid = np->rid;
-      srid = gserialized_get_srid(gsline);
-      hasz = (bool) FLAGS_GET_Z(gsline->gflags);
-      geodetic = (bool) FLAGS_GET_GEODETIC(gsline->gflags);
-      line = lwgeom_from_gserialized(gsline);
+      length = ptarray_length_2d(line->points);
     }
-    LWGEOM *point = lwgeom_line_interpolate_point(line, np->pos, srid, 0);
     POINT4D p;
-    lwpoint_getPoint4d_p((LWPOINT *) point, &p);
-    lwgeom_free(point);
+    route_point_at(line->points, length, fracs, np->pos, &p);
     if (i == 0)
-      stbox_set(true, hasz, geodetic, srid, p.x, p.x, p.y, p.y,
-        hasz ? p.z : 0.0, hasz ? p.z : 0.0, NULL, box);
+      stbox_set(true, false, false, line->srid, p.x, p.x, p.y, p.y, 0.0, 0.0,
+        NULL, box);
     else
     {
       box->xmin = Min(box->xmin, p.x); box->xmax = Max(box->xmax, p.x);
       box->ymin = Min(box->ymin, p.y); box->ymax = Max(box->ymax, p.y);
-      if (hasz)
-      {
-        box->zmin = Min(box->zmin, p.z); box->zmax = Max(box->zmax, p.z);
-      }
     }
   }
-  lwgeom_free(line);
   return;
 }
 
@@ -1158,6 +1178,8 @@ STBox *
 npoint_timestamptz_to_stbox(const Npoint *np, TimestampTz t)
 {
   VALIDATE_NOT_NULL(np, NULL);
+  if (! ensure_finite_timestamptz(t))
+    return NULL;
   STBox box;
   if (! npoint_timestamptz_set_stbox(np, t, &box))
     return NULL;
@@ -1304,51 +1326,98 @@ nsegment_to_geom(const Nsegment *ns)
 }
 
 /**
- * @brief Return the distance within which a point lies on a route when it is
- * a point MEOS constructs on that route
- * @details A point at a position along a route is computed in doubles, so it
- * lies off the route by the rounding of its coordinates, and the exact
- * distance between them is almost never zero. The distance is the band of a
- * constructed point the exact computation of MEOS admits,
- * #MEOS_GEOM_TOLERANCE plus four units of rounding of the largest coordinate
- * of the point, which no point lying genuinely off the route is within. It is
- * the tolerance of the casts from a geometry to a network point and a network
- * segment, which take no tolerance of their own.
- * @param[in] gs Point
+ * @brief Return a bound on the distance between a point a route constructs
+ * and the point of the route it stands for
+ * @details The bound is the largest, over the segments of the route, of the
+ * diagonal of the box of #segment_construction_bound, within which a point
+ * constructed on that segment lies of the point of the segment it stands for
+ * @param[in] line Route
  */
 double
-geompoint_route_band(const GSERIALIZED *gs)
+route_construction_bound(const LWLINE *line)
 {
-  const POINT2D *p = GSERIALIZED_POINT2D_P(gs);
-  return MEOS_GEOM_TOLERANCE + 4.0 * DBL_EPSILON * Max(fabs(p->x), fabs(p->y));
+  const POINTARRAY *pa = line->points;
+  double result = 0.0;
+  for (uint32_t i = 0; i + 1 < pa->npoints; i++)
+  {
+    const POINT2D *a = getPoint2d_cp(pa, i);
+    const POINT2D *b = getPoint2d_cp(pa, i + 1);
+    result = Max(result, hypot(segment_construction_bound(a->x, b->x),
+      segment_construction_bound(a->y, b->y)));
+  }
+  return result * (1.0 + 4.0 * DBL_EPSILON);
 }
 
 /**
- * @brief Keep a route as the nearest one to a point within a tolerance when
- * it is nearer than the nearest one so far
- * @details The step of #geompoint_to_npoint that both builds share, the
+ * @brief Return true if a point is one that MEOS constructs on a route
+ * @details A point at a position along a route is constructed in doubles, so
+ * it lies off the route by the rounding of its coordinates, and it is almost
+ * never exactly on it. The point is one the route constructs where a segment
+ * of the route meets the box of the point widened by the bound of that
+ * rounding for that segment (#segment_construction_bound), decided exactly
+ * (#segment_meets_point_box), which a point lying genuinely off the route is
+ * not within. This is how the casts
+ * from a geometry to a network point and a network segment, which take no
+ * tolerance, find the route of a point
+ * @param[in] line Route
+ * @param[in] gs Point
+ */
+bool
+route_constructs_point(const GSERIALIZED *line, const GSERIALIZED *gs)
+{
+  const POINT2D *p = GSERIALIZED_POINT2D_P(gs);
+  LWGEOM *geom = lwgeom_from_gserialized(line);
+  const POINTARRAY *pa = ((const LWLINE *) geom)->points;
+  bool result = false;
+  for (uint32_t i = 0; i + 1 < pa->npoints && ! result; i++)
+  {
+    const POINT2D *a = getPoint2d_cp(pa, i);
+    const POINT2D *b = getPoint2d_cp(pa, i + 1);
+    double ex = segment_construction_bound(a->x, b->x);
+    double ey = segment_construction_bound(a->y, b->y);
+    result = segment_meets_point_box(a->x, a->y, b->x, b->y, p->x, p->y,
+      ex, ey);
+  }
+  lwgeom_free(geom);
+  return result;
+}
+
+/**
+ * @brief Keep a route as the nearest one to a point where the point is on it
+ * and no route read before is nearer
+ * @details The step of #geompoint_to_npoint and
+ * #geompoint_to_npoint_tolerance that both builds share, the
  * MEOS build for every route of the ways CSV file and the PostgreSQL build
  * for every route the ways table returns, so that the two builds decide with
- * the same arithmetic. A route beyond the tolerance is no candidate, and of
- * two equally near routes the one with the least identifier is kept.
+ * the same arithmetic. The point is on a route within a tolerance, or, for
+ * the casts that take none, where the route constructs it
+ * (#route_constructs_point). Of two equally near routes the one with the
+ * least identifier is kept.
  * @param[in] gs Point
  * @param[in] gid Identifier of the route
  * @param[in] line Geometry of the route
- * @param[in] tolerance Maximum distance between the point and the route
+ * @param[in] tolerance Maximum distance between the point and the route,
+ * read where @p constructed is false
+ * @param[in] constructed True for the casts, which read the point as one the
+ * route constructs
  * @param[in,out] min_gid,min_dist,min_pos Route, distance and position of the
- * nearest route so far, `min_dist` being `DBL_MAX` before the first one
+ * nearest route read, `min_dist` being `DBL_MAX` before the first one
  */
 void
 route_nearest_update(const GSERIALIZED *gs, int64 gid,
-  const GSERIALIZED *line, double tolerance, int64 *min_gid,
+  const GSERIALIZED *line, double tolerance, bool constructed, int64 *min_gid,
   double *min_dist, double *min_pos)
 {
   if (geo_is_empty(line))
     return;
+  /* The test of a constructed point reads the extents of the segments first,
+   * so that it settles most routes before their distance is computed */
+  if (constructed && ! route_constructs_point(line, gs))
+    return;
   /* A distance raising an error, -1.0, makes no candidate */
   double dist = geom_distance2d(line, gs);
-  if (dist < 0.0 || dist > tolerance || dist > *min_dist ||
-      (dist == *min_dist && gid > *min_gid))
+  if (dist < 0.0 || (! constructed && dist > tolerance) ||
+      dist > *min_dist || (dist == *min_dist && gid > *min_gid))
     return;
   /* A position raising an error makes no candidate either */
   double pos = line_locate_point(line, gs);
@@ -1403,6 +1472,8 @@ geom_to_nsegment(const GSERIALIZED *gs)
       "Only point or line geometries accepted");
     return NULL;
   }
+  if (! ensure_srid_ways(gserialized_get_srid(gs)))
+    return NULL;
 
   Npoint **points;
   Npoint *np;
@@ -1410,19 +1481,19 @@ geom_to_nsegment(const GSERIALIZED *gs)
   if (geomtype == POINTTYPE)
   {
     points = palloc0(sizeof(Npoint *));
-    np = geompoint_to_npoint(gs, geompoint_route_band(gs));
+    np = geompoint_route_npoint(gs, 0.0, true);
     if (np)
       points[npoints++] = np;
   }
   else /* geomtype == LINETYPE */
   {
-    int numpoints = line_numpoints(gs);
+    int numpoints = line_num_points(gs);
     points = palloc0(sizeof(Npoint *) * numpoints);
     for (int i = 0; i < numpoints; i++)
     {
       /* The composing points are from 1 to numcount */
       const GSERIALIZED *point = line_point_n(gs, i + 1);
-      np = geompoint_to_npoint(point, geompoint_route_band(point));
+      np = geompoint_route_npoint(point, 0.0, true);
       if (np)
         points[npoints++] = np;
       /* Cannot pfree(point); */
@@ -1710,6 +1781,18 @@ srid_matches_ways(int32_t srid)
   return (ways_srid == SRID_UNKNOWN || ways_srid == srid);
 }
 
+/**
+ * @brief Ensure that a geometry in an SRID can be located on the routes of
+ * the ways network, which are in the SRID of the network
+ * @param[in] srid SRID of the geometry
+ */
+bool
+ensure_srid_ways(int32_t srid)
+{
+  int32_t ways_srid = get_srid_ways();
+  return ways_srid != SRID_INVALID && ensure_same_srid(srid, ways_srid);
+}
+
 /*****************************************************************************
  * Comparison functions for defining B-tree indexes
  *****************************************************************************/
@@ -1806,6 +1889,39 @@ npoint_sortkey_put(const Npoint *np, uint8_t *out)
   datum_sortkey_put(Int64GetDatum(np->rid), T_INT8, out);
   out += datum_sortkey_size(T_INT8);
   datum_sortkey_put(Float8GetDatum(np->pos), T_FLOAT8, out);
+  return out + datum_sortkey_size(T_FLOAT8);
+}
+
+/**
+ * @brief Return the number of bytes of the sort key of a network segment
+ */
+size_t
+nsegment_sortkey_size(void)
+{
+  return datum_sortkey_size(T_INT8) + 2 * datum_sortkey_size(T_FLOAT8);
+}
+
+/**
+ * @brief Write the sort key of a network segment
+ * @details The key holds the fields in the order #nsegment_cmp compares them,
+ * each written as #npoint_sortkey_put writes those of a network point: the
+ * route identifier as an 8-byte integer, then the two positions as 8-byte
+ * doubles. The positions are in [0, 1], finite numbers as every input
+ * requires, so #nsegment_cmp, which compares them with < and >, is a total
+ * order holding two segments equal exactly when #nsegment_eq does
+ * @param[in] ns Network segment
+ * @param[out] out Buffer of #nsegment_sortkey_size bytes
+ * @return The first byte after the key
+ */
+uint8_t *
+nsegment_sortkey_put(const Nsegment *ns, uint8_t *out)
+{
+  assert(ns); assert(out);
+  datum_sortkey_put(Int64GetDatum(ns->rid), T_INT8, out);
+  out += datum_sortkey_size(T_INT8);
+  datum_sortkey_put(Float8GetDatum(ns->pos1), T_FLOAT8, out);
+  out += datum_sortkey_size(T_FLOAT8);
+  datum_sortkey_put(Float8GetDatum(ns->pos2), T_FLOAT8, out);
   return out + datum_sortkey_size(T_FLOAT8);
 }
 
@@ -1921,6 +2037,39 @@ nsegment_cmp(const Nsegment *ns1, const Nsegment *ns2)
 }
 
 /**
+ * @brief Return the sort key of a network segment
+ * @param[in] ns Network segment
+ * @param[out] size Number of bytes of the key
+ * @see #nsegment_sortkey
+ */
+uint8_t *
+nsegment_sortkey_intl(const Nsegment *ns, size_t *size)
+{
+  assert(ns); assert(size);
+  *size = nsegment_sortkey_size();
+  uint8_t *result = palloc(*size);
+  nsegment_sortkey_put(ns, result);
+  return result;
+}
+
+/**
+ * @ingroup meos_npoint_base_comp
+ * @brief Return the sort key of a network segment, the bytes whose unsigned
+ * byte order is the order of #nsegment_cmp and whose byte equality is
+ * #nsegment_eq
+ * @param[in] ns Network segment
+ * @param[out] size Number of bytes of the key
+ * @errval NULL
+ */
+uint8_t *
+nsegment_sortkey(const Nsegment *ns, size_t *size)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ns, NULL); VALIDATE_NOT_NULL(size, NULL);
+  return nsegment_sortkey_intl(ns, size);
+}
+
+/**
  * @ingroup meos_npoint_base_comp
  * @brief Return true if the first network segment is less than the second one
  * @param[in] ns1,ns2 Network segments
@@ -2021,6 +2170,51 @@ npoint_hash_extended(const Npoint *np, uint64 seed)
   uint64 result = rid_hash;
   result ^= pos_hash;
   result = ROTATE_HIGH_AND_LOW_32BITS(result);
+  return result;
+}
+
+/**
+ * @ingroup meos_npoint_base_comp
+ * @brief Return the 32-bit hash value of a network segment
+ * @details Two segments #nsegment_eq reads as equal hash alike, since
+ * float8_hash hashes alike the positions float8_eq reads as equal
+ * @param[in] ns Network segment
+ * @errval UINT32_MAX
+ */
+uint32
+nsegment_hash(const Nsegment *ns)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ns, UINT32_MAX);
+
+  /* Merge the hashes of the route and of the two positions */
+  uint32 result = int64_hash(ns->rid);
+  result = pg_rotate_left32(result, 1);
+  result ^= float8_hash(ns->pos1);
+  result = pg_rotate_left32(result, 1);
+  result ^= float8_hash(ns->pos2);
+  return result;
+}
+
+/**
+ * @ingroup meos_npoint_base_comp
+ * @brief Return the 64-bit hash value of a network segment using a seed
+ * @param[in] ns Network segment
+ * @param[in] seed Seed
+ * @errval UINT64_MAX
+ */
+uint64
+nsegment_hash_extended(const Nsegment *ns, uint64 seed)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ns, UINT64_MAX);
+
+  /* Merge the hashes of the route and of the two positions */
+  uint64 result = int64_hash_extended(ns->rid, seed);
+  result = ROTATE_HIGH_AND_LOW_32BITS(result);
+  result ^= float8_hash_extended(ns->pos1, seed);
+  result = ROTATE_HIGH_AND_LOW_32BITS(result);
+  result ^= float8_hash_extended(ns->pos2, seed);
   return result;
 }
 

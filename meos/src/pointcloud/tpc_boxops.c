@@ -43,6 +43,7 @@
 /* C */
 #include <assert.h>
 #include <float.h>
+#include <math.h>
 #include <string.h>
 /* PostgreSQL */
 #include <postgres.h>
@@ -56,6 +57,9 @@
 #include <meos_pointcloud.h>
 #include "temporal/span.h"
 #include "temporal/temporal.h"
+#include "temporal/temporal_boxops.h"  /* tsequence_set_bbox_slice */
+#include "temporal/bbox_index.h"  /* bbox_merge_n */
+#include "geo/stbox_index.h"  /* stbox_adjust, stbox_size */
 #include "temporal/meos_catalog.h"  /* T_TPCPOINT */
 #include <utils/timestamp.h>   /* TimestampTzGetDatum */
 #include "pointcloud/meos_schema_hook.h"
@@ -156,6 +160,22 @@ tstzspan_set_tpcbox(const Span *s, TPCBox *box)
   memset(box, 0, sizeof(TPCBox));
   memcpy(&box->period, s, sizeof(Span));
   MEOS_FLAGS_SET_T(box->flags, true);
+  return;
+}
+
+/**
+ * @brief Return in the last argument a point cloud box constructed from a
+ * timestamptz span set
+ * @param[in] ss Timestamptz span set
+ * @param[out] box Bounding box carrying the span bounding the span set and
+ * no spatial dimension
+ * @note Mirrors #tstzspanset_set_stbox
+ */
+void
+tstzspanset_set_tpcbox(const SpanSet *ss, TPCBox *box)
+{
+  assert(ss); assert(box); assert(ss->spansettype == T_TSTZSPANSET);
+  tstzspan_set_tpcbox(&ss->span, box);
   return;
 }
 
@@ -308,7 +328,7 @@ tpc_extent_transfn(TPCBox *state, const Temporal *temp)
  * @brief Transition function for temporal extent aggregate of temporal point
  * cloud boxes
  * @param[in,out] state Current aggregate state @nullable
- * @param[in] box Temporal point cloud box to aggregate @nullable
+ * @param[in] bbox Temporal point cloud box to aggregate @nullable
  * @note The function is also the combine function of the extent aggregates
  * of temporal point cloud boxes and temporal point clouds, the box to
  * aggregate being the state of another partial aggregation
@@ -316,25 +336,25 @@ tpc_extent_transfn(TPCBox *state, const Temporal *temp)
  * @csqlaggfn #extentTransition()
  */
 TPCBox *
-tpcbox_extent_transfn(TPCBox *state, const TPCBox *box)
+tpcbox_extent_transfn(TPCBox *state, const TPCBox *bbox)
 {
   /* Can't do anything with null inputs */
-  if (! state && ! box)
+  if (! state && ! bbox)
     return NULL;
   /* Null state and non-null box, return a copy of the box */
   if (! state)
-    return tpcbox_copy(box);
+    return tpcbox_copy(bbox);
   /* Non-null state and null box, return the state */
-  if (! box)
+  if (! bbox)
     return state;
 
   /* Ensure the validity of the arguments */
-  if (! ensure_valid_tpcbox_tpcbox(state, box) ||
-      ! ensure_same_dimensionality(state->flags, box->flags))
+  if (! ensure_valid_tpcbox_tpcbox(state, bbox) ||
+      ! ensure_same_dimensionality(state->flags, bbox->flags))
     return NULL;
 
   /* Both state and box are not null */
-  tpcbox_expand(box, state);
+  tpcbox_expand(bbox, state);
   return state;
 }
 
@@ -346,6 +366,23 @@ tpcbox_extent_transfn(TPCBox *state, const TPCBox *box)
  * tpcbox-vs-tpcbox predicate (overlaps / contains / contained / same /
  * adjacent — i.e. the MEOS primitives in meos_pointcloud.h).
  *****************************************************************************/
+
+/**
+ * @brief Ensure the validity of a temporal point cloud value and a point
+ * cloud box: the box of the value and the box share their schema, their
+ * reference system and their geodetic flag, as #ensure_valid_tpcbox_tpcbox
+ * states it for two boxes
+ * @param[in] temp Temporal point cloud value
+ * @param[in] box Point cloud box
+ */
+bool
+ensure_valid_tpointcloud_tpcbox(const Temporal *temp, const TPCBox *box)
+{
+  VALIDATE_TPOINTCLOUD(temp, false); VALIDATE_TPCBOX(box, false);
+  TPCBox box1;
+  temporal_set_bbox(temp, &box1);
+  return ensure_valid_tpcbox_tpcbox(&box1, box);
+}
 
 /**
  * @brief Generic bbox dispatcher between a temporal pointcloud value and a
@@ -391,14 +428,14 @@ boxop_tpointcloud_tpointcloud(const Temporal *temp1, const Temporal *temp2,
  * @ingroup meos_pointcloud_bbox_topo
  * @brief Return true if a point cloud box is adjacent to the point cloud box of a
  * temporal point cloud
- * @param[in] box Point cloud box
+ * @param[in] bbox Point cloud box
  * @param[in] temp Temporal point cloud
  * @csqlfn #Adjacent_tpcbox_tpointcloud()
  */
 bool
-adjacent_tpcbox_tpointcloud(const TPCBox *box, const Temporal *temp)
+adjacent_tpcbox_tpointcloud(const TPCBox *bbox, const Temporal *temp)
 {
-  return boxop_tpointcloud_tpcbox(temp, box, &adjacent_tpcbox_tpcbox, INVERT);
+  return boxop_tpointcloud_tpcbox(temp, bbox, &adjacent_tpcbox_tpcbox, INVERT);
 }
 
 /**
@@ -406,13 +443,13 @@ adjacent_tpcbox_tpointcloud(const TPCBox *box, const Temporal *temp)
  * @brief Return true if the point cloud box of a temporal point cloud is adjacent to
  * a point cloud box
  * @param[in] temp Temporal point cloud
- * @param[in] box Point cloud box
+ * @param[in] bbox Point cloud box
  * @csqlfn #Adjacent_tpointcloud_tpcbox()
  */
 bool
-adjacent_tpointcloud_tpcbox(const Temporal *temp, const TPCBox *box)
+adjacent_tpointcloud_tpcbox(const Temporal *temp, const TPCBox *bbox)
 {
-  return boxop_tpointcloud_tpcbox(temp, box, &adjacent_tpcbox_tpcbox, INVERT_NO);
+  return boxop_tpointcloud_tpcbox(temp, bbox, &adjacent_tpcbox_tpcbox, INVERT_NO);
 }
 
 /**
@@ -432,14 +469,14 @@ adjacent_tpointcloud_tpointcloud(const Temporal *temp1, const Temporal *temp2)
  * @ingroup meos_pointcloud_bbox_topo
  * @brief Return true if a point cloud box is equal in the common dimensions to the point cloud box of a
  * temporal point cloud
- * @param[in] box Point cloud box
+ * @param[in] bbox Point cloud box
  * @param[in] temp Temporal point cloud
  * @csqlfn #Same_tpcbox_tpointcloud()
  */
 bool
-same_tpcbox_tpointcloud(const TPCBox *box, const Temporal *temp)
+same_tpcbox_tpointcloud(const TPCBox *bbox, const Temporal *temp)
 {
-  return boxop_tpointcloud_tpcbox(temp, box, &same_tpcbox_tpcbox, INVERT);
+  return boxop_tpointcloud_tpcbox(temp, bbox, &same_tpcbox_tpcbox, INVERT);
 }
 
 /**
@@ -447,13 +484,13 @@ same_tpcbox_tpointcloud(const TPCBox *box, const Temporal *temp)
  * @brief Return true if the point cloud box of a temporal point cloud is equal in the common dimensions to
  * a point cloud box
  * @param[in] temp Temporal point cloud
- * @param[in] box Point cloud box
+ * @param[in] bbox Point cloud box
  * @csqlfn #Same_tpointcloud_tpcbox()
  */
 bool
-same_tpointcloud_tpcbox(const Temporal *temp, const TPCBox *box)
+same_tpointcloud_tpcbox(const Temporal *temp, const TPCBox *bbox)
 {
-  return boxop_tpointcloud_tpcbox(temp, box, &same_tpcbox_tpcbox, INVERT_NO);
+  return boxop_tpointcloud_tpcbox(temp, bbox, &same_tpcbox_tpcbox, INVERT_NO);
 }
 
 /**
@@ -473,14 +510,14 @@ same_tpointcloud_tpointcloud(const Temporal *temp1, const Temporal *temp2)
  * @ingroup meos_pointcloud_bbox_topo
  * @brief Return true if a point cloud box is contained in the point cloud box of a
  * temporal point cloud
- * @param[in] box Point cloud box
+ * @param[in] bbox Point cloud box
  * @param[in] temp Temporal point cloud
  * @csqlfn #Contained_tpcbox_tpointcloud()
  */
 bool
-contained_tpcbox_tpointcloud(const TPCBox *box, const Temporal *temp)
+contained_tpcbox_tpointcloud(const TPCBox *bbox, const Temporal *temp)
 {
-  return boxop_tpointcloud_tpcbox(temp, box, &contained_tpcbox_tpcbox, INVERT);
+  return boxop_tpointcloud_tpcbox(temp, bbox, &contained_tpcbox_tpcbox, INVERT);
 }
 
 /**
@@ -488,13 +525,13 @@ contained_tpcbox_tpointcloud(const TPCBox *box, const Temporal *temp)
  * @brief Return true if the point cloud box of a temporal point cloud is contained in
  * a point cloud box
  * @param[in] temp Temporal point cloud
- * @param[in] box Point cloud box
+ * @param[in] bbox Point cloud box
  * @csqlfn #Contained_tpointcloud_tpcbox()
  */
 bool
-contained_tpointcloud_tpcbox(const Temporal *temp, const TPCBox *box)
+contained_tpointcloud_tpcbox(const Temporal *temp, const TPCBox *bbox)
 {
-  return boxop_tpointcloud_tpcbox(temp, box, &contained_tpcbox_tpcbox, INVERT_NO);
+  return boxop_tpointcloud_tpcbox(temp, bbox, &contained_tpcbox_tpcbox, INVERT_NO);
 }
 
 /**
@@ -514,14 +551,14 @@ contained_tpointcloud_tpointcloud(const Temporal *temp1, const Temporal *temp2)
  * @ingroup meos_pointcloud_bbox_topo
  * @brief Return true if a point cloud box contains the point cloud box of a
  * temporal point cloud
- * @param[in] box Point cloud box
+ * @param[in] bbox Point cloud box
  * @param[in] temp Temporal point cloud
  * @csqlfn #Contains_tpcbox_tpointcloud()
  */
 bool
-contains_tpcbox_tpointcloud(const TPCBox *box, const Temporal *temp)
+contains_tpcbox_tpointcloud(const TPCBox *bbox, const Temporal *temp)
 {
-  return boxop_tpointcloud_tpcbox(temp, box, &contains_tpcbox_tpcbox, INVERT);
+  return boxop_tpointcloud_tpcbox(temp, bbox, &contains_tpcbox_tpcbox, INVERT);
 }
 
 /**
@@ -529,13 +566,13 @@ contains_tpcbox_tpointcloud(const TPCBox *box, const Temporal *temp)
  * @brief Return true if the point cloud box of a temporal point cloud contains
  * a point cloud box
  * @param[in] temp Temporal point cloud
- * @param[in] box Point cloud box
+ * @param[in] bbox Point cloud box
  * @csqlfn #Contains_tpointcloud_tpcbox()
  */
 bool
-contains_tpointcloud_tpcbox(const Temporal *temp, const TPCBox *box)
+contains_tpointcloud_tpcbox(const Temporal *temp, const TPCBox *bbox)
 {
-  return boxop_tpointcloud_tpcbox(temp, box, &contains_tpcbox_tpcbox, INVERT_NO);
+  return boxop_tpointcloud_tpcbox(temp, bbox, &contains_tpcbox_tpcbox, INVERT_NO);
 }
 
 /**
@@ -555,14 +592,14 @@ contains_tpointcloud_tpointcloud(const Temporal *temp1, const Temporal *temp2)
  * @ingroup meos_pointcloud_bbox_topo
  * @brief Return true if a point cloud box overlaps the point cloud box of a
  * temporal point cloud
- * @param[in] box Point cloud box
+ * @param[in] bbox Point cloud box
  * @param[in] temp Temporal point cloud
  * @csqlfn #Overlaps_tpcbox_tpointcloud()
  */
 bool
-overlaps_tpcbox_tpointcloud(const TPCBox *box, const Temporal *temp)
+overlaps_tpcbox_tpointcloud(const TPCBox *bbox, const Temporal *temp)
 {
-  return boxop_tpointcloud_tpcbox(temp, box, &overlaps_tpcbox_tpcbox, INVERT);
+  return boxop_tpointcloud_tpcbox(temp, bbox, &overlaps_tpcbox_tpcbox, INVERT);
 }
 
 /**
@@ -570,13 +607,13 @@ overlaps_tpcbox_tpointcloud(const TPCBox *box, const Temporal *temp)
  * @brief Return true if the point cloud box of a temporal point cloud overlaps
  * a point cloud box
  * @param[in] temp Temporal point cloud
- * @param[in] box Point cloud box
+ * @param[in] bbox Point cloud box
  * @csqlfn #Overlaps_tpointcloud_tpcbox()
  */
 bool
-overlaps_tpointcloud_tpcbox(const Temporal *temp, const TPCBox *box)
+overlaps_tpointcloud_tpcbox(const Temporal *temp, const TPCBox *bbox)
 {
-  return boxop_tpointcloud_tpcbox(temp, box, &overlaps_tpcbox_tpcbox, INVERT_NO);
+  return boxop_tpointcloud_tpcbox(temp, bbox, &overlaps_tpcbox_tpcbox, INVERT_NO);
 }
 
 /**
@@ -660,7 +697,7 @@ nad_tpcbox_tpcbox(const TPCBox *box1, const TPCBox *box2)
  * @brief Return the nearest-approach distance between a temporal pointcloud
  *   value and a TPCBox
  * @param[in] temp Temporal pointcloud value
- * @param[in] box Bounding box
+ * @param[in] bbox Bounding box
  * @note A nearest approach is measured over the time the operands share, so
  * operands whose time frames do not intersect have none and the answer is
  * DBL_MAX
@@ -668,13 +705,13 @@ nad_tpcbox_tpcbox(const TPCBox *box1, const TPCBox *box2)
  * @csqlfn #NAD_tpointcloud_tpcbox() #NAD_tpcbox_tpointcloud()
  */
 double
-nad_tpointcloud_tpcbox(const Temporal *temp, const TPCBox *box)
+nad_tpointcloud_tpcbox(const Temporal *temp, const TPCBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_TPOINTCLOUD(temp, -1.0); VALIDATE_TPCBOX(box, -1.0);
+  VALIDATE_TPOINTCLOUD(temp, -1.0); VALIDATE_TPCBOX(bbox, -1.0);
   TPCBox tmp;
   temporal_set_bbox(temp, &tmp);
-  return nad_tpcbox_tpcbox(&tmp, box);
+  return nad_tpcbox_tpcbox(&tmp, bbox);
 }
 
 /**
@@ -730,5 +767,799 @@ nad_tpointcloud_tpointcloud(const Temporal *temp1, const Temporal *temp2)
   pfree(proj1); pfree(proj2);
   return result;
 }
+
+/* GENERATED-BOXSPLIT-BEGIN tpointcloud — tools/codegen/inherited/generate.py from templates/boxsplit.c.tmpl; DO NOT EDIT BY HAND;
+ * edit the template + manifest.d/boxsplit.yaml and re-run. */
+/**
+ * @ingroup meos_internal_pointcloud_bbox
+ * @brief Return a singleton array of point cloud boxes from a
+ * temporal point cloud value instant
+ * @param[in] inst Temporal instant
+ */
+TPCBox *
+tpointcloudinst_tpcboxes(const TInstant *inst)
+{
+  assert(inst); assert(tpointcloud_temptype(inst->temptype));
+  /* One bounding box per instant */
+  TPCBox *result = palloc(sizeof(TPCBox));
+  tpointcloudinst_set_tpcbox(inst, &result[0]);
+  return result;
+}
+
+/**
+ * @brief Return an array of point cloud boxes from the instants
+ * of a temporal point cloud value sequence with discrete interpolation
+ * @param[in] seq Temporal sequence
+ */
+static TPCBox *
+tpointcloudseq_disc_tpcboxes(const TSequence *seq)
+{
+  assert(seq); assert(tpointcloud_temptype(seq->temptype));
+  assert(MEOS_FLAGS_GET_INTERP(seq->flags) == DISCRETE);
+  /* One bounding box per instant */
+  TPCBox *result = palloc(sizeof(TPCBox) * seq->count);
+  for (int i = 0; i < seq->count; i++)
+    tpointcloudinst_set_tpcbox(TSEQUENCE_INST_N(seq, i), &result[i]);
+  return result;
+}
+
+/**
+ * @brief Return an array of point cloud boxes from the segments of a
+ * temporal point cloud value sequence with continuous interpolation (iterator
+ * function)
+ * @param[in] seq Temporal sequence
+ * @param[out] result Array of boxes
+ * @return Number of elements in the ouput array
+ */
+static int
+tpointcloudseq_cont_tpcboxes_iter(const TSequence *seq, TPCBox *result)
+{
+  assert(seq); assert(result); assert(tpointcloud_temptype(seq->temptype));
+  assert(MEOS_FLAGS_GET_INTERP(seq->flags) != DISCRETE);
+
+  /* Instantaneous sequence */
+  if (seq->count == 1)
+  {
+    tsequence_set_bbox_slice(seq, 0, 0, &result[0]);
+    return 1;
+  }
+
+  /* One bounding box per segment */
+  for (int i = 0; i < seq->count - 1; i++)
+    tsequence_set_bbox_slice(seq, i, i + 1, &result[i]);
+  return seq->count - 1;
+}
+
+/**
+ * @ingroup meos_internal_pointcloud_bbox
+ * @brief Return an array of point cloud boxes from the instants or segments
+ * of a temporal point cloud value sequence
+ * @details The choice between instants or segments depends, respectively, on
+ * whether the interpolation is discrete or continuous.
+ * @param[in] seq Temporal sequence
+ * @param[out] count Number of elements in the output array
+ */
+TPCBox *
+tpointcloudseq_tpcboxes(const TSequence *seq, int *count)
+{
+  assert(seq); assert(count); assert(tpointcloud_temptype(seq->temptype));
+
+  /* Discrete case */
+  if (MEOS_FLAGS_GET_INTERP(seq->flags) == DISCRETE)
+  {
+    *count = seq->count;
+    return tpointcloudseq_disc_tpcboxes(seq);
+  }
+
+  /* Continuous case */
+  int nboxes = (seq->count == 1) ? 1 : seq->count - 1;
+  TPCBox *result = palloc(sizeof(TPCBox) * nboxes);
+  *count = tpointcloudseq_cont_tpcboxes_iter(seq, result);
+  return result;
+}
+
+/**
+ * @ingroup meos_internal_pointcloud_bbox
+ * @brief Return an array of point cloud boxes from the segments of a
+ * temporal point cloud value sequence set
+ * @param[in] ss Temporal sequence set
+ * @param[out] count Number of elements in the output array
+ */
+TPCBox *
+tpointcloudseqset_tpcboxes(const TSequenceSet *ss, int *count)
+{
+  assert(ss); assert(count); assert(tpointcloud_temptype(ss->temptype));
+
+  /* One bounding box per segment */
+  TPCBox *result = palloc(sizeof(TPCBox) * ss->totalcount);
+  int nboxes = 0;
+  for (int i = 0; i < ss->count; i++)
+    nboxes += tpointcloudseq_cont_tpcboxes_iter(TSEQUENCESET_SEQ_N(ss, i),
+      &result[nboxes]);
+  assert(nboxes <= ss->totalcount);
+  *count = nboxes;
+  return result;
+}
+
+/**
+ * @ingroup meos_internal_pointcloud_bbox
+ * @brief Return an array of point cloud boxes from the instants or segments
+ * of a temporal point cloud value, its arguments valid
+ * @details The internal twin of #tpointcloud_tpcboxes, which an index calls
+ * @param[in] temp Temporal point cloud value
+ * @param[out] count Number of values of the output array
+ */
+TPCBox *
+tpointcloud_tpcboxes_intl(const Temporal *temp, int *count)
+{
+  assert(temp); assert(count); assert(tpointcloud_temptype(temp->temptype));
+  assert(temptype_subtype(temp->subtype));
+  switch (temp->subtype)
+  {
+    case TINSTANT:
+      *count = 1;
+      return tpointcloudinst_tpcboxes((TInstant *) temp);
+    case TSEQUENCE:
+      return tpointcloudseq_tpcboxes((TSequence *) temp, count);
+    default: /* TSEQUENCESET */
+      return tpointcloudseqset_tpcboxes((TSequenceSet *) temp, count);
+  }
+}
+
+/**
+ * @ingroup meos_pointcloud_bbox_split
+ * @brief Return an array of point cloud boxes from the instants or segments
+ * of a temporal point cloud value
+ * @details The choice between instants or segments depends, respectively, on
+ * whether the interpolation is discrete or continuous.
+ * @param[in] temp Temporal point cloud value
+ * @param[out] count Number of values of the output array
+ * @errval NULL
+ * @csqlfn #Tpointcloud_tpcboxes()
+ */
+TPCBox *
+tpointcloud_tpcboxes(const Temporal *temp, int *count)
+{
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  VALIDATE_TPOINTCLOUD(temp, NULL);
+  return tpointcloud_tpcboxes_intl(temp, count);
+}
+
+/*****************************************************************************/
+
+/**
+ * @brief Return an array of N point cloud boxes from the instants
+ * of a temporal point cloud value sequence with discrete interpolation
+ * @param[in] seq Temporal sequence
+ * @param[in] box_count Number of boxes
+ * @param[out] count Number of elements in the output array
+ */
+static TPCBox *
+tpointcloudseq_disc_split_n_tpcboxes(const TSequence *seq, int box_count,
+  int *count)
+{
+  assert(seq); assert(count); assert(tpointcloud_temptype(seq->temptype));
+  assert(MEOS_FLAGS_GET_INTERP(seq->flags) == DISCRETE);
+  assert(box_count > 0);
+
+  /* One bounding box per instant */
+  if (seq->count <= box_count)
+  {
+    *count = seq->count;
+    return tpointcloudseq_disc_tpcboxes(seq);
+  }
+
+  /* One bounding box per several consecutive instants */
+  TPCBox *result = palloc(sizeof(TPCBox) * box_count);
+  /* Minimum number of input instants merged together in an output box */
+  int size = seq->count / box_count;
+  /* Number of output boxes that result from merging (size + 1) instants */
+  int remainder = seq->count % box_count;
+  int i = 0; /* Loop variable for input instants */
+  for (int k = 0; k < box_count; k++)
+  {
+    int j = i + size;
+    if (k < remainder)
+      j++;
+    tpointcloudinst_set_tpcbox(TSEQUENCE_INST_N(seq, i), &result[k]);
+    for (int l = i + 1; l < j; l++)
+    {
+      TPCBox box;
+      tpointcloudinst_set_tpcbox(TSEQUENCE_INST_N(seq, l), &box);
+      tpcbox_expand(&box, &result[k]);
+    }
+    i = j;
+  }
+  assert(i == seq->count);
+  *count = box_count;
+  return result;
+}
+
+/**
+ * @brief Return an array of N point cloud boxes from the segments of a 
+ * temporal point cloud value sequence with continuous interpolation (iterator
+ * function)
+ * @param[in] seq Temporal point cloud value
+ * @param[in] box_count Number of boxes
+ * @param[out] result Array of boxes
+ */
+static int
+tpointcloudseq_cont_split_n_tpcboxes_iter(const TSequence *seq, int box_count,
+  TPCBox *result)
+{
+  assert(seq); assert(result); assert(tpointcloud_temptype(seq->temptype));
+  assert(MEOS_FLAGS_GET_INTERP(seq->flags) != DISCRETE);
+  assert(box_count > 0);
+
+  /* Instantaneous sequence */
+  if (seq->count == 1)
+  {
+    tsequence_set_bbox_slice(seq, 0, 0, &result[0]);
+    return 1;
+  }
+
+  /* One bounding box per segment */
+  int nsegs = seq->count - 1;
+  if (nsegs <= box_count)
+    return tpointcloudseq_cont_tpcboxes_iter(seq, result);
+
+  /* One bounding box per several consecutive segments */
+  /* Minimum number of input segments merged together in an output box */
+  int size = nsegs / box_count;
+  /* Number of output boxes that result from merging (size + 1) segments */
+  int remainder = nsegs % box_count;
+  int i = 0; /* Loop variable for input segments */
+  for (int k = 0; k < box_count; k++)
+  {
+    int j = i + size;
+    if (k < remainder)
+      j++;
+    tsequence_set_bbox_slice(seq, i, j, &result[k]);
+    i = j;
+  }
+  assert(i == nsegs);
+  return box_count;
+}
+
+/**
+ * @ingroup meos_internal_pointcloud_bbox
+ * @brief Return an array of N point cloud boxes from the instants or
+ * segments of a temporal point cloud value sequence
+ * @details The choice between instants or segments depends, respectively, on
+ * whether the interpolation is discrete or continuous.
+ * @param[in] seq Temporal sequence
+ * @param[in] box_count Number of boxes
+ * @param[out] count Number of elements in the output array
+ * @return If `seq->count <= box_count`, the result contains one box
+ * per instant or segment. Otherwise, consecutive instants or segments are
+ * combined into a single box in the result to reach the given number of
+ * boxes.
+ */
+TPCBox *
+tpointcloudseq_split_n_tpcboxes(const TSequence *seq, int box_count, int *count)
+{
+  assert(seq); assert(count); assert(tpointcloud_temptype(seq->temptype));
+  assert(box_count > 0);
+
+  /* Discrete case */
+  if (MEOS_FLAGS_GET_INTERP(seq->flags) == DISCRETE)
+    return tpointcloudseq_disc_split_n_tpcboxes(seq, box_count, count);
+
+  /* Continuous case */
+  int nboxes = (seq->count <= box_count) ?
+    (seq->count == 1 ? 1 : seq->count - 1) : box_count;
+  TPCBox *result = palloc(sizeof(TPCBox) * nboxes);
+  *count = tpointcloudseq_cont_split_n_tpcboxes_iter(seq, box_count, result);
+  return result;
+}
+
+/**
+ * @ingroup meos_internal_pointcloud_bbox
+ * @brief Return an array of N point cloud boxes from the segments of a
+ * temporal point cloud value sequence set
+ * @param[in] ss Temporal sequence set
+ * @param[in] box_count Number of boxes
+ * @param[out] count Number of elements in the output array
+ * @return If `ss->totalcount <= box_count`, the result contains one box per
+ * segment. Otherwise, consecutive input segments are combined into a single box
+ * in
+ * the result to reach the given number of boxes.
+ */
+TPCBox *
+tpointcloudseqset_split_n_tpcboxes(const TSequenceSet *ss, int box_count,
+  int *count)
+{
+  assert(ss); assert(count); assert(tpointcloud_temptype(ss->temptype));
+  assert(box_count > 0);
+
+  /* One bounding box per segment */
+  if (ss->totalcount <= box_count)
+    return tpointcloudseqset_tpcboxes(ss, count);
+
+  /* At most box_count boxes, the segments being more */
+  TPCBox *result = palloc(sizeof(TPCBox) * box_count);
+
+  /* Number of bounding boxes per composing sequence determined from the
+   * proportion of seq->count and ss->totalcount */
+  if (ss->count <= box_count)
+  {
+    int nboxes1 = 0;
+    for (int i = 0; i < ss->count; i++)
+    {
+      bool end = false;
+      const TSequence *seq = TSEQUENCESET_SEQ_N(ss, i);
+      int nboxes_seq = (int) (box_count * seq->count * 1.0 / ss->totalcount);
+      if (! nboxes_seq)
+        nboxes_seq = 1;
+      if (nboxes_seq + nboxes1 >= box_count)
+      {
+        end = true;
+        nboxes_seq = box_count - nboxes1;
+      }
+      nboxes1 += tpointcloudseq_cont_split_n_tpcboxes_iter(seq, nboxes_seq,
+        &result[nboxes1]);
+      if (end)
+        break;
+    }
+    assert(nboxes1 <= box_count);
+    *count = nboxes1;
+    return result;
+  }
+
+  /* Merge consecutive sequences to reach the maximum number of boxes */
+  /* Minimum number of sequences merged together in an output box */
+  int size = ss->count / box_count;
+  /* Number of output boxes that result from merging (size + 1) sequences */
+  int remainder = ss->count % box_count;
+  int i = 0; /* Loop variable for input sequences */
+  for (int k = 0; k < box_count; k++)
+  {
+    int j = i + size;
+    if (k < remainder)
+      j++;
+    tpointcloudseq_cont_split_n_tpcboxes_iter(TSEQUENCESET_SEQ_N(ss, i), 1,
+      &result[k]);
+    for (int l = i + 1; l < j; l++)
+    {
+      TPCBox box;
+      tpointcloudseq_cont_split_n_tpcboxes_iter(TSEQUENCESET_SEQ_N(ss, l), 1,
+        &box);
+      tpcbox_expand(&box, &result[k]);
+    }
+    i = j;
+  }
+  assert(i == ss->count);
+  *count = box_count;
+  return result;
+}
+
+/**
+ * @ingroup meos_internal_pointcloud_bbox
+ * @brief Return an array of N point cloud boxes obtained by merging
+ * consecutive instants or segments of a temporal point cloud value, its
+ * arguments valid
+ * @details The internal twin of #tpointcloud_split_n_tpcboxes, which an index calls
+ * @param[in] temp Temporal point cloud value
+ * @param[in] box_count Number of boxes
+ * @param[out] count Number of elements in the output array
+ */
+TPCBox *
+tpointcloud_split_n_tpcboxes_intl(const Temporal *temp, int box_count,
+  int *count)
+{
+  assert(temp); assert(count); assert(tpointcloud_temptype(temp->temptype));
+  assert(box_count > 0);
+  assert(temptype_subtype(temp->subtype));
+  switch (temp->subtype)
+  {
+    case TINSTANT:
+      *count = 1;
+      return tpointcloudinst_tpcboxes((TInstant *) temp);
+    case TSEQUENCE:
+      return tpointcloudseq_split_n_tpcboxes((TSequence *) temp, box_count,
+        count);
+    default: /* TSEQUENCESET */
+      return tpointcloudseqset_split_n_tpcboxes((TSequenceSet *) temp,
+        box_count, count);
+  }
+}
+
+/**
+ * @ingroup meos_pointcloud_bbox_split
+ * @brief Return an array of N point cloud boxes obtained by merging
+ * consecutive instants or segments of a temporal point cloud value
+ * @details The choice between instants or segments depends, respectively, on
+ * whether the interpolation is discrete or continuous.
+ * @param[in] temp Temporal point cloud value
+ * @param[in] box_count Number of boxes
+ * @param[out] count Number of elements in the output array
+ * @errval NULL
+ * @csqlfn #Tpointcloud_split_n_tpcboxes()
+ */
+TPCBox *
+tpointcloud_split_n_tpcboxes(const Temporal *temp, int box_count, int *count)
+{
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  VALIDATE_TPOINTCLOUD(temp, NULL);
+  if (! ensure_positive(box_count))
+    return NULL;
+  return tpointcloud_split_n_tpcboxes_intl(temp, box_count, count);
+}
+
+/*****************************************************************************
+ * split_each_n_tpcboxes function
+ *****************************************************************************/
+
+/**
+ * @brief Return an array of point cloud boxes obtained by merging
+ * consecutive instants of a temporal point cloud value sequence with discrete
+ * interpolation
+ * @param[in] seq Temporal sequence
+ * @param[in] elem_count Number of input instants merged into an output box
+ * @param[out] count Number of elements in the output array
+ */
+static TPCBox *
+tpointcloudseq_disc_split_each_n_tpcboxes(const TSequence *seq, int elem_count,
+  int *count)
+{
+  assert(seq); assert(count); assert(tpointcloud_temptype(seq->temptype));
+  assert(MEOS_FLAGS_GET_INTERP(seq->flags) == DISCRETE);
+  assert(elem_count > 0);
+
+  int nboxes = ceil((double) seq->count / (double) elem_count);
+  TPCBox *result = palloc(sizeof(TPCBox) * nboxes);
+  int k = 0;
+  for (int i = 0; i < seq->count; ++i)
+  {
+    if (i % elem_count == 0)
+      tpointcloudinst_set_tpcbox(TSEQUENCE_INST_N(seq, i), &result[k++]);
+    else
+    {
+      TPCBox box;
+      tpointcloudinst_set_tpcbox(TSEQUENCE_INST_N(seq, i), &box);
+      tpcbox_expand(&box, &result[k - 1]);
+    }
+  }
+  assert(k == nboxes);
+  *count = k;
+  return result;
+}
+
+/**
+ * @brief Return an array of point cloud boxes obtained by merging
+ * consecutive segments of a temporal point cloud value sequence (iterator
+ * function)
+ * @details The sequence has continuous interpolation.
+ * @param[in] seq Temporal sequence
+ * @param[in] elem_count Number of input segments merged into an output box
+ * @param[out] result Array of boxes
+ * @return Number of elements in the output array
+ */
+static int
+tpointcloudseq_cont_split_each_n_tpcboxes_iter(const TSequence *seq,
+  int elem_count, TPCBox *result)
+{
+  assert(seq); assert(result); assert(tpointcloud_temptype(seq->temptype));
+  assert(MEOS_FLAGS_GET_INTERP(seq->flags) != DISCRETE);
+  assert(elem_count > 0);
+
+  /* Instantaneous sequence */
+  if (seq->count == 1)
+  {
+    tsequence_set_bbox_slice(seq, 0, 0, &result[0]);
+    return 1;
+  }
+
+  /* General case */
+  int nboxes = ceil((double) (seq->count - 1) / (double) elem_count);
+  for (int k = 0; k < nboxes; k++)
+  {
+    int first = k * elem_count;
+    int last = Min(first + elem_count, seq->count - 1);
+    tsequence_set_bbox_slice(seq, first, last, &result[k]);
+  }
+  return nboxes;
+}
+
+/**
+ * @ingroup meos_internal_pointcloud_bbox
+ * @brief Return an array of point cloud boxes obtained by merging
+ * consecutive instants or segments of a temporal point cloud value sequence
+ * @details The choice between instants or segments depends, respectively, on
+ * whether the interpolation is discrete or continuous.
+ * @param[in] seq Temporal sequence
+ * @param[in] elem_count Number of input segments merged into an output box
+ * @param[out] count Number of elements in the output array
+ */
+TPCBox *
+tpointcloudseq_split_each_n_tpcboxes(const TSequence *seq, int elem_count,
+  int *count)
+{
+  assert(seq); assert(count); assert(tpointcloud_temptype(seq->temptype));
+  assert(elem_count > 0);
+
+  if (MEOS_FLAGS_GET_INTERP(seq->flags) == DISCRETE)
+    return tpointcloudseq_disc_split_each_n_tpcboxes(seq, elem_count, count);
+
+  /* Number of instants or segments */
+  int nelems = (seq->count == 1) ? 1 : seq->count - 1;
+  int nboxes = ceil((double) nelems / (double) elem_count);
+  TPCBox *result = palloc(sizeof(TPCBox) * nboxes);
+  *count = tpointcloudseq_cont_split_each_n_tpcboxes_iter(seq, elem_count,
+    result);
+  return result;
+}
+
+/**
+ * @ingroup meos_internal_pointcloud_bbox
+ * @brief Return an array of point cloud boxes obtained by merging
+ * consecutive segments of a temporal point cloud value sequence set 
+ * @param[in] ss Temporal sequence set
+ * @param[in] elem_count Number of input segments merged into an output box
+ * @param[out] count Number of elements in the output array
+ */
+TPCBox *
+tpointcloudseqset_split_each_n_tpcboxes(const TSequenceSet *ss, int elem_count,
+  int *count)
+{
+  assert(ss); assert(count); assert(tpointcloud_temptype(ss->temptype));
+  assert(elem_count > 0);
+
+  /* Singleton sequence set */
+  if (ss->count == 1)
+    return tpointcloudseq_split_each_n_tpcboxes(TSEQUENCESET_SEQ_N(ss, 0),
+      elem_count, count);
+
+  /* Iterate for every composing sequence */
+  int nboxes = 0;
+  TPCBox *result = palloc(sizeof(TPCBox) * ss->totalcount);
+  for (int i = 0; i < ss->count; ++i)
+    nboxes += tpointcloudseq_cont_split_each_n_tpcboxes_iter(
+      TSEQUENCESET_SEQ_N(ss, i), elem_count, &result[nboxes]);
+  *count = nboxes;
+  return result;
+}
+
+/**
+ * @ingroup meos_internal_pointcloud_bbox
+ * @brief Return an array of point cloud boxes obtained by merging
+ * consecutive instants or segments of a temporal point cloud value, its
+ * arguments valid
+ * @details The internal twin of #tpointcloud_split_each_n_tpcboxes, which an index
+ * calls
+ * @param[in] temp Temporal value
+ * @param[in] elem_count Number of input instants or segments merged into an
+ * output box
+ * @param[out] count Number of values of the output array
+ */
+TPCBox *
+tpointcloud_split_each_n_tpcboxes_intl(const Temporal *temp, int elem_count,
+  int *count)
+{
+  assert(temp); assert(count); assert(tpointcloud_temptype(temp->temptype));
+  assert(elem_count > 0);
+  assert(temptype_subtype(temp->subtype));
+  switch (temp->subtype)
+  {
+    case TINSTANT:
+      *count = 1;
+      return tpointcloudinst_tpcboxes((TInstant *) temp);
+    case TSEQUENCE:
+      return tpointcloudseq_split_each_n_tpcboxes((TSequence *) temp,
+        elem_count, count);
+    default: /* TSEQUENCESET */
+      return tpointcloudseqset_split_each_n_tpcboxes((TSequenceSet *) temp,
+        elem_count, count);
+  }
+}
+
+/**
+ * @ingroup meos_pointcloud_bbox_split
+ * @brief Return an array of point cloud boxes obtained by merging
+ * consecutive instants or segments of a temporal point cloud value
+ * @details The choice between instants or segments depends, respectively, on
+ * whether the interpolation is discrete or continuous.
+ * @param[in] temp Temporal value
+ * @param[in] elem_count Number of input instants or segments merged into an
+ * output box
+ * @param[out] count Number of values of the output array
+ * @errval NULL
+ * @csqlfn #Tpointcloud_split_each_n_tpcboxes()
+ */
+TPCBox *
+tpointcloud_split_each_n_tpcboxes(const Temporal *temp, int elem_count,
+  int *count)
+{
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  VALIDATE_TPOINTCLOUD(temp, NULL);
+  if (! ensure_positive(elem_count))
+    return NULL;
+  return tpointcloud_split_each_n_tpcboxes_intl(temp, elem_count, count);
+}
+
+/*****************************************************************************
+ * merge_n_tpcboxes and merge_each_n_tpcboxes functions
+ *****************************************************************************/
+
+/**
+ * @ingroup meos_internal_pointcloud_bbox
+ * @brief Return an array of N point cloud boxes obtained by merging the boxes
+ * of
+ * the consecutive instants or segments of a temporal point cloud value, each
+ * time the
+ * consecutive pair whose union adds the least size to theirs, its arguments
+ * valid
+ * @details The internal twin of #tpointcloud_merge_n_tpcboxes, which an index calls
+ * @param[in] temp Temporal value
+ * @param[in] box_count Number of boxes
+ * @param[out] count Number of values of the output array
+ */
+TPCBox *
+tpointcloud_merge_n_tpcboxes_intl(const Temporal *temp, int box_count,
+  int *count)
+{
+  assert(temp); assert(count); assert(tpointcloud_temptype(temp->temptype));
+  assert(box_count > 0);
+  TPCBox *result = tpointcloud_tpcboxes_intl(temp, count);
+  if (result)
+    *count = bbox_merge_n(T_TPCBOX, result, *count, box_count, &stbox_adjust,
+      &stbox_size);
+  return result;
+}
+
+/**
+ * @ingroup meos_pointcloud_bbox_split
+ * @brief Return an array of N point cloud boxes obtained by merging the boxes
+ * of
+ * the consecutive instants or segments of a temporal point cloud value, each
+ * time the
+ * consecutive pair whose union adds the least size to theirs
+ * @details The merge twin of #tpointcloud_split_n_tpcboxes, by #bbox_merge_n
+ * @param[in] temp Temporal value
+ * @param[in] box_count Number of boxes
+ * @param[out] count Number of values of the output array
+ * @errval NULL
+ * @csqlfn #Tpointcloud_merge_n_tpcboxes()
+ */
+TPCBox *
+tpointcloud_merge_n_tpcboxes(const Temporal *temp, int box_count, int *count)
+{
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  VALIDATE_TPOINTCLOUD(temp, NULL);
+  if (! ensure_positive(box_count))
+    return NULL;
+  return tpointcloud_merge_n_tpcboxes_intl(temp, box_count, count);
+}
+
+/**
+ * @ingroup meos_internal_pointcloud_bbox
+ * @brief Return an array of point cloud boxes obtained by merging the boxes of
+ * the
+ * consecutive instants or segments of a temporal point cloud value, each time
+ * the consecutive
+ * pair whose union adds the least size to theirs, until a box holds on
+ * average a number of them, its arguments valid
+ * @details The internal twin of #tpointcloud_merge_each_n_tpcboxes, which an index
+ * calls
+ * @param[in] temp Temporal value
+ * @param[in] elem_count Number of input instants or segments merged into an
+ * output box on average
+ * @param[out] count Number of values of the output array
+ */
+TPCBox *
+tpointcloud_merge_each_n_tpcboxes_intl(const Temporal *temp, int elem_count,
+  int *count)
+{
+  assert(temp); assert(count); assert(tpointcloud_temptype(temp->temptype));
+  assert(elem_count > 0);
+  TPCBox *result = tpointcloud_tpcboxes_intl(temp, count);
+  if (result)
+    *count = bbox_merge_each_n(T_TPCBOX, result, *count, elem_count,
+      &stbox_adjust, &stbox_size);
+  return result;
+}
+
+/**
+ * @ingroup meos_pointcloud_bbox_split
+ * @brief Return an array of point cloud boxes obtained by merging the boxes of
+ * the
+ * consecutive instants or segments of a temporal point cloud value, each time
+ * the consecutive
+ * pair whose union adds the least size to theirs, until a box holds on
+ * average a number of them
+ * @details The merge twin of #tpointcloud_split_each_n_tpcboxes, by
+ * #bbox_merge_each_n
+ * @param[in] temp Temporal value
+ * @param[in] elem_count Number of input instants or segments merged into an
+ * output box on average
+ * @param[out] count Number of values of the output array
+ * @errval NULL
+ * @csqlfn #Tpointcloud_merge_each_n_tpcboxes()
+ */
+TPCBox *
+tpointcloud_merge_each_n_tpcboxes(const Temporal *temp, int elem_count,
+  int *count)
+{
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  VALIDATE_TPOINTCLOUD(temp, NULL);
+  if (! ensure_positive(elem_count))
+    return NULL;
+  return tpointcloud_merge_each_n_tpcboxes_intl(temp, elem_count, count);
+}
+
+/*****************************************************************************
+ * merge_query_tpcboxes function
+ *****************************************************************************/
+
+/**
+ * @ingroup meos_internal_pointcloud_bbox
+ * @brief Return an array of point cloud boxes obtained by merging
+ * the boxes of the consecutive instants or segments of a
+ * temporal point cloud value into those a query of the extents of a query box
+ * is expected to read least, its arguments valid
+ * @details The internal twin of #tpointcloud_merge_query_tpcboxes, which an index
+ * calls
+ * @param[in] temp Temporal value
+ * @param[in] query Query box
+ * @param[out] count Number of values of the output array
+ */
+TPCBox *
+tpointcloud_merge_query_tpcboxes_intl(const Temporal *temp, const TPCBox *query,
+  int *count)
+{
+  assert(temp); assert(query); assert(count);
+  assert(tpointcloud_temptype(temp->temptype));
+  assert(ensure_valid_tpointcloud_tpcbox(temp, query));
+  TPCBox *result = tpointcloud_tpcboxes_intl(temp, count);
+  if (result)
+    *count = bbox_merge_query(T_TPCBOX, result, *count, query, &stbox_adjust,
+      &stbox_query_size);
+  return result;
+}
+
+/**
+ * @ingroup meos_pointcloud_bbox_split
+ * @brief Return an array of point cloud boxes obtained by merging
+ * the boxes of the consecutive instants or segments of a
+ * temporal point cloud value into those a query of the extents of a query box
+ * is expected to read least
+ * @details The query twin of #tpointcloud_merge_n_tpcboxes, by #bbox_merge_query:
+ * the widths of the query box are the extents of the query, its position is
+ * not read, and a dimension it lacks restricts no query
+ * @param[in] temp Temporal value
+ * @param[in] query Query box
+ * @param[out] count Number of values of the output array
+ * @errval NULL
+ * @csqlfn #Tpointcloud_merge_query_tpcboxes()
+ */
+TPCBox *
+tpointcloud_merge_query_tpcboxes(const Temporal *temp, const TPCBox *query,
+  int *count)
+{
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
+  /* Ensure the validity of the arguments */
+  VALIDATE_TPOINTCLOUD(temp, NULL); VALIDATE_NOT_NULL(query, NULL);
+  if (! ensure_valid_tpointcloud_tpcbox(temp, query))
+    return NULL;
+  return tpointcloud_merge_query_tpcboxes_intl(temp, query, count);
+}
+/* GENERATED-BOXSPLIT-END tpointcloud */
 
 /*****************************************************************************/

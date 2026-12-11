@@ -315,6 +315,7 @@ SELECT jsonbPathExists(jsonb '{"a": [1, 2, 3]}', '$.a[*] ? (@ > $x)', '{"x": 5}'
 jsonbPathMatch(jsonb,jsonpath,vars jsonb='{}',silent boolean=false) → boolean
 jsonbPathMatchTz(jsonb,jsonpath,vars jsonb='{}',silent boolean=false) → boolean
 </programlisting>
+				<para>The last argument suppresses the following errors: missing object field or array element, unexpected JSON item type, datetime and numeric errors; the result of a suppressed error, of a predicate whose result is unknown, or of a path returning no single Boolean is NULL. The functions ending in <varname>Tz</varname> compare date and time values across time zones.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT jsonbPathMatch(jsonb '{"a": [1, 2, 3]}', 'exists($.a[*] ? (@ > 2))');
 -- true
@@ -650,7 +651,7 @@ jsonbset @? jsonpath → boolean[]
 jsonbsetPathExists(jsonbset,vars jsonb='{}',silent boolean=false) → boolean[]
 jsonbsetPathExistsTz(jsonbset,vars jsonb='{}',silent boolean=false) → boolean[]
 </programlisting>
-				<para>The operator <varname>@?</varname> suppresses the following errors: missing object field or array element, unexpected JSON item type, datetime and numeric errors. The above functions can also suppress these types of errors by setting the last argument to true. This behavior might be helpful when searching JSON document collections of varying structure. The result is a Boolean for every value of the set, in the order of the values of the set.</para>
+				<para>The operator <varname>@?</varname> suppresses the following errors: missing object field or array element, unexpected JSON item type, datetime and numeric errors. The above functions can also suppress these types of errors by setting the last argument to true. This behavior might be helpful when searching JSON document collections of varying structure. The result is a Boolean for every value of the set, in the order of the values of the set; a value whose path raises a suppressed error has no result and is left out, and the result is NULL when every value is left out.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT jsonbset '{"{\"speed\": 10}", "{\"speed\": 20, \"units\": \"km/h\"}"}';
 -- {"{\"speed\": 10}", "{\"speed\": 20, \"units\": \"km/h\"}"}
@@ -673,7 +674,7 @@ jsonbset @@ jsonpath → boolean[]
 jsonbsetPathMatch(jsonbset,vars jsonb='{}',silent boolean=false) → boolean[]
 jsonbsetPathMatchTz(jsonbset,vars jsonb='{}',silent boolean=false) → boolean[]
 </programlisting>
-				<para>The operator <varname>@@</varname> suppresses the following errors: missing object field or array element, unexpected JSON item type, datetime and numeric errors. The above functions can also suppress these types of errors by setting the last argument to true. This behavior might be helpful when searching JSON document collections of varying structure. The result is a Boolean for every value of the set, in the order of the values of the set.</para>
+				<para>The operator <varname>@@</varname> suppresses the following errors: missing object field or array element, unexpected JSON item type, datetime and numeric errors. The above functions can also suppress these types of errors by setting the last argument to true. This behavior might be helpful when searching JSON document collections of varying structure. The result is a Boolean for every value of the set, in the order of the values of the set; a value whose predicate raises a suppressed error, is unknown, or returns no single Boolean has no result and is left out, and the result is NULL when every value is left out.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT jsonbset '{"{\"speed\": 10}", "{\"speed\": 20, \"units\": \"km/h\"}"}';
 -- {"{\"speed\": 10}", "{\"speed\": 20, \"units\": \"km/h\"}"}
@@ -712,7 +713,7 @@ SELECT jsonbsetPathQueryArrayTz(set(ARRAY[jsonb
 			<listitem xml:id="jsonbset_path_query_first">
 				<indexterm significance="normal"><primary><varname>jsonbsetPathQueryFirst</varname></primary></indexterm>
 				<indexterm significance="normal"><primary><varname>jsonbsetPathQueryFirstTz</varname></primary></indexterm>
-				<para>Return the fist item returned by a JSON path from a JSONB set</para>
+				<para>Return the first item returned by a JSON path from a JSONB set</para>
 				<programlisting role="syntax" xml:space="preserve" format="linespecific">
 jsonbsetPathQueryFirst(jsonbset,vars jsonb='{}',silent boolean=false) → jsonbset
 jsonbsetPathQueryFirstTz(jsonbset,vars jsonb='{}',silent boolean=false) → jsonbset
@@ -1095,7 +1096,8 @@ SELECT valueAtTimestamp(tjsonb '[{"vehicleId": 1, "location": "Point(1 1)"}@2001
 				<para>Transform a temporal JSONB to another subtype</para>
 				<programlisting role="syntax" xml:space="preserve" format="linespecific">
 tjsonbInst(tjsonb) → tjsonbInst
-tjsonbSeq(tjsonb,interp text='step') → tjsonbSeq
+tjsonbSeq(tjsonb) → tjsonbSeq
+tjsonbSeq(tjsonb,interp text) → tjsonbSeq
 tjsonbSeqSet(tjsonb) → tjsonbSeqSet
 </programlisting>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
@@ -1246,16 +1248,19 @@ SELECT tjsonbArrayElement(tjsonb '[["Grand Place", "La Bourse"]@2001-01-01,
 			<listitem xml:id="tjsonb_talphanum">
 				<indexterm significance="normal"><primary><varname>tbool</varname></primary></indexterm>
 				<indexterm significance="normal"><primary><varname>tint</varname></primary></indexterm>
+				<indexterm significance="normal"><primary><varname>tbigint</varname></primary></indexterm>
 				<indexterm significance="normal"><primary><varname>tfloat</varname></primary></indexterm>
 				<indexterm significance="normal"><primary><varname>ttext</varname></primary></indexterm>
 				<para>Extract a temporal alphanumeric value from a temporal JSONB value given by a key</para>
 				<programlisting role="syntax" xml:space="preserve" format="linespecific">
 tbool(tjsonb,text,null_handle text='raise_exception') → tbool
 tint(tjsonb,text,null_handle text='raise_exception') → tint
+tbigint(tjsonb,text,null_handle text='raise_exception') → tbigint
 tfloat(tjsonb,text,interp text='linear',null_handle text='raise_exception') → tfloat
 ttext(tjsonb,text,null_handle text='raise_exception') → ttext
 </programlisting>
 				<para>Note that the value <varname>use_json_null</varname> cannot be used for the above functions and thus the default value <varname>'raise_exception'</varname> is used.</para>
+				<para>A JSON number, and a JSON string holding one, is converted as PostgreSQL casts a <varname>jsonb</varname> number: an integer is the number rounded to the nearest, half away from zero, a number outside the range of <varname>integer</varname> or <varname>bigint</varname> raises an error, and a float is the double nearest the number. A number keeps every digit up to the range of its type, so a <varname>tbigint</varname> holds 9007199254740993 exactly. A boolean read from a number is true when the number is not zero.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT tbool(tjsonb '[{"speed": 10, "lights": "on"}@2001-01-01,
   {"speed": 20, "lights": "on"}@2001-01-02]', 'lights');
@@ -1263,6 +1268,9 @@ SELECT tbool(tjsonb '[{"speed": 10, "lights": "on"}@2001-01-01,
 SELECT tint(tjsonb '[{"speed": 10, "units": "km/h"}@2001-01-01,
   {"speed": 20, "units": "km/h"}@2001-01-02]', 'speed');
 -- {[10@2001-01-01, 20@2001-01-02]}
+SELECT tbigint(tjsonb '[{"odometer": 9007199254740993}@2001-01-01,
+  {"odometer": 9007199254740995.5}@2001-01-02]', 'odometer');
+-- [9007199254740993@2001-01-01, 9007199254740996@2001-01-02]
 SELECT tfloat(tjsonb '{[{"speed": 10, "units": "km/h"}@2001-01-01,
   {"speed": 20, "units": "km/h"}@2001-01-02],
   [{"speed": 20}@2001-01-03, {"speed": 20}@2001-01-04]}', 'speed', 'step');
@@ -1499,7 +1507,7 @@ tjsonb @? jsonpath → tbool
 tjsonbPathExists(tjsonb,vars jsonb='{}',silent boolean=false) → tbool
 tjsonbPathExistsTz(tjsonb,vars jsonb='{}',silent boolean=false) → tbool
 </programlisting>
-				<para>The operator <varname>@?</varname> suppresses the following errors: missing object field or array element, unexpected JSON item type, datetime and numeric errors. The above functions can also suppress these types of errors by setting the last argument to true. This behavior might be helpful when searching JSON document collections of varying structure.</para>
+				<para>The operator <varname>@?</varname> suppresses the following errors: missing object field or array element, unexpected JSON item type, datetime and numeric errors. The above functions can also suppress these types of errors by setting the last argument to true. This behavior might be helpful when searching JSON document collections of varying structure. An instant whose path raises a suppressed error has no result and is left out, and the result is NULL when every instant is left out.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT tjsonb '[{"speed":10}@2001-01-01,
   {"speed": 20, "units": "km/h"}@2001-01-02]' @? '$.units ? (@ == "km/h")';
@@ -1528,7 +1536,7 @@ tjsonb @@ jsonpath → tbool
 tjsonbPathMatch(tjsonb,vars jsonb='{}',silent boolean=false) → tbool
 tjsonbPathMatchTz(tjsonb,vars jsonb='{}',silent boolean=false) → tbool
 </programlisting>
-				<para>The operator <varname>@@</varname> suppresses the following errors: missing object field or array element, unexpected JSON item type, datetime and numeric errors. The above functions can also suppress these types of errors by setting the last argument to true. This behavior might be helpful when searching JSON document collections of varying structure.</para>
+				<para>The operator <varname>@@</varname> suppresses the following errors: missing object field or array element, unexpected JSON item type, datetime and numeric errors. The above functions can also suppress these types of errors by setting the last argument to true. This behavior might be helpful when searching JSON document collections of varying structure. An instant whose predicate raises a suppressed error, is unknown, or returns no single Boolean has no result and is left out, and the result is NULL when every instant is left out.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT tjsonb '[{"speed":10}@2001-01-01,
   {"speed": 20, "units": "km/h"}@2001-01-02]' @@ '$.units == "km/h"';
@@ -1573,7 +1581,7 @@ SELECT tjsonbPathQueryArrayTz(tjsonb '[{"cameraId":25,
 			<listitem xml:id="tjsonb_path_query_first">
 				<indexterm significance="normal"><primary><varname>tjsonbPathQueryFirst</varname></primary></indexterm>
 				<indexterm significance="normal"><primary><varname>tjsonbPathQueryFirstTz</varname></primary></indexterm>
-				<para>Return the fist item returned by a JSON path from a temporal JSONB value</para>
+				<para>Return the first item returned by a JSON path from a temporal JSONB value</para>
 				<programlisting role="syntax" xml:space="preserve" format="linespecific">
 tjsonbPathQueryFirst(tjsonb,vars jsonb='{}',silent boolean=false) → tjsonb
 tjsonbPathQueryFirstTz(tjsonb,vars jsonb='{}',silent boolean=false) → tjsonb

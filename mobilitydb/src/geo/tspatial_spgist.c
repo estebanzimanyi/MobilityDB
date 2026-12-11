@@ -677,6 +677,8 @@ stbox_spgist_inner_consistent(FunctionCallInfo fcinfo, SPGistIndexType idxtype)
       switch (strategy)
       {
         case RTOverlapStrategyNumber:
+        case RTEverOverlapStrategyNumber:
+        case RTAlwaysOverlapStrategyNumber:
         case RTContainedByStrategyNumber:
         case RTAdjacentStrategyNumber:
           flag = (idxtype == SPGIST_QUADTREE) ?
@@ -884,9 +886,8 @@ Stbox_spgist_leaf_consistent(PG_FUNCTION_ARGS)
         continue;
       }
       /* A leaf key is a bounding box the executor rechecks, so what it
-       * reports is lowered to stay under the operator's own distance */
-      distances[i] = stbox_index_distance_bound(
-        nad_stbox_stbox(&box, key, true), &box, key);
+       * reports is a lower bound of the operator's own distance */
+      distances[i] = stbox_index_distance(&box, key);
     }
   }
 

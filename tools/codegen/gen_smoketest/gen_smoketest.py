@@ -511,6 +511,21 @@ def emit_call(fname, ret, args, arg_map, skip_map, override_args,
                 f"      for (int _i = 0; _i < n_out; _i++) if (r[_i]) free(r[_i]);\n"
                 f"      free(r);\n"
                 f"    }}{outp_post} }}\n")
+    # A (T **) return whose length is the count of an input array: a
+    # `const X **` argument followed by its `int` element count, the shape of
+    # the array writers and rounders (temparr_out, cbufferarr_round,
+    # tspatialarr_as_text), which answer one element per input element.
+    if ret.count("*") == 2:
+        n_arr = next((call_args[i + 1] for i, (t, _n, c) in enumerate(args)
+                      if c and t.count("*") == 2 and i + 1 < len(args)
+                      and cleanup_type(args[i + 1][0]) == "int"), None)
+        if n_arr is not None:
+            return (f"  {{ {outp_pre}{ret} r = {call};\n"
+                    f"    printf(\"{fname}: %s\\n\", r ? \"OK\" : \"NULL\");\n"
+                    f"    if (r) {{\n"
+                    f"      for (int _i = 0; _i < {n_arr}; _i++) if (r[_i]) free(r[_i]);\n"
+                    f"      free(r);\n"
+                    f"    }}{outp_post} }}\n")
     # A (T **) return without an int* count is the *set_values accessor shape:
     # an array of set_num_values(s) owned copies. Use the set argument's
     # cardinality to free the elements as well as the array.
@@ -669,7 +684,6 @@ TRGEO_CONFIG = dict(
         "shortestline_trgeometry_tpoint":   {1: "tpoint1"},
         # The merge refuses two values that disagree where they overlap, so its
         # second operand is the LATER sequence rather than the canned one.
-        "trgeometry_merge":                 {1: "(Temporal *) trgeo_tseq2"},
         # The body-point trajectory follows one POINT of the rigid body; the
         # default polygon geom1 is rejected ("Only point geometries accepted").
         "trgeometry_body_point_trajectory": {1: "geom_point1"},
@@ -683,16 +697,6 @@ TRGEO_CONFIG = dict(
         # The value of a temporal is read off an instant; a sequence is refused
         # ("The temporal value must be of subtype Instant").
         "trgeometry_value":                 {0: "(Temporal *) trgeo_inst1"},
-        # Append is not destructive — it reads its first argument and returns a
-        # fresh value — but what it appends has to start after trgeo_seq1 ends,
-        # otherwise only the increasing-timestamps check is exercised. The
-        # trailing `expand` argument asks the kernel to grow the value in place
-        # and hand back the same allocation, which is the one ownership model
-        # the smoke harness cannot express; append without it.
-        "trgeometry_append_tinstant":       {1: "trgeo_inst3", 5: "false"},
-        # The values of a trgeometry are poses, so the set it is restricted to
-        # is a poseset; the default tstzset1 is refused ("The set must be of
-        # type poseset").
         # The relationships answer a rigid geometry at its instants and refuse
         # linear interpolation, so they read the step sequence of the same two
         # instants. So do the temporal geometry and the temporal geography of a
@@ -715,12 +719,6 @@ TRGEO_CONFIG = dict(
         "aintersects_trgeometry_geo": {0: "trgeo_stepseq1"},
         "aintersects_trgeometry_trgeometry": {0: "trgeo_stepseq1", 1: "trgeo_stepseq1"},
         "atouches_trgeometry_geo": {0: "trgeo_stepseq1"},
-        "trgeometry_restrict_values":       {1: "poseset1"},
-        # ... and so are the two entries that spell the same restriction as a
-        # pair, which the line above did not reach.
-        "trgeometry_at_values":             {1: "poseset1"},
-        "trgeometry_minus_values":          {1: "poseset1"},
-        "trgeometry_append_tsequence":      {1: "trgeo_tseq2", 2: "false"},
         # char * string constructors. The WKT is hand-written in the parser
         # format; the MFJSON is pasted verbatim from temporal_as_mfjson() on a
         # canned trgeometry, not guessed.
@@ -737,7 +735,6 @@ TRGEO_CONFIG = dict(
         # The merge takes an array of whole temporal values. Its two elements
         # must not disagree where they overlap, so they are the two instants
         # the sequence above is built from, each on its own.
-        "trgeometry_merge_array":     {0: "trgeoarr1", 1: "2"},
     },
     skip={},
     # The generic emitter would allocate into geom_out_param and never free it;
@@ -772,13 +769,13 @@ TRGEO_CONFIG = dict(
   TInstant *trgeo_inst2 = trgeometryinst_make(geom1, pose1,
     timestamptz_in("2001-01-03", -1));
   Temporal *trgeo_seq1 = (Temporal *) trgeo_inst1;
-  trgeo_seq1 = trgeometry_append_tinstant(trgeo_seq1, trgeo_inst2,
+  trgeo_seq1 = temporal_append_tinstant(trgeo_seq1, trgeo_inst2,
     LINEAR, 0.0, NULL, false);
   TSequence    *trgeo_tseq1    = (TSequence *) trgeo_seq1;
   TSequenceSet *trgeo_tseqset1 = NULL;
   /* The relationships answer a rigid geometry at its instants, so they take
    * step interpolation and refuse the linear sequence above. */
-  Temporal *trgeo_stepseq1 = trgeometry_append_tinstant(
+  Temporal *trgeo_stepseq1 = temporal_append_tinstant(
     (Temporal *) trgeo_inst1, trgeo_inst2, STEP, 0.0, NULL, false);
   /* A later instant and a later sequence, so that the append surface performs
    * a real append instead of tripping the increasing-timestamps check. */
@@ -786,7 +783,7 @@ TRGEO_CONFIG = dict(
     timestamptz_in("2001-01-04", -1));
   TInstant *trgeo_inst4 = trgeometryinst_make(geom1, pose1,
     timestamptz_in("2001-01-05", -1));
-  TSequence *trgeo_tseq2 = (TSequence *) trgeometry_append_tinstant(
+  TSequence *trgeo_tseq2 = (TSequence *) temporal_append_tinstant(
     (Temporal *) trgeo_inst3, trgeo_inst4, LINEAR, 0.0, NULL, false);
   Temporal *tpoint1 = trgeometry_to_tgeompoint(trgeo_seq1);
   Temporal *tpose1 = trgeometry_to_tpose(trgeo_seq1);
@@ -947,7 +944,7 @@ TPOSE_CONFIG = dict(
         "poseset_make": {0: "posearr1", 1: "2"},
         # The pose chain twins of the string / array / reprojection entries
         # above, each canned input taken from the same place as its pose
-        # sibling: the WKT from mobilitydb/test/posechain/queries, the hexWKB /
+        # sibling: the WKT from mobilitydb/test/posechain/sql, the hexWKB /
         # GeoPose / MFJSON from posechain_as_hexwkb / tposechain_as_geopose /
         # temporal_as_mfjson run against the canned value.
         "posechain_in":               {0: "posechain_wkt1"},
@@ -966,8 +963,8 @@ TPOSE_CONFIG = dict(
         "tposechain_from_geopose":    {0: "tposechain_geopose1"},
         # A GeoPose chain document carries ONE valid time, so it is written
         # from an INSTANT whose outer link is geodetic -- a sequence is the
-        # documented error (mobilitydb/test/posechain/queries/
-        # 555_tposechain_geopose.test.sql: "A chain document carries one valid
+        # documented error (mobilitydb/test/posechain/sql/
+        # 555_tposechain_geopose.sql: "A chain document carries one valid
         # time, so it is written from an instant").
         "tposechain_as_geopose":      {0: "tposechain_geod1"},
         # The value of a temporal is read off an instant.
@@ -1013,7 +1010,7 @@ TPOSE_CONFIG = dict(
   Pose *pose_srid1 = pose_in("SRID=4326;Pose(Point(1 2), 0.5)");
   /* GeoPose is defined against a geodetic frame, so the writers take a GEODETIC
    * pose; pose1 is planar and draws "GeoPose JSON requires a geodetic pose, got
-   * a planar one". The value is the one 103_pose_geopose.test.sql uses. */
+   * a planar one". The value is the one 103_pose_geopose.sql uses. */
   Pose *pose_geod1 =
     pose_in("SRID=4326;Geodpose(Point(8 47 1500), 0.707107, 0, 0, 0.707107)");
   /* An elevation is a range of Z, so the span these two restrict by is a
@@ -1021,7 +1018,7 @@ TPOSE_CONFIG = dict(
   Span *floatspan1 = floatspan_in("[1, 2]");
   Pose *pose_out_param = NULL;
   /* The pose chain family, the second family this header publishes. The WKT
-   * values are those of mobilitydb/test/posechain/queries/550_posechain and
+   * values are those of mobilitydb/test/posechain/sql/550_posechain and
    * 551_posechainset rather than invented ones. */
   PoseChain *posechain1 =
     posechain_in("PoseChain(Pose(Point(0 0), 0), Pose(Point(1 0), 0))");
@@ -1143,7 +1140,7 @@ TPOSE_CONFIG = dict(
   /* A GeoPose Graph is the several limbs hanging off ONE topocentric frame,
    * so the second chain of the array shares the first's outer link and its
    * instant and differs only in the link below -- the two-limb shape of
-   * 555_tposechain_geopose.test.sql. */
+   * 555_tposechain_geopose.sql. */
   Temporal *tposechain_geod2 = tposechain_in(
     "SRID=4326;PoseChain(GeodPose(Point Z(-122.3 47.7 11), 1, 0, 0, 0),"
     " Pose(Point Z(0 3 0), 1, 0, 0, 0))@2001-01-02");
@@ -1429,6 +1426,7 @@ TNPOINT_CONFIG = dict(
         # Mapping a geometry onto the network needs a value that lies on a
         # route of the ways file, in the SRID that file declares.
         "geompoint_to_npoint":          {0: "geom_ways1"},
+        "geompoint_to_npoint_tolerance": {0: "geom_ways1"},
         "geom_to_nsegment":             {0: "geom_ways1"},
         "tgeompoint_to_tnpoint":        {0: "tpoint_ways1"},
         # Crossing a temporal network point with a geometry or a box needs the
@@ -1443,6 +1441,10 @@ TNPOINT_CONFIG = dict(
         "tnpoint_at_stbox":             {1: "stbox_ways1"},
         "tnpoint_minus_stbox":          {1: "stbox_ways1"},
         "nad_tnpoint_stbox":            {1: "stbox_ways1"},
+        "ever_overlaps_tnpoint_stbox":  {1: "stbox_ways1"},
+        "always_overlaps_tnpoint_stbox": {1: "stbox_ways1"},
+        "ever_overlaps_stbox_tnpoint":  {0: "stbox_ways1"},
+        "always_overlaps_stbox_tnpoint": {0: "stbox_ways1"},
         # WKB byte-buffer input, paired with its size: built from
         # npoint_as_wkb() against a canned network point (variant 0 is plain
         # WKB, no hex encoding) rather than guessed.
@@ -1662,10 +1664,10 @@ TGEOMETRY_CONFIG = dict(
         # accepted"). The same holds for every space-tiling origin.
         "tgeo_scale_geo":         {1: "geom_point1"},
         "tgeo_scale_geo_origin":  {1: "geom_point1", 2: "geom_point1"},
-        "tgeo_rotate_geo":        {2: "geom_point1"},
+        "tgeo_rotate_origin":     {2: "geom_point1"},
         "geo_scale_geo":          {1: "geom_point1"},
         "geo_scale_geo_origin":   {1: "geom_point1", 2: "geom_point1"},
-        "geo_rotate_geo":         {2: "geom_point1"},
+        "geo_rotate_origin":      {2: "geom_point1"},
         "tgeo_space_boxes":       {4: "geom_point1"},
         "tgeo_space_time_boxes":  {5: "geom_point1"},
         # The splits hand back their bins through out-parameters beside the
@@ -1720,7 +1722,7 @@ TGEOMETRY_CONFIG = dict(
         # lon/lat coordinate systems are supported".
         "geog_in":           {0: '"SRID=4326;Point(2 49)"', 1: "-1"},
         # WKB encoding of geog_in("SRID=4326;Point(2 49)", -1) via
-        # geo_as_hexewkb(g, "NDR"), pasted here so the constructor test does
+        # geo_as_hexewkb(g, WKB_NDR), pasted here so the constructor test does
         # not depend on a working geog_in call.
         "geog_from_hexewkb": {0: '"0101000020E610000000000000000000400000000000804840"'},
         "geogset_in":        {0: '"{\\"SRID=4326;Point(2 49)\\", \\"SRID=4326;Point(3 49)\\"}"'},
@@ -1739,6 +1741,9 @@ TGEOMETRY_CONFIG = dict(
         "geog_perimeter":    {0: "geog1"},
         "geog_dwithin":      {0: "geog1", 1: "geog1"},
         "geog_intersects":   {0: "geog1", 1: "geog1"},
+        "geog_contains":     {0: "geog1", 1: "geog_point1"},
+        "geog_covers":       {0: "geog1", 1: "geog_point1"},
+        "geog_touches":      {0: "geog1", 1: "geog_point1"},
         "geog_disjoint":     {0: "geog1", 1: "geog1"},
         "geog_distance":     {0: "geog1", 1: "geog1"},
         "geog_shortestline": {0: "geog1", 1: "geog1"},
@@ -1755,25 +1760,20 @@ TGEOMETRY_CONFIG = dict(
         # writer on a canned value against local-install, not guessed.
         "box3d_in":              {0: "box3d_wkt1"},
         "gbox_in":               {0: "gbox_wkt1"},
-        "geo_as_ewkb":           {1: "geo_endian1"},
         # srs (index 3) is an optional CRS string embedded in the GeoJSON
         # output; NULL is the documented "no CRS" value.
         "geo_as_geojson":        {3: "NULL"},
-        "geo_as_hexewkb":        {1: "geo_endian1"},
         "geo_from_geojson":      {0: "geo_geojson1"},
         "geo_from_text":         {0: "geo_text_wkt1", 1: "5676"},
-        "geom_from_hexewkb":     {0: "geom_wkt1"},
+        "geom_from_hexewkb":     {0: "geom_hexewkb1"},
+        "geog_from_hexewkb":     {0: "geog_hexewkb1"},
+        "geom_from_ewkt":        {0: "geom_wkt1"},
+        "geog_from_ewkt":        {0: "geo_text_wkt1"},
+        "geog_from_geojson":     {0: "geo_geojson1"},
         "geom_in":               {0: "geom_wkt1", 1: "-1"},
-        # geo_transform_pipeline's pipeline arg is a non-const char * (unlike
-        # its pose/cbuffer/stbox/tspatial siblings); geo_pipeline1 is a
-        # writable array rather than a string-literal pointer in case the
-        # callee ever mutates it in place.
-        "geo_transform_pipeline":     {1: "geo_pipeline1", 2: "4326"},
+        "geo_transform_pipeline":     {1: "pipeline1", 2: "4326"},
         "geom_buffer":                {2: "geom_buffer_params1"},
-        # geom_relate_pattern uppercases any lowercase 't'/'f' IN PLACE in its
-        # pattern argument, so it needs a writable buffer, not a string
-        # literal; geom_relate_pattern1 holds an all-digit DE-9IM pattern so
-        # no in-place write ever happens either way.
+        # A pattern is nine symbols of the DE-9IM alphabet
         "geom_relate_pattern":        {2: "geom_relate_pattern1"},
         "geomset_in":                 {0: "geomset_wkt1"},
         # A geography reads lon/lat, and the canned geomset and box are in the
@@ -1836,7 +1836,7 @@ TGEOMETRY_CONFIG = dict(
         r"^bearing_tpoint":      {"Temporal *": "tpoint1",
                                   "GSERIALIZED *": "geom_point1"},
         # Line-only operations need a linestring.
-        r"^line_|^geo_split|^geo_stboxes": {"GSERIALIZED *": "geom_line1"},
+        r"^line_|^geo_split|^geo_merge|^geo_stboxes": {"GSERIALIZED *": "geom_line1"},
         # 3D geometry predicates need geometries carrying a Z coordinate.
         r"^geom_\w+3d$": {"GSERIALIZED *": "geom_pointz1"},
         # tstzset-typed set arguments (the default Set * is a geomset).
@@ -1854,6 +1854,10 @@ TGEOMETRY_CONFIG = dict(
         r"(?:^|_)(?:front|back|overfront|overback)_":
             {"STBox *": "stbox_zt1", "Temporal *": "tpoint_z1"},
         r"(?:^|_)(?:before|after|overbefore|overafter)_":
+            {"STBox *": "stbox_zt1"},
+        # A timestamptz span or span set shares only the time dimension with a
+        # box, so its topological operators need a box carrying one.
+        r"_(?:tstzspan_stbox|stbox_tstzspan|tstzspanset_stbox|stbox_tstzspanset)$":
             {"STBox *": "stbox_zt1"},
     },
     skip={
@@ -1901,6 +1905,9 @@ TGEOMETRY_CONFIG = dict(
    * systems are supported"). */
   GSERIALIZED *geom_lonlat1 = geom_in("SRID=4326;Point(2 49)", -1);
   GSERIALIZED *geog1 = geog_in("SRID=4326;Polygon((2 49,3 49,3 50,2 50,2 49))", -1);
+  /* A position inside geog1, for the covers of a geography, which answers a
+   * point or a multipoint and refuses a polygon. */
+  GSERIALIZED *geog_point1 = geog_in("SRID=4326;Point(2.5 49.5)", -1);
   Set *geomset1 = geomset_in("{\\"SRID=5676;Point(0 0)\\", \\"SRID=5676;Point(1 1)\\"}");
   STBox *stbox1 = stbox_in("SRID=5676;STBOX X((0, 0), (10, 10))");
   Set *geomset_lonlat1 = geomset_in("{\\"SRID=4326;Point(2 49)\\", \\"SRID=4326;Point(3 49)\\"}");
@@ -1926,7 +1933,7 @@ TGEOMETRY_CONFIG = dict(
   size_t stbox_wkb1_size = 0;
   uint8_t *stbox_wkb1 = stbox_as_wkb(stbox1, 0, &stbox_wkb1_size);
   size_t geo_wkb1_size = 0;
-  uint8_t *geo_wkb1 = geo_as_ewkb(geom1, "NDR", &geo_wkb1_size);
+  uint8_t *geo_wkb1 = geo_as_ewkb(geom1, WKB_NDR, &geo_wkb1_size);
   /* char * literals for the box3d/gbox/geo/stbox/tgeometry-family string
    * constructors and writer-side format selectors, one per parsed format.
    * The hexWKB / MFJSON ones are pasted verbatim from the output of the
@@ -1934,21 +1941,17 @@ TGEOMETRY_CONFIG = dict(
    * against local-install, not guessed. */
   char *box3d_wkt1 = "BOX3D(0 0 0,10 10 10)";
   char *gbox_wkt1 = "GBOX((0,0,0),(10,10,10))";
-  char *geo_endian1 = "NDR";
   char *geo_geojson1 = "{\\"type\\":\\"Point\\",\\"coordinates\\":[1,1]}";
   char *geo_text_wkt1 = "Point(1 1)";
   char *geom_wkt1 = "SRID=5676;Polygon((0 0,1 0,1 1,0 1,0 0))";
-  /* geo_transform_pipeline's pipeline arg is a non-const char *; use a
-   * writable array rather than a string-literal pointer. */
-  char geo_pipeline1[] = "+proj=pipeline +step +proj=noop";
+  /* geo_as_hexewkb() on geom_wkt1 and on the geography Point(1 1) */
+  char *geom_hexewkb1 = "01030000202C1600000100000005000000000000000000000000000000000000000000000000"
+    "00F03F0000000000000000000000000000F03F000000000000F03F0000000000000000000000000000F03F00000000000000000000000000000000";
+  char *geog_hexewkb1 = "0101000020E6100000000000000000F03F000000000000F03F";
   char *geom_buffer_params1 = "quad_segs=8";
-  /* geom_relate_pattern uppercases lowercase 't'/'f' in place; an all-digit
-   * DE-9IM pattern in a writable array avoids writing into literal storage
-   * either way. */
-  char geom_relate_pattern1[] = "212101212";
+  char *geom_relate_pattern1 = "t*****ff*";
   char *geomset_wkt1 = "{\\"SRID=5676;Point(0 0)\\", \\"SRID=5676;Point(1 1)\\"}";
-  /* The const-char* pipeline siblings (spatialset/stbox/tspatial) share one
-   * literal; only geo_transform_pipeline needs its own writable copy. */
+  /* Every transformation by a pipeline reads the same pipeline */
   char *pipeline1 = "+proj=pipeline +step +proj=noop";
   char *stbox_hexwkb1 =
     "0119000100000000000000000000000000002440000000000000000000000000"
@@ -2155,6 +2158,7 @@ TGEOMETRY_CONFIG = dict(
   free(geom1);
   free(geom_lonlat1);
   free(geog1);
+  free(geog_point1);
   free(geom_point1);
   free(geom_point2);
   free(geom_pointz1);

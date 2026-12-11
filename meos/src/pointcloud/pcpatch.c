@@ -38,8 +38,10 @@
 /* C */
 #include <assert.h>
 #include <limits.h>
+#include <math.h>            /* isfinite */
 #include <string.h>
 #include <stddef.h>          /* offsetof */
+#include <zlib.h>
 /* PostgreSQL */
 #include <postgres.h>
 #include <varatt.h>
@@ -54,6 +56,8 @@
 #include <meos_internal.h>
 #include <meos_pointcloud.h>
 #include "temporal/temporal.h"
+#include "temporal/type_inout.h"
+#include "temporal/type_util.h"   /* pfree_array */
 #include "pointcloud/pcpoint.h"
 #include "pointcloud/meos_schema_hook.h"
 #include "pointcloud/pgsql_compat.h"
@@ -127,6 +131,57 @@ pcpatch_meaningful_size(const Pcpatch *pa)
  *****************************************************************************/
 
 /**
+ * @brief Ensure that every coordinate of every point of a pgpointcloud patch
+ * is finite, as #meos_pc_point_ensure_finite tests the ones of a point
+ * @param[in] pa Patch
+ */
+static bool
+pc_patch_ensure_finite(const PCPATCH *pa)
+{
+  PCPOINTLIST *pl = pc_pointlist_from_patch(pa);
+  if (! pl)
+    return false;
+  bool result = true;
+  for (uint32_t i = 0; result && i < pl->npoints; i++)
+    result = meos_pc_point_ensure_finite(pc_pointlist_get_point(pl, i));
+  pc_pointlist_free(pl);
+  return result;
+}
+
+/**
+ * @brief Ensure that every coordinate of a pcpatch is finite
+ * @details A NaN or an infinite coordinate has no position, so the patch
+ * holding it cannot be bounded, compared exactly or indexed, as
+ * #ensure_finite_geo refuses it in a geometry. The points are read in the
+ * schema of the pcid of the patch; a patch of a pcid no schema states, whose
+ * points cannot be read, has the X and Y extent of its header tested
+ * @param[in] pa Patch
+ */
+bool
+ensure_finite_pcpatch(const Pcpatch *pa)
+{
+  assert(pa);
+  const PCSCHEMA *schema = meos_pc_schema_lookup(pa->pcid);
+  if (! schema)
+  {
+    if (isfinite(pa->bounds[0]) && isfinite(pa->bounds[1]) &&
+        isfinite(pa->bounds[2]) && isfinite(pa->bounds[3]))
+      return true;
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+      "The coordinates of a point cloud value must be finite");
+    return false;
+  }
+  /* Pcpatch is byte-compatible with SERIALIZED_PATCH (see pcpatch.h) */
+  PCPATCH *patch = MEOS_PC_PATCH_DESERIALIZE(
+    (const SERIALIZED_PATCH *) pa, schema);
+  if (! patch)
+    return false;
+  bool result = pc_patch_ensure_finite(patch);
+  pc_patch_free(patch);
+  return result;
+}
+
+/**
  * @brief Return true if two pcpatch values share the same schema (pcid)
  */
 bool
@@ -148,14 +203,109 @@ ensure_same_pcid_pcpatch(const Pcpatch *pa1, const Pcpatch *pa2)
  *****************************************************************************/
 
 /**
+ * @brief Read an unsigned integer of @p size bytes in the byte order of a WKB
+ */
+static uint64_t
+pcpatch_wkb_word(const uint8_t *bytes, size_t size, int flip)
+{
+  uint64_t result = 0;
+  bool little = (machine_endian() == PC_NDR) != (flip != 0);
+  for (size_t i = 0; i < size; i++)
+  {
+    size_t j = little ? size - 1 - i : i;
+    result = (result << 8) | bytes[j];
+  }
+  return result;
+}
+
+/**
+ * @brief Test the bytes of a dimension of a dimensional pcpatch WKB against
+ * the bytes its compression reads for the points of the patch
+ * @details An uncompressed dimension holds a value per point. A run-length
+ * one holds runs of a count byte and a value, which together cover the
+ * points. A significant-bits one holds two words of the size of the value,
+ * the number of unique bits, at most the bits of a word, and the common
+ * bits, then the unique bits of the points packed in words, the first of
+ * which is read even when no bit is unique. A zlib one holds a stream that
+ * inflates to a value per point.
+ * @param[in] bytes Bytes of the dimension
+ * @param[in] dimsize Number of bytes of the dimension
+ * @param[in] dimcomp Compression of the dimension
+ * @param[in] valsize Size of a value of the dimension
+ * @param[in] npoints Number of points of the patch
+ * @param[in] flip True when the WKB is in the other byte order
+ */
+static bool
+pcpatch_wkb_dim_valid(const uint8_t *bytes, size_t dimsize, uint8_t dimcomp,
+  size_t valsize, uint32_t npoints, int flip)
+{
+  switch (dimcomp)
+  {
+    case PC_DIM_NONE:
+      return dimsize == (size_t) npoints * valsize;
+    case PC_DIM_RLE:
+    {
+      size_t run = 1 + valsize;
+      if (dimsize % run != 0)
+        return false;
+      size_t covered = 0;
+      for (size_t r = 0; r < dimsize; r += run)
+        covered += bytes[r];
+      return covered == npoints;
+    }
+    case PC_DIM_SIGBITS:
+    {
+      if (valsize != 1 && valsize != 2 && valsize != 4 && valsize != 8)
+        return false;
+      if (dimsize < 2 * valsize)
+        return false;
+      size_t wordbits = 8 * valsize;
+      uint64_t nbits = pcpatch_wkb_word(bytes, valsize, flip);
+      if (nbits > wordbits)
+        return false;
+      size_t words = npoints == 0 ? 0 :
+        ((size_t) npoints * nbits + wordbits - 1) / wordbits;
+      if (npoints > 0 && words == 0)
+        words = 1;
+      return dimsize >= (2 + words) * valsize;
+    }
+    case PC_DIM_ZLIB:
+    {
+      size_t expected = (size_t) npoints * valsize;
+      /* One byte beyond the values tells a stream holding more of them */
+      uint8_t *out = palloc(expected + 1);
+      z_stream strm;
+      memset(&strm, 0, sizeof(z_stream));
+      bool result = false;
+      if (inflateInit(&strm) == Z_OK)
+      {
+        strm.next_in = (Bytef *) bytes;
+        strm.avail_in = (uInt) dimsize;
+        strm.next_out = out;
+        strm.avail_out = (uInt) (expected + 1);
+        result = inflate(&strm, Z_FINISH) == Z_STREAM_END &&
+          strm.total_out == expected;
+        inflateEnd(&strm);
+      }
+      pfree(out);
+      return result;
+    }
+    default:
+      return false;
+  }
+}
+
+/**
  * @brief Test the pgPointCloud Well-Known Binary (WKB) of a pcpatch against
  * the schema of its pcid before the library reads it
  * @details The WKB is the endian flag, the pcid, the compression, the number
  * of points and the data. An uncompressed patch holds the points one after
  * another; a dimensional one holds per dimension its compression byte, its
- * size and its bytes. The library reading the WKB ends a standalone process
- * on an error and reads a dimensional patch without testing its size, so
- * each size is tested here. LazPerf is not in the bundled library.
+ * size and its bytes, which #pcpatch_wkb_dim_valid tests against what the
+ * compression reads for the points of the patch. The library reading the WKB
+ * ends a standalone process on an error and reads a dimensional patch
+ * without testing its size, so each size is tested here. LazPerf is not in
+ * the bundled library.
  * @param[in] wkb WKB bytes
  * @param[in] size Number of bytes
  * @param[in] schema Schema of the pcid
@@ -192,10 +342,9 @@ pcpatch_wkb_valid(const uint8_t *wkb, size_t size, const PCSCHEMA *schema)
       }
       uint8_t dimcomp = wkb[off];
       size_t dimsize = (uint32_t) wkb_get_int32(wkb + off + 1, flip);
-      if (dimcomp > PC_DIM_ZLIB ||
-          dimsize > size - off - 1 - sizeof(uint32_t) ||
-          (dimcomp == PC_DIM_NONE &&
-            dimsize != (size_t) npoints * schema->dims[i]->size))
+      if (dimsize > size - off - 1 - sizeof(uint32_t) ||
+          ! pcpatch_wkb_dim_valid(wkb + off + 1 + sizeof(uint32_t), dimsize,
+            dimcomp, schema->dims[i]->size, npoints, flip))
       {
         meos_error(ERROR, MEOS_ERR_TEXT_INPUT,
           "Could not parse pcpatch value: invalid dimension %u", i);
@@ -251,6 +400,11 @@ pcpatch_from_wkb_bytes(const uint8_t *wkb, size_t size)
   PCPATCH *pa = pc_patch_from_wkb(schema, (uint8_t *) wkb, size);
   if (! pa)
     return NULL;
+  if (! pc_patch_ensure_finite(pa))
+  {
+    pc_patch_free(pa);
+    return NULL;
+  }
   Pcpatch *result = (Pcpatch *) meos_pc_patch_serialize(pa, NULL);
   pc_patch_free(pa);
   if (! result)
@@ -342,6 +496,112 @@ pcpatch_hex_out(const Pcpatch *pa, int maxdd, size_t *size_out)
   if (! ensure_not_negative(maxdd))
     return NULL;
 
+  size_t size;
+  uint8_t *wkb = pcpatch_to_wkb_bytes(pa, 0, &size);
+  if (! wkb)
+    return NULL;
+  char *result = palloc(2 * size + 1);
+  for (size_t i = 0; i < size; i++)
+    deparse_hex(wkb[i], result + 2 * i);
+  result[2 * size] = '\0';
+  *size_out = 2 * size + 1;
+  pfree(wkb);
+  return result;
+}
+
+/**
+ * @brief Return the pgPointCloud Well-Known Binary (WKB) of a patch in the
+ * byte order of the machine flipped to the other byte order
+ * @details The endian flag, the pcid, the compression and the number of
+ * points are flipped, then the data: each value of an uncompressed patch, and
+ * the size and the bytes of each dimension of a dimensional one, whose bytes
+ * keep their compression, a zlib dimension being compressed again
+ * @param[in] wkb WKB in the byte order of the machine
+ * @param[in] size Size of the WKB
+ * @param[in] schema Schema of the pcid
+ * @param[out] size_out Size of the result
+ */
+static uint8_t *
+pcpatch_wkb_flip(const uint8_t *wkb, size_t size, const PCSCHEMA *schema,
+  size_t *size_out)
+{
+  const size_t hdrsz = 1 + 3 * sizeof(uint32_t);
+  uint32_t compression, npoints;
+  memcpy(&compression, wkb + 1 + sizeof(uint32_t), sizeof(uint32_t));
+  memcpy(&npoints, wkb + 1 + 2 * sizeof(uint32_t), sizeof(uint32_t));
+  uint8_t *result;
+  if (compression == PC_NONE)
+  {
+    result = palloc(size);
+    memcpy(result, wkb, hdrsz);
+    uint8_t *data = uncompressed_bytes_flip_endian(wkb + hdrsz, schema,
+      npoints);
+    memcpy(result + hdrsz, data, size - hdrsz);
+    pcfree(data);
+    *size_out = size;
+  }
+  else if (compression == PC_DIMENSIONAL)
+  {
+    /* Flip the bytes of each dimension, whose size may change */
+    PCBYTES *dims = palloc(sizeof(PCBYTES) * schema->ndims);
+    size_t off = hdrsz, total = hdrsz;
+    for (uint32_t i = 0; i < schema->ndims; i++)
+    {
+      uint32_t dimsize;
+      memcpy(&dimsize, wkb + off + 1, sizeof(uint32_t));
+      dims[i].compression = wkb[off];
+      dims[i].size = dimsize;
+      dims[i].npoints = npoints;
+      dims[i].interpretation = schema->dims[i]->interpretation;
+      dims[i].readonly = PC_FALSE;
+      dims[i].bytes = pcalloc(dimsize);
+      memcpy(dims[i].bytes, wkb + off + 1 + sizeof(uint32_t), dimsize);
+      dims[i] = pc_bytes_flip_endian(dims[i]);
+      off += 1 + sizeof(uint32_t) + dimsize;
+      total += 1 + sizeof(uint32_t) + dims[i].size;
+    }
+    result = palloc(total);
+    memcpy(result, wkb, hdrsz);
+    uint8_t *ptr = result + hdrsz;
+    for (uint32_t i = 0; i < schema->ndims; i++)
+    {
+      *ptr = (uint8_t) dims[i].compression;
+      int32_t dimsize = int32_flip_endian((int32_t) dims[i].size);
+      memcpy(ptr + 1, &dimsize, sizeof(int32_t));
+      memcpy(ptr + 1 + sizeof(int32_t), dims[i].bytes, dims[i].size);
+      ptr += 1 + sizeof(int32_t) + dims[i].size;
+      pc_bytes_free(dims[i]);
+    }
+    pfree(dims);
+    *size_out = total;
+  }
+  else
+  {
+    meos_error(ERROR, MEOS_ERR_WKB_OUTPUT,
+      "Cannot write a pcpatch of compression %u in the other byte order",
+      compression);
+    return NULL;
+  }
+  /* Endian flag, pcid, compression and number of points */
+  result[0] = wkb[0] ? 0 : 1;
+  for (int i = 0; i < 3; i++)
+    pc_wkb_int32_flip(result + 1 + i * sizeof(uint32_t));
+  return result;
+}
+
+/**
+ * @brief Return the pgPointCloud Well-Known Binary (WKB) representation of a
+ * pcpatch in the byte order the variant states
+ * @details The WKB is the one pgPointCloud's @c pc_patch_to_wkb writes in the
+ * byte order of the machine, in the compression of the patch; the other byte
+ * order is written by #pcpatch_wkb_flip
+ * @param[in] pa Patch
+ * @param[in] variant Output variant, of which only the byte order is read
+ * @param[out] size_out Size of the result
+ */
+uint8_t *
+pcpatch_to_wkb_bytes(const Pcpatch *pa, uint8_t variant, size_t *size_out)
+{
   uint32_t pcid = pcpatch_get_pcid(pa);
   const PCSCHEMA *schema = meos_pc_schema(pcid);
   if (! schema)
@@ -359,18 +619,40 @@ pcpatch_hex_out(const Pcpatch *pa, int maxdd, size_t *size_out)
   pc_patch_free(patch);
   if (! wkb)
     return NULL;
-  char *result = palloc(2 * size + 1);
-  for (size_t i = 0; i < size; i++)
-    deparse_hex(wkb[i], result + 2 * i);
-  result[2 * size] = '\0';
-  *size_out = 2 * size + 1;
+  uint8_t *result;
+  if (wkb[0] == pc_wkb_endian(variant))
+  {
+    result = palloc(size);
+    memcpy(result, wkb, size);
+  }
+  else
+    result = pcpatch_wkb_flip(wkb, size, schema, &size);
   pcfree(wkb);
+  if (result)
+    *size_out = size;
   return result;
 }
 
 /**
  * @ingroup meos_pointcloud_base_inout
- * @brief Return a pcpatch from its hex-WKB representation
+ * @brief Return a pcpatch from its Well-Known Binary (WKB) representation
+ * @details The WKB is the one of pgPointCloud, in either byte order
+ * @param[in] wkb WKB string
+ * @param[in] size Size of the string
+ * @csqlfn #Pcpatch_from_wkb()
+ */
+Pcpatch *
+pcpatch_from_wkb(const uint8_t *wkb, size_t size)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(wkb, NULL);
+  return pcpatch_from_wkb_bytes(wkb, size);
+}
+
+/**
+ * @ingroup meos_pointcloud_base_inout
+ * @brief Return a pcpatch from its ASCII hex-encoded Well-Known Binary
+ * (HexWKB) representation
  * @param[in] hexwkb HexWKB string
  * @csqlfn #Pcpatch_from_hexwkb()
  */
@@ -382,18 +664,41 @@ pcpatch_from_hexwkb(const char *hexwkb)
 
 /**
  * @ingroup meos_pointcloud_base_inout
- * @brief Return the hex-WKB representation of a pcpatch
+ * @brief Return the Well-Known Binary (WKB) representation of a pcpatch
+ * @details The WKB is the one of pgPointCloud, in the byte order the variant
+ * states and the compression of the patch
  * @param[in] pa Patch
- * @param[out] size_out Size of the result, the terminating null character
+ * @param[in] variant Output variant
+ * @param[out] size_out Size of the output
+ * @csqlfn #Pcpatch_as_wkb()
+ */
+uint8_t *
+pcpatch_as_wkb(const Pcpatch *pa, uint8_t variant, size_t *size_out)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(pa, NULL); VALIDATE_NOT_NULL(size_out, NULL);
+  return datum_as_wkb(PointerGetDatum(pa), T_PCPATCH, variant, size_out);
+}
+
+/**
+ * @ingroup meos_pointcloud_base_inout
+ * @brief Return the ASCII hex-encoded Well-Known Binary (HexWKB)
+ * representation of a pcpatch
+ * @details The WKB is the one of pgPointCloud, in the byte order the variant
+ * states and the compression of the patch
+ * @param[in] pa Patch
+ * @param[in] variant Output variant
+ * @param[out] size_out Size of the output, the terminating null character
  * included
  * @csqlfn #Pcpatch_as_hexwkb()
  */
 char *
-pcpatch_as_hexwkb(const Pcpatch *pa, size_t *size_out)
+pcpatch_as_hexwkb(const Pcpatch *pa, uint8_t variant, size_t *size_out)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(size_out, NULL);
-  return pcpatch_hex_out(pa, 0, size_out);
+  VALIDATE_NOT_NULL(pa, NULL); VALIDATE_NOT_NULL(size_out, NULL);
+  return (char *) datum_as_wkb(PointerGetDatum(pa), T_PCPATCH,
+    variant | (uint8_t) WKB_HEX, size_out);
 }
 
 /*****************************************************************************
@@ -453,8 +758,12 @@ pcpatch_make_coords(uint32_t pcid, const double *values, int count)
   {
     PCPOINT *pt = pc_point_from_double_array(schema, (double *) values,
       (uint32_t) (i * ndims), (uint32_t) ndims);
-    if (! pt)
+    /* A coordinate is stored with the scale of its dimension, so a finite
+     * one may read back beyond the doubles */
+    if (! pt || ! meos_pc_point_ensure_finite(pt))
     {
+      if (pt)
+        pc_point_free(pt);
       pc_pointlist_free(pl);
       return NULL;
     }
@@ -496,6 +805,9 @@ pcpatch_make(const Pcpoint **points, int count)
     VALIDATE_NOT_NULL(points[i], NULL);
   for (int i = 1; i < count; i++)
     if (! ensure_same_pcid_pcpoint(points[0], points[i]))
+      return NULL;
+  for (int i = 0; i < count; i++)
+    if (! ensure_finite_pcpoint(points[i]))
       return NULL;
   uint32_t pcid = pcpoint_get_pcid(points[0]);
   const PCSCHEMA *schema = meos_pc_schema(pcid);
@@ -581,10 +893,10 @@ pcpatch_get_pcid(const Pcpatch *pa)
 /**
  * @ingroup meos_pointcloud_base_accessor
  * @brief Return the number of points stored in a pcpatch
- * @csqlfn #Pcpatch_npoints()
+ * @csqlfn #Pcpatch_num_points()
  */
 uint32_t
-pcpatch_npoints(const Pcpatch *pa)
+pcpatch_num_points(const Pcpatch *pa)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(pa, INT_MAX);
@@ -669,8 +981,11 @@ pcpatch_point_n(const Pcpatch *pa, int n)
 Pcpoint **
 pcpatch_points(const Pcpatch *pa, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(pa, NULL); VALIDATE_NOT_NULL(count, NULL);
+  VALIDATE_NOT_NULL(pa, NULL);
   const PCSCHEMA *schema = meos_pc_schema(pa->pcid);
   if (! schema)
   {
@@ -732,17 +1047,47 @@ pcpatch_hash_extended(const Pcpatch *pa, uint64 seed)
 }
 
 /*****************************************************************************
- * Comparison
+ * Comparison and sort key, which #pointcloud_bytes_cmp and
+ * #pointcloud_sortkey_put state for a point and a patch alike
  *****************************************************************************/
 
 /**
+ * @brief Return the number of bytes of the sort key of a pcpatch
+ * @param[in] pa Patch
+ */
+size_t
+pcpatch_sortkey_size(const Pcpatch *pa)
+{
+  assert(pa);
+  return pointcloud_sortkey_size((const uint8_t *) pa + PC_BYTES_OFFSET,
+    pcpatch_meaningful_size(pa) - PC_BYTES_OFFSET);
+}
+
+/**
+ * @brief Write the sort key of a pcpatch, which #pointcloud_sortkey_put
+ * states
+ * @param[in] pa Patch
+ * @param[out] out Buffer of #pcpatch_sortkey_size bytes
+ * @return The first byte after the key
+ */
+uint8_t *
+pcpatch_sortkey_put(const Pcpatch *pa, uint8_t *out)
+{
+  assert(pa); assert(out);
+  return pointcloud_sortkey_put(pcpatch_get_pcid(pa),
+    (const uint8_t *) pa + PC_BYTES_OFFSET,
+    pcpatch_meaningful_size(pa) - PC_BYTES_OFFSET, out);
+}
+
+/**
  * @ingroup meos_pointcloud_base_comp
- * @brief Compare two pcpatch values byte-wise
+ * @brief Compare two pcpatch values, first by their pcid as a number, then by
+ * the bytes stored after it
  * @return -1 / 0 / 1
  * @errval INT_MAX
- * @note Compares only the meaningful-prefix bytes — pgpointcloud's
- *   struct-tail padding is skipped so two pcpatches that disagree only
- *   on those padding bytes compare equal.
+ * @note Reads only the meaningful bytes, pgPointCloud's struct-tail padding
+ * being skipped, so that two patches that differ only on those bytes compare
+ * equal
  * @csqlfn #Pcpatch_cmp()
  */
 int
@@ -750,13 +1095,11 @@ pcpatch_cmp(const Pcpatch *pa1, const Pcpatch *pa2)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(pa1, INT_MAX); VALIDATE_NOT_NULL(pa2, INT_MAX);
-  size_t sz1 = pcpatch_meaningful_size(pa1);
-  size_t sz2 = pcpatch_meaningful_size(pa2);
-  size_t minsz = (sz1 < sz2) ? sz1 : sz2;
-  int c = memcmp(pa1, pa2, minsz);
-  if (c != 0) return (c < 0) ? -1 : 1;
-  if (sz1 == sz2) return 0;
-  return (sz1 < sz2) ? -1 : 1;
+  return pointcloud_bytes_cmp(pcpatch_get_pcid(pa1),
+    (const uint8_t *) pa1 + PC_BYTES_OFFSET,
+    pcpatch_meaningful_size(pa1) - PC_BYTES_OFFSET, pcpatch_get_pcid(pa2),
+    (const uint8_t *) pa2 + PC_BYTES_OFFSET,
+    pcpatch_meaningful_size(pa2) - PC_BYTES_OFFSET);
 }
 
 /**
@@ -826,3 +1169,65 @@ pcpatch_ge(const Pcpatch *pa1, const Pcpatch *pa2)
 }
 
 /*****************************************************************************/
+
+/*****************************************************************************
+ * Transformation into the schema of another pcid
+ *****************************************************************************/
+
+/**
+ * @brief Return a pcpatch transformed into the schema of another pcid
+ * @details Each point of the patch is transformed by #pcpoint_transf_pj, in
+ * the order the patch stores them
+ * @param[in] pa Patch
+ * @param[in] pcid_to Target pcid
+ * @param[in] to Schema of the target pcid
+ * @param[in] pj Transformation, @p NULL when the SRIDs are equal
+ * @errval NULL
+ */
+Pcpatch *
+pcpatch_transf_pj(const Pcpatch *pa, uint32_t pcid_to, const PCSCHEMA *to,
+  const LWPROJ *pj)
+{
+  assert(pa); assert(to);
+  int count;
+  Pcpoint **points = pcpatch_points(pa, &count);
+  if (! points)
+    return NULL;
+  Pcpoint **result_points = palloc(sizeof(Pcpoint *) * count);
+  for (int i = 0; i < count; i++)
+  {
+    result_points[i] = pcpoint_transf_pj(points[i], pcid_to, to, pj);
+    if (! result_points[i])
+    {
+      pfree_array((void **) result_points, i);
+      pfree_array((void **) points, count);
+      return NULL;
+    }
+  }
+  Pcpatch *result = pcpatch_make((const Pcpoint **) result_points, count);
+  pfree_array((void **) result_points, count);
+  pfree_array((void **) points, count);
+  return result;
+}
+
+/**
+ * @brief Return a pcpatch transformed into the schema of another pcid, which
+ * states the target SRID
+ * @details The function is named with the prefix pg_ since pgPointCloud names
+ * pcpatch_transform the C function of its PC_Transform, which the PostgreSQL
+ * extension would otherwise call in its place. MEOS states it as
+ * #pcpatch_transform.
+ * @param[in] pa Patch
+ * @param[in] pcid Target pcid
+ */
+Pcpatch *
+pg_pcpatch_transform(const Pcpatch *pa, uint32_t pcid)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(pa, NULL);
+  const PCSCHEMA *to;
+  LWPROJ *pj;
+  if (! pc_transform_lookup(pcpatch_get_pcid(pa), pcid, &to, &pj))
+    return NULL;
+  return pcpatch_transf_pj(pa, pcid, to, pj);
+}

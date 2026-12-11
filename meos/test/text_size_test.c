@@ -173,7 +173,7 @@ main(void)
   CHECK(geo_as_text(gs, 6, &size));
   CHECK(geo_as_ewkt(gs, 6, &size));
   CHECK(geo_as_geojson(gs, 0, 6, NULL, &size));
-  CHECK(geo_as_hexewkb(gs, "NDR", &size));
+  CHECK(geo_as_hexewkb(gs, WKB_NDR, &size));
   CHECK(geom_relate(gs, gs2, &size));
 
   /* Spatial temporal values and sets, with and without their SRID */
@@ -240,7 +240,7 @@ main(void)
   /* Rigid geometries */
   Temporal *trgeo = keep(trgeometry_in("Polygon((1 1,2 2,3 1,1 1));"
     "[Pose(Point(1 1), 0.5)@2001-01-01, Pose(Point(2 2), 1)@2001-01-02]"));
-  CHECK(trgeometry_out(trgeo, &size));
+  CHECK(trgeometry_out(trgeo, 15, &size));
   CHECK(trgeometry_as_text(trgeo, 6, &size));
   CHECK(trgeometry_as_ewkt(trgeo, 6, &size));
 
@@ -269,7 +269,7 @@ main(void)
 
   /* Version and style strings */
   CHECK(meos_version(&size));
-  CHECK(mobilitydb_version(&size));
+  CHECK(meos_full_version(&size));
   CHECK(meos_get_datestyle(&size));
   CHECK(meos_get_intervalstyle(&size));
 

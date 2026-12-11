@@ -37,12 +37,15 @@
 /* C */
 #include <assert.h>
 #include <limits.h>
+/* PostgreSQL */
+#include <utils/timestamp.h>
 /* MEOS */
 #include <meos.h>
 #include <meos_internal_geo.h>
 #include "temporal/set.h"
 #include "temporal/span.h"
 #include "temporal/spanset.h"
+#include "temporal/temporal_boxops.h"
 #include "temporal/tsequence.h"
 #include "temporal/type_util.h"
 #include "geo/tgeo_spatialfuncs.h"
@@ -381,14 +384,27 @@ tnpointseqset_from_base_tstzspanset(const Npoint *np, const SpanSet *ss,
 
 /**
  * @brief Convert a temporal network point into a temporal geometry point
+ * @details The point of the route #route_point_at gives, the one
+ * #npoint_to_geompoint gives
+ * @param[in] inst Temporal network point
+ * @param[out] bound When not NULL, the bound of construction of the route
+ * (#route_line_bound)
  */
 TInstant *
-tnpointinst_tgeompointinst(const TInstant *inst)
+tnpointinst_tgeompointinst(const TInstant *inst, double *bound)
 {
   assert(inst); assert(inst->temptype == T_TNPOINT);
-  GSERIALIZED *geom =
-    npoint_to_geompoint(DatumGetNpointP(tinstant_value_p(inst)));
-  return tinstant_make_free(PointerGetDatum(geom), T_TGEOMPOINT, inst->t);
+  const Npoint *np = DatumGetNpointP(tinstant_value_p(inst));
+  /* A route that is found is not empty. The line belongs to the ways cache */
+  const double *fracs;
+  const LWLINE *lwline = route_line_bound(np->rid, bound, &fracs);
+  if (! lwline)
+    return NULL;
+  POINT4D pt;
+  route_point_at(lwline->points, ptarray_length_2d(lwline->points), fracs,
+    np->pos, &pt);
+  return tpointinst_make_coords(pt.x, pt.y, 0.0, false, false, lwline->srid,
+    inst->t);
 }
 
 /**
@@ -398,15 +414,71 @@ tnpointinst_tgeompointinst(const TInstant *inst)
  * #tnpointinst_tgeompointinst makes it for a network point, made from its
  * coordinates by #tpointinst_make_coords. A route is a planar line with
  * finite coordinates, as #ensure_valid_route tests when the network is read,
- * and a point of it at a fraction of its length has two finite coordinates
+ * and a point of it at a fraction of its length has two finite coordinates.
+ * The point expands the spatial box of the points of the conversion as
+ * #tgeoinstarr_set_stbox reads it from them, and starts it when the box has
+ * no spatial extent yet. The instant is written in a slot of the block of
+ * the instants of the conversion by #tpointinst_coords_set, the first one
+ * whole and the others with the header of the first, as
+ * #tpointseq_make_coords writes its points
+ * @param[out] inst Instant, of #tpointinst_coords_size bytes
+ * @param[in] model First instant of the conversion, NULL for the first one
  * @param[in] srid SRID of the route
  * @param[in] pt Point
  * @param[in] t Timestamp
+ * @param[inout] box Spatial box of the points
  */
 static TInstant *
-route_point_tinstant(int32_t srid, const POINT4D *pt, TimestampTz t)
+route_point_tinstant(TInstant *inst, const TInstant *model, int32_t srid,
+  const POINT4D *pt, TimestampTz t, STBox *box)
 {
-  return tpointinst_make_coords(pt->x, pt->y, 0.0, false, false, srid, t);
+  if (! MEOS_FLAGS_GET_X(box->flags))
+    stbox_set(true, false, false, srid, pt->x, pt->x, pt->y, pt->y, 0.0, 0.0,
+      NULL, box);
+  else
+  {
+    box->xmin = Min(box->xmin, pt->x); box->xmax = Max(box->xmax, pt->x);
+    box->ymin = Min(box->ymin, pt->y); box->ymax = Max(box->ymax, pt->y);
+  }
+  tpointinst_coords_set(inst, model, pt->x, pt->y, 0.0, false, false, srid,
+    t);
+  return inst;
+}
+
+/**
+ * @brief Set the box of a temporal geometry point sequence converted from a
+ * temporal network point, given the spatial box of its points
+ * @details The box #tinstarr_set_bbox computes from the instants, the
+ * spatial box of their points and the period from the first instant to the
+ * last, written in the sequence whose instants were written in place
+ * (#tsequence_append_slot)
+ * @param[in,out] seq Sequence
+ * @param[in] lower_inc,upper_inc True if the respective bound is inclusive
+ * @param[in] interp Interpolation
+ * @param[in,out] box Spatial box of the points, completed with the period
+ */
+static void
+route_points_set_stbox(TSequence *seq, bool lower_inc, bool upper_inc,
+  interpType interp, STBox *box)
+{
+  span_set(TimestampTzGetDatum(TSEQUENCE_INST_N(seq, 0)->t),
+    TimestampTzGetDatum(TSEQUENCE_INST_N(seq, seq->count - 1)->t), lower_inc,
+    upper_inc, T_TIMESTAMPTZ, T_TSTZSPAN, &box->period);
+  MEOS_FLAGS_SET_T(box->flags, true);
+#ifndef NDEBUG
+  TInstant **instants = palloc(sizeof(TInstant *) * seq->count);
+  for (int i = 0; i < seq->count; i++)
+    instants[i] = (TInstant *) TSEQUENCE_INST_N(seq, i);
+  STBox box1;
+  tinstarr_set_bbox(instants, seq->count, lower_inc, upper_inc, interp,
+    &box1);
+  assert(stbox_eq(box, &box1));
+  pfree(instants);
+#else
+  (void) interp;
+#endif /* NDEBUG */
+  memcpy(TSEQUENCE_BBOX_PTR(seq), box, sizeof(STBox));
+  return;
 }
 
 /**
@@ -415,37 +487,81 @@ route_point_tinstant(int32_t srid, const POINT4D *pt, TimestampTz t)
  * @details The point `lwline_interpolate_points` returns for one fraction,
  * computed by the same expressions in the same order, given the length of
  * the route instead of measuring it again, and written in place instead of
- * in a new point array
+ * in a new point array. A route is a planar line, as #ensure_valid_route
+ * tests when the network is read, so its points are read as the 2D points
+ * they are, and the point has the Z and M of zero `getPoint4d_p` gives a
+ * planar point and `interpolate_point4d` gives two of them. Given the
+ * fractions of the segments of the route (#route_segment_fractions), the
+ * segment holding the fraction is found among them by bisection, as
+ * #tcontseq_find_timestamptz finds the segment of a sequence holding a
+ * timestamp, instead of measuring the segments before it
  * @param[in] pa Points of the route, not empty
  * @param[in] length Length of the route, `ptarray_length_2d` of the points
+ * @param[in] fracs Fractions of the segments of the route @nullable
  * @param[in] fraction Fraction of the length
  * @param[out] pt Point
  */
-static void
-route_point_at(const POINTARRAY *pa, double length, double fraction,
-  POINT4D *pt)
+void
+route_point_at(const POINTARRAY *pa, double length, const double *fracs,
+  double fraction, POINT4D *pt)
 {
+  assert(! FLAGS_GET_Z(pa->flags)); assert(! FLAGS_GET_M(pa->flags));
+  pt->z = pt->m = 0.0;
+  const POINT2D *p1 = getPoint2d_cp(pa, 0);
   if (fraction == 0.0)
   {
-    getPoint4d_p(pa, 0, pt);
+    pt->x = p1->x; pt->y = p1->y;
     return;
   }
+  const POINT2D *last = getPoint2d_cp(pa, pa->npoints - 1);
   if (fraction == 1.0)
   {
-    getPoint4d_p(pa, pa->npoints - 1, pt);
+    pt->x = last->x; pt->y = last->y;
+    return;
+  }
+  if (fracs)
+  {
+    /* The first segment whose end, the start of the next one, is beyond the
+     * fraction; the starts never decrease */
+    const double *starts = fracs, *segments = fracs + pa->npoints;
+    uint32_t lo = 1, hi = pa->npoints;
+    while (lo < hi)
+    {
+      uint32_t mid = lo + (hi - lo) / 2;
+      if (fraction < starts[mid])
+        hi = mid;
+      else
+        lo = mid + 1;
+    }
+    /* The last point of the route, which rounding can leave a fraction
+     * short of 1 reaching */
+    if (lo == pa->npoints)
+    {
+      pt->x = last->x; pt->y = last->y;
+      return;
+    }
+    uint32_t i = lo - 1;
+    p1 = getPoint2d_cp(pa, i);
+    const POINT2D *p2 = getPoint2d_cp(pa, i + 1);
+    /* The expressions of `interpolate_point4d` */
+    double f = (fraction - starts[i]) / segments[i];
+    assert(f >= 0 && f <= 1);
+    pt->x = p1->x + ((p2->x - p1->x) * f);
+    pt->y = p1->y + ((p2->y - p1->y) * f);
     return;
   }
   double consumed = 0.0;
-  const POINT2D *p1 = getPoint2d_cp(pa, 0);
   for (uint32_t i = 0; i < pa->npoints - 1; i++)
   {
     const POINT2D *p2 = getPoint2d_cp(pa, i + 1);
     double segment = distance2d_pt_pt(p1, p2) / length;
     if (fraction < consumed + segment)
     {
-      POINT4D a = getPoint4d(pa, i);
-      POINT4D b = getPoint4d(pa, i + 1);
-      interpolate_point4d(&a, &b, pt, (fraction - consumed) / segment);
+      /* The expressions of `interpolate_point4d` */
+      double f = (fraction - consumed) / segment;
+      assert(f >= 0 && f <= 1);
+      pt->x = p1->x + ((p2->x - p1->x) * f);
+      pt->y = p1->y + ((p2->y - p1->y) * f);
       return;
     }
     consumed += segment;
@@ -453,16 +569,54 @@ route_point_at(const POINTARRAY *pa, double length, double fraction,
   }
   /* The last point of the route, which rounding can leave a fraction short
    * of 1 reaching */
-  getPoint4d_p(pa, pa->npoints - 1, pt);
+  pt->x = last->x; pt->y = last->y;
+  return;
+}
+
+/**
+ * @brief Return the fractions of the segments of a route
+ * @details The fractions #route_point_at computes as it walks the route,
+ * by the same expressions in the same order, so that it reads them instead:
+ * the fraction of the length at the start of each point of the route,
+ * the first one zero, followed by the fraction of the length of each
+ * segment. Their order never decreases, which #route_point_at reads by
+ * bisection, and #route_vertex_positions gives the positions of the
+ * interior vertices by another expression
+ * @param[in] pa Points of the route, not empty
+ * @return Array of `2 * npoints - 1` fractions, NULL when the route has no
+ * segment or no length
+ */
+double *
+route_segment_fractions(const POINTARRAY *pa)
+{
+  assert(pa); assert(pa->npoints > 0);
+  double length = ptarray_length_2d(pa);
+  if (pa->npoints < 2 || length <= 0.0)
+    return NULL;
+  double *result = palloc(sizeof(double) * (2 * pa->npoints - 1));
+  double *starts = result, *segments = result + pa->npoints;
+  double consumed = 0.0;
+  const POINT2D *p1 = getPoint2d_cp(pa, 0);
+  starts[0] = 0.0;
+  for (uint32_t i = 0; i < pa->npoints - 1; i++)
+  {
+    const POINT2D *p2 = getPoint2d_cp(pa, i + 1);
+    double segment = distance2d_pt_pt(p1, p2) / length;
+    segments[i] = segment;
+    consumed += segment;
+    starts[i + 1] = consumed;
+    p1 = p2;
+  }
+  return result;
 }
 
 /**
  * @brief Return the positions of the interior vertices of a route
  * @details The position of a vertex is its distance along the route over the
  * length of the route, the measure with which `lwline_interpolate_points`
- * locates a position. Both #tnpointseq_tgeompointseq_cont and
- * #tnpointinstarr_linear_set_stbox read the vertices a linear segment passes
- * from these positions
+ * locates a position. #tnpointseq_tgeompointseq_cont reads the vertices a
+ * linear segment passes from these positions, and the box of a linear
+ * temporal network point computes the same positions as it walks the route
  * @param[in] pa Points of the route
  * @param[out] count Number of positions
  * @return NULL when the route has no interior vertex or no length
@@ -493,54 +647,84 @@ route_vertex_positions(const POINTARRAY *pa, int *count)
  * point #tnpointinst_tgeompointinst gives, and a route is read once for the
  * instants on it that follow one another, since the instants of a discrete
  * sequence may be on different routes
+ * @param[in] seq Temporal network point
+ * @param[out] bound When not NULL, the largest bound of construction of the
+ * routes (#route_line_bound), at least its value on entry
  */
 TSequence *
-tnpointseq_tgeompointseq_disc(const TSequence *seq)
+tnpointseq_tgeompointseq_disc(const TSequence *seq, double *bound)
 {
   assert(seq); assert(seq->temptype == T_TNPOINT);
-  TInstant **instants = palloc(sizeof(TInstant *) * seq->count);
+  /* The first instant is written on the stack and the sequence is made from
+   * it with room for all the instants, which are written in place after it
+   * (#tsequence_append_slot) */
+  size_t size = tpointinst_coords_size(false);
+  double first[8];
+  assert(size <= sizeof(first));
+  TSequence *result = NULL;
+  const TInstant *model = NULL;
   int64 rid = -1;
   int32_t srid = SRID_UNKNOWN;
-  LWLINE *lwline = NULL;
+  const LWLINE *lwline = NULL;
   double length = 0.0;
+  const double *fracs = NULL;
+  STBox box;
+  box.flags = 0;
   for (int i = 0; i < seq->count; i++)
   {
     const TInstant *inst = TSEQUENCE_INST_N(seq, i);
     const Npoint *np = DatumGetNpointP(tinstant_value_p(inst));
     if (! lwline || np->rid != rid)
     {
-      /* A route that is found is not empty */
-      const GSERIALIZED *line = route_geom(np->rid);
-      if (lwline)
-        lwline_free(lwline);
-      if (! line)
+      /* A route that is found is not empty. The line belongs to the ways
+       * cache, which keeps the route used last while the next one is read */
+      double b;
+      lwline = route_line_bound(np->rid, &b, &fracs);
+      if (! lwline)
       {
-        pfree_array((void **) instants, i);
+        if (result)
+          pfree(result);
         return NULL;
       }
+      if (bound)
+        *bound = Max(*bound, b);
       rid = np->rid;
-      srid = gserialized_get_srid(line);
-      lwline = (LWLINE *) lwgeom_from_gserialized(line);
+      srid = lwline->srid;
       length = ptarray_length_2d(lwline->points);
     }
     POINT4D pt;
-    route_point_at(lwline->points, length, np->pos, &pt);
-    instants[i] = route_point_tinstant(srid, &pt, inst->t);
+    route_point_at(lwline->points, length, fracs, np->pos, &pt);
+    if (i == 0)
+    {
+      TInstant *inst1 = route_point_tinstant((TInstant *) first, NULL, srid,
+        &pt, inst->t, &box);
+      /* The box of the first point, which the box of the sequence replaces
+       * once its points are written */
+      span_set(TimestampTzGetDatum(inst->t), TimestampTzGetDatum(inst->t),
+        true, true, T_TIMESTAMPTZ, T_TSTZSPAN, &box.period);
+      MEOS_FLAGS_SET_T(box.flags, true);
+      result = tsequence_make_exp1(&inst1, 1, seq->count, true, true,
+        DISCRETE, NORMALIZE_NO, &box);
+      model = TSEQUENCE_INST_N(result, 0);
+    }
+    else
+    {
+      TInstant *slot = tsequence_append_slot(result, size);
+      assert(slot);
+      route_point_tinstant(slot, model, srid, &pt, inst->t, &box);
+    }
   }
-  lwline_free(lwline);
   /* The instants are points of routes at the increasing timestamps of the
    * sequence, and every route is a planar line in the SRID of the network,
    * which #ensure_valid_route tests when the network is read, so the
    * sequence is valid by construction and is built without testing them
-   * again */
-  assert(seq->count > 0);
+   * again, with the box of the points it made */
+  assert(result->count == seq->count);
 #ifndef NDEBUG
-  for (int i = 1; i < seq->count; i++)
-    assert(instants[i - 1]->t < instants[i]->t);
+  for (int i = 1; i < result->count; i++)
+    assert(TSEQUENCE_INST_N(result, i - 1)->t < TSEQUENCE_INST_N(result, i)->t);
 #endif /* NDEBUG */
-  TSequence *result = tsequence_make_exp1(instants, seq->count, seq->count,
-    true, true, DISCRETE, NORMALIZE_NO, NULL);
-  pfree_array((void **) instants, seq->count);
+  route_points_set_stbox(result, true, true, DISCRETE, &box);
   return result;
 }
 
@@ -548,22 +732,27 @@ tnpointseq_tgeompointseq_disc(const TSequence *seq)
  * @brief Convert a temporal network point into a temporal geometry point
  * @details A linear segment travels its route between the positions of its
  * instants, so each vertex of the route that a segment passes is an instant
- * of the result, located at the vertex. Its ratio in the segment is the one
- * #npointsegm_locate gives, and it is dated from the ratio as
- * #tnpointsegm_intersection dates a crossing
+ * of the result, located at the vertex and dated where the position of the
+ * segment crosses that of the vertex (#tfloatsegm_crossing)
+ * @param[in] seq Temporal network point
+ * @param[out] bound When not NULL, the largest bound of construction of the
+ * route (#route_line_bound), at least its value on entry
  */
 TSequence *
-tnpointseq_tgeompointseq_cont(const TSequence *seq)
+tnpointseq_tgeompointseq_cont(const TSequence *seq, double *bound)
 {
   assert(seq); assert(seq->temptype == T_TNPOINT);
   const TInstant *inst = TSEQUENCE_INST_N(seq, 0);
   const Npoint *np = DatumGetNpointP(tinstant_value_p(inst));
-  /* A route that is found is not empty */
-  const GSERIALIZED *line = route_geom(np->rid);
-  if (! line)
+  /* A route that is found is not empty. The line belongs to the ways cache */
+  double b;
+  const double *segfracs;
+  const LWLINE *lwline = route_line_bound(np->rid, &b, &segfracs);
+  if (! lwline)
     return NULL;
-  int32_t srid = gserialized_get_srid(line);
-  LWLINE *lwline = (LWLINE *) lwgeom_from_gserialized(line);
+  if (bound)
+    *bound = Max(*bound, b);
+  int32_t srid = lwline->srid;
   interpType interp = MEOS_FLAGS_GET_INTERP(seq->flags);
 
   /* Positions of the interior vertices of the route, which a linear segment
@@ -587,8 +776,18 @@ tnpointseq_tgeompointseq_cont(const TSequence *seq)
         count++;
   }
 
-  TInstant **instants = palloc(sizeof(TInstant *) * count);
-  int ninsts = 0;
+  /* The first instant is written on the stack and the sequence is made from
+   * it with room for the bound of its instants, which are written in place
+   * after it (#tsequence_append_slot); a vertex not representable at
+   * microsecond resolution leaves its room unused */
+  size_t size = tpointinst_coords_size(false);
+  double first[8];
+  assert(size <= sizeof(first));
+  TSequence *result = NULL;
+  const TInstant *model = NULL;
+  TimestampTz last = 0;
+  STBox box;
+  box.flags = 0;
   for (int i = 0; i < seq->count; i++)
   {
     inst = TSEQUENCE_INST_N(seq, i);
@@ -600,7 +799,6 @@ tnpointseq_tgeompointseq_cont(const TSequence *seq)
       const TInstant *prev = TSEQUENCE_INST_N(seq, i - 1);
       const Npoint *np1 = DatumGetNpointP(tinstant_value_p(prev));
       TimestampTz lower = prev->t;
-      double duration = (double) (inst->t - lower);
       bool forward = np1->pos < np->pos;
       for (int j = 0; j < nfracs; j++)
       {
@@ -608,55 +806,80 @@ tnpointseq_tgeompointseq_cont(const TSequence *seq)
         if (fracs[k] <= Min(np1->pos, np->pos) ||
             fracs[k] >= Max(np1->pos, np->pos))
           continue;
-        Npoint vertex;
-        npoint_set(np->rid, fracs[k], &vertex);
-        long double fraction = npointsegm_locate(np1, np, &vertex);
-        if (fraction < 0.0)
+        /* The instant dating the passage of the vertex, strictly inside
+         * the segment */
+        TimestampTz t;
+        if (! tfloatsegm_crossing(np1->pos, np->pos, fracs[k], lower,
+            inst->t, &t))
           continue;
-        TimestampTz t = lower + (TimestampTz) (duration * fraction);
         /* A vertex dated at an instant already in the result is not
          * representable at microsecond resolution */
-        if (t <= instants[ninsts - 1]->t || t >= inst->t)
+        if (t <= last || t >= inst->t)
           continue;
-        instants[ninsts++] = route_point_tinstant(srid,
-          getPoint4d_cp(pa, k + 1), t);
+        TInstant *slot = tsequence_append_slot(result, size);
+        assert(slot);
+        route_point_tinstant(slot, model, srid, getPoint4d_cp(pa, k + 1), t,
+          &box);
+        last = t;
       }
     }
     POINT4D pt;
-    route_point_at(pa, length, np->pos, &pt);
-    instants[ninsts++] = route_point_tinstant(srid, &pt, inst->t);
+    route_point_at(pa, length, segfracs, np->pos, &pt);
+    if (i == 0)
+    {
+      TInstant *inst1 = route_point_tinstant((TInstant *) first, NULL, srid,
+        &pt, inst->t, &box);
+      /* The box of the first point, which the box of the sequence replaces
+       * once its points are written */
+      span_set(TimestampTzGetDatum(inst->t), TimestampTzGetDatum(inst->t),
+        true, true, T_TIMESTAMPTZ, T_TSTZSPAN, &box.period);
+      MEOS_FLAGS_SET_T(box.flags, true);
+      result = tsequence_make_exp1(&inst1, 1, count, seq->period.lower_inc,
+        seq->period.upper_inc, interp, NORMALIZE_NO, &box);
+      model = TSEQUENCE_INST_N(result, 0);
+    }
+    else
+    {
+      TInstant *slot = tsequence_append_slot(result, size);
+      assert(slot);
+      route_point_tinstant(slot, model, srid, &pt, inst->t, &box);
+    }
+    last = inst->t;
   }
 
   if (fracs)
     pfree(fracs);
-  lwline_free(lwline);
   /* The instants are points of one route at increasing timestamps, the
    * instants of the sequence and the vertices dated strictly between them,
    * and the route is a planar line in the SRID of the network, which
    * #ensure_valid_route tests when the network is read, so the sequence is
-   * valid by construction and is built without testing them again */
-  assert(ninsts > 0);
+   * valid by construction and is built without testing them again, with the
+   * box of the points it made */
+  assert(result->count > 0 && result->count <= count);
 #ifndef NDEBUG
-  for (int i = 1; i < ninsts; i++)
-    assert(instants[i - 1]->t < instants[i]->t);
+  for (int i = 1; i < result->count; i++)
+    assert(TSEQUENCE_INST_N(result, i - 1)->t < TSEQUENCE_INST_N(result, i)->t);
 #endif /* NDEBUG */
-  TSequence *result = tsequence_make_exp1(instants, ninsts, ninsts,
-    seq->period.lower_inc, seq->period.upper_inc, interp, NORMALIZE_NO, NULL);
-  pfree_array((void **) instants, ninsts);
+  route_points_set_stbox(result, seq->period.lower_inc,
+    seq->period.upper_inc, interp, &box);
   return result;
 }
 
 /**
  * @brief Convert a temporal network point into a temporal geometry point
+ * @param[in] ss Temporal network point
+ * @param[out] bound When not NULL, the largest bound of construction of the
+ * routes (#route_line_bound), at least its value on entry
  */
 TSequenceSet *
-tnpointseqset_tgeompointseqset(const TSequenceSet *ss)
+tnpointseqset_tgeompointseqset(const TSequenceSet *ss, double *bound)
 {
   assert(ss); assert(ss->temptype == T_TNPOINT);
   TSequence **sequences = palloc(sizeof(TSequence *) * ss->count);
   for (int i = 0; i < ss->count; i++)
   {
-    sequences[i] = tnpointseq_tgeompointseq_cont(TSEQUENCESET_SEQ_N(ss, i));
+    sequences[i] = tnpointseq_tgeompointseq_cont(TSEQUENCESET_SEQ_N(ss, i),
+      bound);
     if (! sequences[i])
     {
       pfree_array((void **) sequences, i);
@@ -677,18 +900,38 @@ tnpoint_to_tgeompoint(const Temporal *temp)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_TNPOINT(temp, NULL);
+  return tnpoint_tgeompoint_bound(temp, NULL);
+}
 
+/**
+ * @brief Convert a temporal network point into a temporal geometry point,
+ * as #tnpoint_to_tgeompoint converts it, and return in the last argument,
+ * when it is not NULL, the largest bound of construction of the routes it
+ * reads (#route_line_bound)
+ * @param[in] temp Temporal network point
+ * @param[out] bound Bound of construction
+ */
+Temporal *
+tnpoint_tgeompoint_bound(const Temporal *temp, double *bound)
+{
+  assert(temp); assert(temp->temptype == T_TNPOINT);
+  if (bound)
+    *bound = 0.0;
   assert(temptype_subtype(temp->subtype));
   switch (temp->subtype)
   {
     case TINSTANT:
-      return (Temporal *) tnpointinst_tgeompointinst((TInstant *) temp);
+      return (Temporal *) tnpointinst_tgeompointinst((TInstant *) temp,
+        bound);
     case TSEQUENCE:
       return MEOS_FLAGS_DISCRETE_INTERP(temp->flags) ?
-        (Temporal *) tnpointseq_tgeompointseq_disc((TSequence *) temp) :
-        (Temporal *) tnpointseq_tgeompointseq_cont((TSequence *) temp);
+        (Temporal *) tnpointseq_tgeompointseq_disc((TSequence *) temp,
+          bound) :
+        (Temporal *) tnpointseq_tgeompointseq_cont((TSequence *) temp,
+          bound);
     default: /* TSEQUENCESET */
-      return (Temporal *) tnpointseqset_tgeompointseqset((TSequenceSet *) temp);
+      return (Temporal *) tnpointseqset_tgeompointseqset((TSequenceSet *) temp,
+        bound);
   }
 }
 
@@ -724,7 +967,7 @@ tgeompointinst_tnpointinst(const TInstant *inst)
 {
   assert(inst); assert(inst->temptype == T_TGEOMPOINT);
   const GSERIALIZED *gs = DatumGetGserializedP(tinstant_value_p(inst));
-  Npoint *np = geompoint_to_npoint(gs, geompoint_route_band(gs));
+  Npoint *np = geompoint_route_npoint(gs, 0.0, true);
   if (np == NULL)
     return NULL;
   return tinstant_make_free(PointerGetDatum(np), T_TNPOINT, inst->t);
@@ -865,8 +1108,11 @@ tnpoint_value_n(const Temporal *temp, int n, Npoint **result)
 Npoint **
 tnpoint_values(const Temporal *temp, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_TNPOINT(temp, NULL); VALIDATE_NOT_NULL(count, NULL);
+  VALIDATE_TNPOINT(temp, NULL);
   Datum *datumarr = temporal_values_p(temp, count);
   Npoint **result = palloc(sizeof(Npoint *) * *count);
   for (int i = 0; i < *count; i++)
@@ -1059,8 +1305,11 @@ tnpointseqset_positions(const TSequenceSet *ss, int *count)
 Nsegment **
 tnpoint_positions(const Temporal *temp, int *count)
 {
+  /* The out parameter is defined even when a later check fails */
+  VALIDATE_NOT_NULL(count, NULL);
+  *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_TNPOINT(temp, NULL); VALIDATE_NOT_NULL(count, NULL);
+  VALIDATE_TNPOINT(temp, NULL);
 
   assert(temptype_subtype(temp->subtype));
   switch (temp->subtype)

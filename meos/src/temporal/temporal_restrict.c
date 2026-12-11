@@ -538,26 +538,37 @@ Temporal *
 temporal_restrict_tstzset(const Temporal *temp, const Set *s, bool atfunc)
 {
   assert(temp); assert(s);
-  assert(temptype_subtype(temp->subtype));
-  switch (temp->subtype)
+  const GSERIALIZED *geom;
+  Temporal *work = temporal_strip_geom(temp, &geom);
+  if (! work)
+    return NULL;
+
+  Temporal *result;
+  assert(temptype_subtype(work->subtype));
+  switch (work->subtype)
   {
     case TINSTANT:
-      return (Temporal *) tinstant_restrict_tstzset((TInstant *) temp, s,
+      result = (Temporal *) tinstant_restrict_tstzset((TInstant *) work, s,
         atfunc);
+      break;
     case TSEQUENCE:
     {
-      if (MEOS_FLAGS_DISCRETE_INTERP(temp->flags))
-        return (Temporal *) tdiscseq_restrict_tstzset((TSequence *) temp, s,
+      if (MEOS_FLAGS_DISCRETE_INTERP(work->flags))
+        result = (Temporal *) tdiscseq_restrict_tstzset((TSequence *) work, s,
           atfunc);
       else
-        return atfunc ?
-          (Temporal *) tcontseq_at_tstzset((TSequence *) temp, s) :
-          (Temporal *) tcontseq_minus_tstzset((TSequence *) temp, s);
+        result = atfunc ?
+          (Temporal *) tcontseq_at_tstzset((TSequence *) work, s) :
+          (Temporal *) tcontseq_minus_tstzset((TSequence *) work, s);
+      break;
     }
     default: /* TSEQUENCESET */
-      return (Temporal *) tsequenceset_restrict_tstzset(
-        (TSequenceSet *) temp, s, atfunc);
+      result = (Temporal *) tsequenceset_restrict_tstzset(
+        (TSequenceSet *) work, s, atfunc);
   }
+  if (work != temp)
+    pfree(work);
+  return temporal_attach_geom(geom, result);
 }
 
 /*****************************************************************************/
@@ -641,31 +652,166 @@ temporal_restrict_tstzspanset(const Temporal *temp, const SpanSet *ss,
 /*****************************************************************************/
 
 /**
+ * @brief Return the timestamp of the last instant of a continuous sequence
+ * at or before a timestamp, or of its first instant where none is
+ * @param[in] seq Temporal sequence
+ * @param[in] t Timestamp
+ */
+static TimestampTz
+tcontseq_instant_before(const TSequence *seq, TimestampTz t)
+{
+  int lo = 0, hi = seq->count - 1;
+  while (lo < hi)
+  {
+    int mid = (lo + hi + 1) / 2;
+    if (TSEQUENCE_INST_N(seq, mid)->t <= t)
+      lo = mid;
+    else
+      hi = mid - 1;
+  }
+  return TSEQUENCE_INST_N(seq, lo)->t;
+}
+
+/**
+ * @brief Return the timestamp of the first instant of a continuous sequence
+ * at or after a timestamp, or of its last instant where none is
+ * @param[in] seq Temporal sequence
+ * @param[in] t Timestamp
+ */
+static TimestampTz
+tcontseq_instant_after(const TSequence *seq, TimestampTz t)
+{
+  int lo = 0, hi = seq->count - 1;
+  while (lo < hi)
+  {
+    int mid = (lo + hi) / 2;
+    if (TSEQUENCE_INST_N(seq, mid)->t >= t)
+      hi = mid;
+    else
+      lo = mid + 1;
+  }
+  return TSEQUENCE_INST_N(seq, lo)->t;
+}
+
+/**
+ * @brief Return in the last argument the span of the instants of a
+ * continuous temporal value that enclose a period: from its last instant at
+ * or before the lower bound of the period to its first instant at or after
+ * the upper bound, each taken at the bound of the value the period passes
+ * @param[in] temp Temporal value
+ * @param[in] p Period
+ * @param[out] result Span
+ */
+static void
+tcontinuous_enclosing_span(const Temporal *temp, const Span *p, Span *result)
+{
+  TimestampTz lower = DatumGetTimestampTz(p->lower),
+    upper = DatumGetTimestampTz(p->upper);
+  const TSequence *seq1, *seq2;
+  if (temp->subtype == TSEQUENCE)
+    seq1 = seq2 = (const TSequence *) temp;
+  else
+  {
+    const TSequenceSet *ss = (const TSequenceSet *) temp;
+    /* The last sequence starting at or before the lower bound and the first
+     * one ending at or after the upper bound */
+    int lo = 0, hi = ss->count - 1;
+    while (lo < hi)
+    {
+      int mid = (lo + hi + 1) / 2;
+      if (DatumGetTimestampTz(TSEQUENCESET_SEQ_N(ss, mid)->period.lower) <=
+          lower)
+        lo = mid;
+      else
+        hi = mid - 1;
+    }
+    seq1 = TSEQUENCESET_SEQ_N(ss, lo);
+    lo = 0, hi = ss->count - 1;
+    while (lo < hi)
+    {
+      int mid = (lo + hi) / 2;
+      if (DatumGetTimestampTz(TSEQUENCESET_SEQ_N(ss, mid)->period.upper) >=
+          upper)
+        hi = mid;
+      else
+        lo = mid + 1;
+    }
+    seq2 = TSEQUENCESET_SEQ_N(ss, lo);
+  }
+  span_set(TimestampTzGetDatum(tcontseq_instant_before(seq1, lower)),
+    TimestampTzGetDatum(tcontseq_instant_after(seq2, upper)), true, true,
+    T_TIMESTAMPTZ, T_TSTZSPAN, result);
+}
+
+/**
+ * @brief Return a linear temporal number restricted to the values of a span
+ * within a period, every instant the restriction adds cut on a segment of
+ * the input
+ * @details Restricted to the period and then to the span, the value would be
+ * cut at the values of the span on the pieces the period cuts, whose ends no
+ * input states. The value is restricted instead to the instants enclosing
+ * the period (#tcontinuous_enclosing_span), which adds none, then to the times
+ * at which it takes the values of the span within the period, as
+ * #tnumber_minus_tbox restricts it to the times of a restriction
+ * @param[in] temp Temporal value
+ * @param[in] s Span of values
+ * @param[in] p Period
+ */
+Temporal *
+tnumber_at_span_tstzspan(const Temporal *temp, const Span *s, const Span *p)
+{
+  assert(temp); assert(s); assert(p);
+  assert(MEOS_FLAGS_LINEAR_INTERP(temp->flags));
+  Span enclosing;
+  tcontinuous_enclosing_span(temp, p, &enclosing);
+  Temporal *temp1 = temporal_restrict_tstzspan(temp, &enclosing, REST_AT);
+  if (! temp1)
+    return NULL;
+  Temporal *result = NULL;
+  Temporal *atspan = tnumber_restrict_span(temp1, s, REST_AT);
+  if (atspan)
+  {
+    SpanSet *ss = temporal_time(atspan);
+    SpanSet *ss1 = intersection_spanset_span(ss, p);
+    if (ss1)
+    {
+      result = temporal_restrict_tstzspanset(temp1, ss1, REST_AT);
+      pfree(ss1);
+    }
+    pfree(ss); pfree(atspan);
+  }
+  pfree(temp1);
+  return result;
+}
+
+/**
  * @ingroup meos_temporal_restrict
  * @brief Return a temporal number restricted to a temporal box
  * @param[in] temp Temporal value
- * @param[in] box Temporal box
+ * @param[in] bbox Temporal box
  * @csqlfn #Tnumber_at_tbox()
  */
 Temporal *
-tnumber_at_tbox(const Temporal *temp, const TBox *box)
+tnumber_at_tbox(const Temporal *temp, const TBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  if (! ensure_valid_tnumber_tbox(temp, box))
+  if (! ensure_valid_tnumber_tbox(temp, bbox))
     return NULL;
 
   /* Bounding box test */
   TBox box1;
   tnumber_set_tbox(temp, &box1);
-  if (! overlaps_tbox_tbox(box, &box1))
+  if (! overlaps_tbox_tbox(bbox, &box1))
     return NULL;
 
   /* At least one of MEOS_FLAGS_GET_T and MEOS_FLAGS_GET_X is true */
   Temporal *temp1;
-  bool hasx = MEOS_FLAGS_GET_X(box->flags);
-  bool hast = MEOS_FLAGS_GET_T(box->flags);
+  bool hasx = MEOS_FLAGS_GET_X(bbox->flags);
+  bool hast = MEOS_FLAGS_GET_T(bbox->flags);
+  if (hasx && hast && MEOS_FLAGS_LINEAR_INTERP(temp->flags))
+    return tnumber_at_span_tstzspan(temp, &bbox->span, &bbox->period);
   if (hast)
-    temp1 = temporal_restrict_tstzspan(temp, &box->period, REST_AT);
+    temp1 = temporal_restrict_tstzspan(temp, &bbox->period, REST_AT);
   else
     temp1 = (Temporal *) temp;
   /* Despite the bounding box test above, temp1 may be NULL for discrete
@@ -675,7 +821,7 @@ tnumber_at_tbox(const Temporal *temp, const TBox *box)
 
   Temporal *result;
   if (hasx)
-    result = tnumber_restrict_span(temp1, &box->span, REST_AT);
+    result = tnumber_restrict_span(temp1, &bbox->span, REST_AT);
   else
     result = temp1;
   if (hasx && hast)
@@ -688,7 +834,7 @@ tnumber_at_tbox(const Temporal *temp, const TBox *box)
  * @brief Return a temporal number restricted to the complement of a temporal
  * box
  * @param[in] temp Temporal value
- * @param[in] box Temporal box
+ * @param[in] bbox Temporal box
  * @note It is not possible to make the difference from each dimension
  * separately, i.e., restrict at the period and then restrict to the span.
  * Therefore, we compute `atTbox` and then compute the complement of the
@@ -696,26 +842,26 @@ tnumber_at_tbox(const Temporal *temp, const TBox *box)
  * @csqlfn #Tnumber_minus_tbox()
  */
 Temporal *
-tnumber_minus_tbox(const Temporal *temp, const TBox *box)
+tnumber_minus_tbox(const Temporal *temp, const TBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  if (! ensure_valid_tnumber_tbox(temp, box))
+  if (! ensure_valid_tnumber_tbox(temp, bbox))
     return NULL;
 
   /* Bounding box test */
   TBox box1;
   tnumber_set_tbox(temp, &box1);
-  if (! overlaps_tbox_tbox(box, &box1))
+  if (! overlaps_tbox_tbox(bbox, &box1))
     return temporal_copy(temp);
 
-  Temporal *result = NULL;
-  Temporal *temp1 = tnumber_at_tbox(temp, box);
-  if (temp1)
-  {
-    SpanSet *ss = temporal_time(temp1);
-    result = temporal_restrict_tstzspanset(temp, ss, REST_MINUS);
-    pfree(temp1); pfree(ss);
-  }
+  /* The boxes may overlap where the value never lies in the box, its
+   * complement then being the whole value, as #tgeo_restrict_stbox answers */
+  Temporal *temp1 = tnumber_at_tbox(temp, bbox);
+  if (! temp1)
+    return temporal_copy(temp);
+  SpanSet *ss = temporal_time(temp1);
+  Temporal *result = temporal_restrict_tstzspanset(temp, ss, REST_MINUS);
+  pfree(temp1); pfree(ss);
   return result;
 }
 
@@ -793,6 +939,7 @@ ttext_at_value(const Temporal *temp, text *txt)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_TTEXT(temp, NULL); 
+  VALIDATE_NOT_NULL(txt, NULL);
   return temporal_restrict_value(temp, PointerGetDatum(txt), REST_AT);
 }
 
@@ -873,6 +1020,7 @@ ttext_minus_value(const Temporal *temp, text *txt)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_TTEXT(temp, NULL); 
+  VALIDATE_NOT_NULL(txt, NULL);
   return temporal_restrict_value(temp, PointerGetDatum(txt), REST_MINUS);
 }
 
@@ -1610,12 +1758,175 @@ tdiscseq_restrict_values(const TSequence *seq, const Set *s, bool atfunc)
 /*****************************************************************************/
 
 /**
+ * @brief Return the instant of a linear float segment at which it reaches a
+ * bound of a span, and in the last argument whether the instant takes a value
+ * of the span
+ * @details A value strictly between the values of the segment is reached at a
+ * crossing dated by the microsecond nearest to it (#tfloatsegm_crossing), so
+ * the instant is in the span where the bound is inclusive. The instant takes
+ * the value of the segment at that microsecond, so that the pieces of the
+ * segment it bounds lie on the segment. A crossing whose nearest microsecond
+ * is a bound of the segment belongs to that bound, whose instant is in the
+ * span where the segment includes it and its value is in the span
+ * @param[in] inst1,inst2 Temporal instants defining the segment
+ * @param[in] start,end Values of the instants, read once by the caller
+ * @param[in] lower_inc,upper_inc Upper and lower bounds of the segment
+ * @param[in] s Span of floats
+ * @param[in] c,c_inc Bound of the span and whether it is inclusive
+ * @param[in] first True when @p c is the bound the segment reaches first
+ * @param[out] inc Whether the instant takes a value of the span
+ * @return The instant, newly allocated only when it is a crossing
+ */
+static TInstant *
+tfloatsegm_span_bound(const TInstant *inst1, const TInstant *inst2,
+  double start, double end, bool lower_inc, bool upper_inc, const Span *s,
+  double c, bool c_inc, bool first, bool *inc)
+{
+  const TInstant *inst;
+  if (Min(start, end) < c && c < Max(start, end))
+  {
+    /* The crossing, read by the filter of #tfloatsegm_crossing where it
+     * tells */
+    int64 m;
+    TimestampTz t;
+    bool cross = floatsegm_crossing_filter(start, end, c, c,
+        inst2->t - inst1->t, &m) ?
+      (t = inst1->t + m, true) :
+      tfloatsegm_crossing(start, end, c, inst1->t, inst2->t, &t);
+    if (cross)
+    {
+      *inc = c_inc;
+      return tsegment_at_timestamptz(inst1, inst2, LINEAR, t);
+    }
+    inst = (t == inst1->t) ? inst1 : inst2;
+  }
+  else
+  {
+    /* The bound of the span is not strictly inside the values of the
+     * segment, which it overlaps: the bound reached first is at or before
+     * the start, along the direction of the segment, or else at the end, and
+     * the other one is at or past the end, or else at the start */
+    bool increasing = start < end;
+    double pc = increasing ? c : - c;
+    inst = first ?
+      ((pc <= (increasing ? start : - start)) ? inst1 : inst2) :
+      ((pc >= (increasing ? end : - end)) ? inst2 : inst1);
+  }
+  *inc = ((inst == inst1) ? lower_inc : upper_inc) &&
+    contains_span_value(s, Float8GetDatum((inst == inst1) ? start : end));
+  return (TInstant *) inst;
+}
+
+/**
+ * @brief Restrict a linear segment of a temporal float to (the complement of)
+ * a span of floats
+ * @details The segment takes the values of the span from the instant at which
+ * it reaches the bound of the span it reaches first to the instant at which it
+ * reaches the other one (#tfloatsegm_span_bound). Two such instants dated by
+ * the same microsecond are one instant, which belongs to the answer where both
+ * include it, so that the spans of the bins of a split share no instant
+ * @param[in] inst1,inst2 Temporal instants defining the segment
+ * @param[in] lower_inc,upper_inc Upper and lower bounds of the segment
+ * @param[in] s Span of floats
+ * @param[in] atfunc True if the restriction is `at`, false for `minus`
+ * @param[out] result Array on which the pointers of the newly constructed
+ * sequences are stored
+ * @return Number of resulting sequences returned
+ * @pre The segment is not constant and @p s overlaps its values
+ */
+int
+tfloatsegm_restrict_span(const TInstant *inst1, const TInstant *inst2,
+  bool lower_inc, bool upper_inc, const Span *s, bool atfunc,
+  TSequence **result)
+{
+  double start = DatumGetFloat8(tinstant_value_p(inst1));
+  double end = DatumGetFloat8(tinstant_value_p(inst2));
+  assert(start != end); assert(s->basetype == T_FLOAT8);
+  bool increasing = start < end;
+  /* The bounds of the span in the order the segment reaches them */
+  bool ainc, binc;
+  TInstant *a = tfloatsegm_span_bound(inst1, inst2, start, end, lower_inc,
+    upper_inc, s, DatumGetFloat8(increasing ? s->lower : s->upper),
+    increasing ? s->lower_inc : s->upper_inc, true, &ainc);
+  /* A span of one value is reached once */
+  TInstant *b = (DatumGetFloat8(s->lower) == DatumGetFloat8(s->upper)) ? a :
+    tfloatsegm_span_bound(inst1, inst2, start, end, lower_inc, upper_inc, s,
+      DatumGetFloat8(increasing ? s->upper : s->lower),
+      increasing ? s->upper_inc : s->lower_inc, false, &binc);
+  if (b == a)
+    binc = ainc;
+  TInstant *tofree1 = (a != inst1 && a != inst2) ? a : NULL;
+  TInstant *tofree2 = (b != a && b != inst1 && b != inst2) ? b : NULL;
+  assert(a->t <= b->t);
+  /* Two instants dated by one microsecond are one instant, which belongs to
+   * the answer where both include it */
+  if (a->t == b->t)
+  {
+    b = a;
+    ainc = binc = ainc && binc;
+  }
+  TInstant *instants[2];
+  int nseqs = 0;
+  if (atfunc)
+  {
+    if (a->t < b->t)
+    {
+      instants[0] = a; instants[1] = b;
+      result[nseqs++] = tsequence_make(instants, 2, ainc,
+        binc, LINEAR, NORMALIZE_NO);
+    }
+    else if (ainc)
+      result[nseqs++] = tinstant_as_tsequence(a, LINEAR);
+  }
+  else if (a->t == b->t && ! ainc)
+  {
+    /* The answer of at is empty */
+    instants[0] = (TInstant *) inst1; instants[1] = (TInstant *) inst2;
+    result[nseqs++] = tsequence_make(instants, 2,
+      lower_inc, upper_inc, LINEAR, NORMALIZE_NO);
+  }
+  else
+  {
+    /* The instants of the segment before the first instant of at and after
+     * the last one */
+    bool aminc = (a == inst1) ? (lower_inc && ! ainc) :
+      ((a == inst2) ? (upper_inc && ! ainc) : ! ainc);
+    bool bminc = (b == inst1) ? (lower_inc && ! binc) :
+      ((b == inst2) ? (upper_inc && ! binc) : ! binc);
+    if (a->t > inst1->t)
+    {
+      instants[0] = (TInstant *) inst1; instants[1] = a;
+      result[nseqs++] = tsequence_make(instants, 2,
+        lower_inc, aminc, LINEAR, NORMALIZE_NO);
+    }
+    else if (aminc)
+      result[nseqs++] = tinstant_as_tsequence(inst1, LINEAR);
+    if (b->t < inst2->t)
+    {
+      instants[0] = b; instants[1] = (TInstant *) inst2;
+      result[nseqs++] = tsequence_make(instants, 2, bminc,
+        upper_inc, LINEAR, NORMALIZE_NO);
+    }
+    else if (bminc)
+      result[nseqs++] = tinstant_as_tsequence(inst2, LINEAR);
+  }
+  if (tofree1)
+    pfree(tofree1);
+  if (tofree2)
+    pfree(tofree2);
+  return nseqs;
+}
+
+/**
  * @brief Restrict a segment of a temporal sequence to (the complement of) a
  * base value
  * @param[in] inst1,inst2 Temporal instants defining the segment
  * @param[in] interp Interpolation
  * @param[in] lower_inc,upper_inc Upper and lower bounds of the segment
  * @param[in] value Base value
+ * @param[in] vspan Span of the value where the segment is a linear float
+ * one, built once by the caller for every segment of the sequence, as
+ * #tnumbersegm_restrict_span receives one span for every segment
  * @param[in] atfunc True if the restriction is `at`, false for `minus`
  * @param[out] result Array on which the pointers of the newly constructed
  * sequence is stored
@@ -1623,8 +1934,8 @@ tdiscseq_restrict_values(const TSequence *seq, const Set *s, bool atfunc)
  */
 static int
 tsegment_restrict_value(const TInstant *inst1, const TInstant *inst2,
-  interpType interp, bool lower_inc, bool upper_inc, Datum value, bool atfunc,
-  TSequence **result)
+  interpType interp, bool lower_inc, bool upper_inc, Datum value,
+  const Span *vspan, bool atfunc, TSequence **result)
 {
   assert(inst1->temptype == inst2->temptype); assert(interp != DISCRETE);
   Datum start = tinstant_value_p(inst1);
@@ -1633,6 +1944,16 @@ tsegment_restrict_value(const TInstant *inst1, const TInstant *inst2,
   TInstant *instants[2];
   /* Is the segment constant? */
   bool isconst = datum_eq(start, end, basetype);
+  /* A linear float segment taking the value is restricted to the span of the
+   * value */
+  if (interp == LINEAR && ! isconst && basetype == T_FLOAT8)
+  {
+    double dstart = DatumGetFloat8(start), dend = DatumGetFloat8(end);
+    double dvalue = DatumGetFloat8(value);
+    if (Min(dstart, dend) <= dvalue && dvalue <= Max(dstart, dend))
+      return tfloatsegm_restrict_span(inst1, inst2, lower_inc, upper_inc,
+        vspan, atfunc, result);
+  }
   /* Does the lower bound belong to the answer? */
   bool lower = atfunc ? datum_eq(start, value, basetype) :
     datum_ne(start, value, basetype);
@@ -1794,6 +2115,10 @@ tcontseq_restrict_value_iter(const TSequence *seq, Datum value, bool atfunc,
 
   /* General case */
   interpType interp = MEOS_FLAGS_GET_INTERP(seq->flags);
+  /* The span of the value to which a linear float segment is restricted */
+  Span vspan;
+  if (interp == LINEAR && seq->temptype == T_TFLOAT)
+    span_set(value, value, true, true, T_FLOAT8, T_FLOATSPAN, &vspan);
   const TInstant *inst1 = TSEQUENCE_INST_N(seq, 0);
   bool lower_inc = seq->period.lower_inc;
   int nseqs = 0;
@@ -1803,7 +2128,7 @@ tcontseq_restrict_value_iter(const TSequence *seq, Datum value, bool atfunc,
     bool upper_inc = (i == seq->count - 1) ? seq->period.upper_inc : false;
     /* Each iteration adds between 0 and 2 sequences */
     nseqs += tsegment_restrict_value(inst1, inst2, interp, lower_inc, upper_inc,
-      value, atfunc, &result[nseqs]);
+      value, &vspan, atfunc, &result[nseqs]);
     inst1 = inst2;
     lower_inc = true;
   }
@@ -1871,6 +2196,15 @@ tsequence_at_values_iter(const TSequence *seq, const Set *set,
 
   /* General case */
   interpType interp = MEOS_FLAGS_GET_INTERP(seq->flags);
+  /* The spans of the values to which a linear float segment is restricted */
+  Span *vspans = NULL;
+  if (interp == LINEAR && seq->temptype == T_TFLOAT)
+  {
+    vspans = palloc(sizeof(Span) * set->count);
+    for (int j = 0; j < set->count; j++)
+      span_set(SET_VAL_N(set, j), SET_VAL_N(set, j), true, true, T_FLOAT8,
+        T_FLOATSPAN, &vspans[j]);
+  }
   inst1 = TSEQUENCE_INST_N(seq, 0);
   bool lower_inc = seq->period.lower_inc;
   int nseqs = 0;
@@ -1881,10 +2215,13 @@ tsequence_at_values_iter(const TSequence *seq, const Set *set,
     for (int j = 0; j < set->count; j++)
       /* Each iteration adds between 0 and 2 sequences */
       nseqs += tsegment_restrict_value(inst1, inst2, interp, lower_inc,
-        upper_inc, SET_VAL_N(set, j), REST_AT, &result[nseqs]);
+        upper_inc, SET_VAL_N(set, j), vspans ? &vspans[j] : NULL, REST_AT,
+        &result[nseqs]);
     inst1 = inst2;
     lower_inc = true;
   }
+  if (vspans)
+    pfree(vspans);
   if (nseqs > 1)
     tseqarr_sort(result, nseqs);
 
@@ -2088,209 +2425,9 @@ tnumbersegm_restrict_span(const TInstant *inst1, const TInstant *inst2,
     return 1;
   }
 
-  /* If the intersection is a singleton */
-  TimestampTz t1, t2;
-  bool lower_inc1, upper_inc1;
-  if (datum_eq(inter.lower, inter.upper, basetype))
-  {
-    if (datum_eq(start, inter.lower, basetype))
-    {
-      if (atfunc && lower_inc)
-      {
-        instants[0] = (TInstant *) inst1;
-        result[0] = tsequence_make(instants, 1, true, true, interp,
-          NORMALIZE_NO);
-        return 1;
-      }
-      else if (! atfunc) /* MINUS */
-      {
-        instants[0] = (TInstant *) inst1;
-        instants[1] = (TInstant *) inst2;
-        result[0] = tsequence_make(instants, 2, false, upper_inc, interp,
-          NORMALIZE_NO);
-        return 1;
-      }
-    }
-    if (datum_eq(end, inter.upper, basetype))
-    {
-      if (atfunc && upper_inc)
-      {
-        instants[0] = (TInstant *) inst2;
-        result[0] = tsequence_make(instants, 1, true, true, interp,
-          NORMALIZE_NO);
-        return 1;
-      }
-      else if (! atfunc) /* MINUS */
-      {
-        instants[0] = (TInstant *) inst1;
-        instants[1] = (TInstant *) inst2;
-        result[0] = tsequence_make(instants, 2, lower_inc, false, interp,
-          NORMALIZE_NO);
-        return 1;
-      }
-    }
-    if (tfloatsegm_intersection_value(start, end, inter.lower, inst1->t,
-      inst2->t, &t1))
-    {
-      /* To reduce the roundoff errors we project the temporal number to the
-       * timestamp instead of taking the bound value */
-      instants[0] = tsegment_at_timestamptz(inst1, inst2, interp, t1);
-      if (atfunc)
-      {
-        result[0] = tsequence_make(instants, 1, true, true, interp,
-          NORMALIZE_NO);
-        pfree(instants[0]);
-        return 1;
-      }
-      else /* MINUS */
-      {
-        result[0] = tsequence_make(instants, 2, lower_inc, false, interp,
-          NORMALIZE_NO);
-        result[1] = tsequence_make(instants, 2, false, upper_inc, interp,
-          NORMALIZE_NO);
-        pfree(instants[0]);
-        return 2;
-      }
-    }
-    return 0;
-  }
-
-  /* Compute the instants of the intersection */
-  TInstant *inter1 = NULL, *inter2 = NULL, *tofree1 = NULL, *tofree2 = NULL;
-  Datum lower, upper;
-  if (increasing)
-  {
-    lower = inter.lower; upper = inter.upper;
-    lower_inc1 = inter.lower_inc; upper_inc1 = inter.upper_inc;
-  }
-  else
-  {
-    lower = inter.upper; upper = inter.lower;
-    lower_inc1 = inter.upper_inc; upper_inc1 = inter.lower_inc;
-  }
-
-  /* If the start/end value is equal to the lower value of the intersection */
-  int j = 0;
-  if (datum_eq(start, lower, basetype))
-  {
-    inter1 = (TInstant *) inst1; j++;
-  }
-  else if (datum_eq(end, lower, basetype))
-  {
-    inter1 = (TInstant *) inst2; j++;
-  }
-  else if (tfloatsegm_intersection_value(start, end, lower, inst1->t,
-    inst2->t, &t1))
-  {
-    /* To reduce the roundoff errors we project the temporal number to the
-     * timestamp instead of taking the bound value */
-    inter1 = tofree1 = tsegment_at_timestamptz(inst1, inst2, interp, t1);
-    j++;
-  }
-  if (! datum_eq(lower, upper, basetype))
-  {
-    /* If the start/end value is equal to the upper value of the intersection */
-    if (datum_eq(start, upper, basetype))
-    {
-      inter1 = (TInstant *) inst1; j++;
-    }
-    else if (datum_eq(end, upper, basetype))
-    {
-      if (j == 0)
-        inter1 = (TInstant *) inst2;
-      else
-        inter2 = (TInstant *) inst2;
-      j++;
-    }
-    else if (tfloatsegm_intersection_value(start, end, upper, inst1->t,
-      inst2->t, &t2))
-    {
-      /* To reduce the roundoff errors we project the temporal number to the
-       * timestamp instead of taking the bound value */
-      if (j == 0)
-      {
-        inter1 = tofree2 = tsegment_at_timestamptz(inst1, inst2, interp, t2);
-      }
-      else
-      {
-        inter2 = tofree2 = tsegment_at_timestamptz(inst1, inst2, interp, t2);
-      }
-      j++;
-    }
-  }
-
-  assert(j > 0);
-  /* Compute the result */
-  int nseqs = 0;
-  if (atfunc)
-  {
-    instants[0] = inter1;
-    if (j == 1)
-    {
-      int res;
-      if ((inter1->t == inst1->t && lower_inc) ||
-          (inter1->t == inst2->t && upper_inc))
-      {
-        result[0] = tsequence_make(instants, 1, true, true, interp,
-          NORMALIZE_NO);
-        res = 1;
-      }
-      else
-        res = 0;
-      if (tofree1) pfree(tofree1);
-      if (tofree2) pfree(tofree2);
-      return res;
-    }
-    /* j > 1 */
-    instants[1] = inter2;
-    result[nseqs++] = tsequence_make(instants, j, lower_inc1, upper_inc1,
-      interp, NORMALIZE_NO);
-    if (tofree1) pfree(tofree1);
-    if (tofree2) pfree(tofree2);
-    return 1;
-  }
-  else
-  {
-    /* First segment if any */
-    if (j == 1)
-      inter2 = inter1;
-    if (inter1->t == inst1->t)
-    {
-      if (lower_inc && ! lower_inc1)
-      {
-        instants[0] = inter1;
-        result[nseqs++] = tsequence_make(instants, 1, true, true, interp,
-          NORMALIZE_NO);
-      }
-    }
-    else
-    {
-      instants[0] = (TInstant *) inst1;
-      instants[1] = inter1;
-      result[nseqs++] = tsequence_make(instants, 2, lower_inc, ! lower_inc1,
-        interp, NORMALIZE_NO);
-    }
-    /* Second segment if any */
-    if (inter2->t < inst2->t)
-    {
-      instants[0] = (j == 1) ? inter1 : inter2;
-      instants[1] = (TInstant *) inst2;
-      result[nseqs++] = tsequence_make(instants, 2, ! upper_inc1, upper_inc,
-        interp, NORMALIZE_NO);
-    }
-    else
-    {
-      if (upper_inc && ! upper_inc1)
-      {
-        instants[0] = (j == 1) ? inter1 : inter2;
-        result[nseqs++] = tsequence_make(instants, 1, true, true, interp,
-          NORMALIZE_NO);
-      }
-    }
-  }
-  if (tofree1) pfree(tofree1);
-  if (tofree2) pfree(tofree2);
-  return nseqs;
+  /* The segment is linear and not constant, so its base type is float */
+  return tfloatsegm_restrict_span(inst1, inst2, lower_inc, upper_inc, s,
+    atfunc, result);
 }
 
 /**
@@ -2771,13 +2908,37 @@ tsegment_at_timestamptz(const TInstant *inst1, const TInstant *inst2,
   assert(inst1->t <= t); assert(t <= inst2->t);
   Datum startvalue = tinstant_value_p(inst1);
   if (inst1->t == t || (interp != LINEAR && t < inst2->t))
-    return tinstant_make(startvalue, inst1->temptype, t);
+    return tinstant_make_intl(startvalue, inst1->temptype, t);
   Datum endvalue = tinstant_value_p(inst2);
   if (t == inst2->t)
-    return tinstant_make(endvalue, inst1->temptype, t);
+    return tinstant_make_intl(endvalue, inst1->temptype, t);
+  /* The point of a temporal point is written from the coordinates
+   * #pointsegm_interpolate interpolates, as #tpointseq_make_coords writes
+   * its points, unless the segment is constant, whose start value is the
+   * value at every timestamp */
+  if (tpoint_type(inst1->temptype) &&
+      ! datum_eq(startvalue, endvalue, temptype_basetype(inst1->temptype)))
+  {
+    const GSERIALIZED *gs = DatumGetGserializedP(startvalue);
+    bool hasz = (bool) FLAGS_GET_Z(gs->gflags);
+    bool geodetic = (bool) FLAGS_GET_GEODETIC(gs->gflags);
+    POINT4D p1, p2, p;
+    datum_point4d(startvalue, &p1);
+    datum_point4d(endvalue, &p2);
+    /* The ratio #tsegment_value_at_timestamptz computes */
+    long double ratio = (long double) (t - inst1->t) /
+      (long double) (inst2->t - inst1->t);
+    point4dsegm_interpolate(&p1, &p2, geodetic, ratio, &p);
+    TInstant *result = palloc(tpointinst_coords_size(hasz));
+    tpointinst_coords_set(result, NULL, p.x, p.y, hasz ? p.z : 0.0, hasz,
+      geodetic, gserialized_get_srid(gs), t);
+    return result;
+  }
   Datum value = tsegment_value_at_timestamptz(startvalue, endvalue,
     inst1->temptype, inst1->t, inst2->t, t);
-  return tinstant_make_free(value, inst1->temptype, t);
+  TInstant *result = tinstant_make_intl(value, inst1->temptype, t);
+  DATUM_FREE(value, temptype_basetype(inst1->temptype));
+  return result;
 }
 
 /**
@@ -2929,7 +3090,6 @@ tcontseq_minus_timestamp_iter(const TSequence *seq, TimestampTz t,
     for (i = 0; i < n; i++)
       instants[i] = (TInstant *) TSEQUENCE_INST_N(seq, i);
     inst1 = TSEQUENCE_INST_N(seq, n);
-    inst2 = TSEQUENCE_INST_N(seq, n + 1);
     if (inst1->t == t)
     {
       if (interp == LINEAR)
@@ -2940,7 +3100,7 @@ tcontseq_minus_timestamp_iter(const TSequence *seq, TimestampTz t,
       }
       else
       {
-        instants[n] = tinstant_make(tinstant_value_p(instants[n - 1]),
+        instants[n] = tinstant_make_intl(tinstant_value_p(instants[n - 1]),
           inst1->temptype, t);
         result[nseqs++] = tsequence_make(instants, n + 1,
           seq->period.lower_inc, false, interp, NORMALIZE_NO);
@@ -2949,20 +3109,22 @@ tcontseq_minus_timestamp_iter(const TSequence *seq, TimestampTz t,
     }
     else
     {
-      /* inst1->t < t */
+      /* inst1->t < t, so an instant follows the n-th one */
+      inst2 = TSEQUENCE_INST_N(seq, n + 1);
       instants[n] = (TInstant *) inst1;
       instants[n + 1] = (interp == LINEAR) ?
         tsegment_at_timestamptz(inst1, inst2, interp, t) :
-        tinstant_make(tinstant_value_p(inst1), inst1->temptype, t);
+        tinstant_make_intl(tinstant_value_p(inst1), inst1->temptype, t);
       result[nseqs++] = tcontseq_make_cut(instants, n + 2,
         seq->period.lower_inc, false, interp);
       pfree(instants[n + 1]);
     }
   }
-  /* Compute the second sequence after t */
+  /* Compute the second sequence after t, of which there is none where t is
+   * the last instant, the n-th one being then followed by no instant */
   inst1 = TSEQUENCE_INST_N(seq, n);
-  inst2 = TSEQUENCE_INST_N(seq, n + 1);
-  if (t < inst2->t)
+  inst2 = (n < seq->count - 1) ? TSEQUENCE_INST_N(seq, n + 1) : NULL;
+  if (inst2 && t < inst2->t)
   {
     instants[0] = tsegment_at_timestamptz(inst1, inst2, interp, t);
     for (i = 1; i < seq->count - n; i++)
@@ -3128,7 +3290,7 @@ tcontseq_minus_tstzset_iter(const TSequence *seq, const Set *s,
         {
           /* Take the value of the previous instant */
           value = tinstant_value_p(instants[ninsts - 1]);
-          instants[ninsts] = tinstant_make(value, inst->temptype, inst->t);
+          instants[ninsts] = tinstant_make_intl(value, inst->temptype, inst->t);
           tofree[nfree++] = instants[ninsts++];
         }
         result[nseqs++] = tcontseq_make_cut(instants, ninsts, lower_inc,
@@ -3160,7 +3322,7 @@ tcontseq_minus_tstzset_iter(const TSequence *seq, const Set *s,
         else
           /* Take the value of the previous instant */
           value = tinstant_value_p(instants[ninsts - 1]);
-        instants[ninsts] = tinstant_make(value, inst->temptype, t);
+        instants[ninsts] = tinstant_make_intl(value, inst->temptype, t);
         tofree[nfree] = instants[ninsts++];
         result[nseqs++] = tcontseq_make_cut(instants, ninsts, lower_inc,
           false, interp);
@@ -3265,7 +3427,7 @@ tcontseq_at_tstzspan(const TSequence *seq, const Span *s)
   else
   {
     Datum value = tinstant_value_p(instants[ninsts - 1]);
-    instants[ninsts++] = tinstant_make(value, seq->temptype, inter.upper);
+    instants[ninsts++] = tinstant_make_intl(value, seq->temptype, inter.upper);
   }
   result = tcontseq_make_cut(instants, ninsts, inter.lower_inc,
     inter.upper_inc, interp);
@@ -4055,7 +4217,7 @@ tcontseq_before_timestamptz(const TSequence *seq, TimestampTz t, bool strict)
     {
       value = strict ?
         tinstant_value_p(instants[ninsts - 1]) : tinstant_value_p(inst);
-      instants[ninsts++] = tofree[nfree++] = tinstant_make(value,
+      instants[ninsts++] = tofree[nfree++] = tinstant_make_intl(value,
         inst->temptype, t);
       break;
     }
@@ -4064,7 +4226,7 @@ tcontseq_before_timestamptz(const TSequence *seq, TimestampTz t, bool strict)
       if (interp == STEP)
       {
         value = tinstant_value_p(inst);
-        instants[ninsts++] = tofree[nfree++] = tinstant_make(value,
+        instants[ninsts++] = tofree[nfree++] = tinstant_make_intl(value,
            inst->temptype, t);
       }
       else
@@ -4110,7 +4272,7 @@ tcontseq_before_timestamptz(const TSequence *seq, TimestampTz t, bool strict)
       if (interp != LINEAR && datum_ne(tinstant_value_p(instants[ninsts - 2]),
           tinstant_value_p(instants[ninsts - 1]), basetype))
       {
-        instants[ninsts - 1] = tinstant_make(tinstant_value_p(instants[ninsts - 2]),
+        instants[ninsts - 1] = tinstant_make_intl(tinstant_value_p(instants[ninsts - 2]),
           instants[ninsts - 1]->temptype, instants[ninsts - 1]->t);
         tofree[nfree++] = instants[ninsts - 1];
       }
@@ -4230,7 +4392,7 @@ tcontseq_after_timestamptz(const TSequence *seq, TimestampTz t, bool strict)
     if (interp == STEP)
     {
       value = tinstant_value_p(inst);
-      instants[0] = tofree[nfree++] = tinstant_make(value, inst->temptype, t);
+      instants[0] = tofree[nfree++] = tinstant_make_intl(value, inst->temptype, t);
     }
     else
     {
@@ -4266,7 +4428,7 @@ tcontseq_after_timestamptz(const TSequence *seq, TimestampTz t, bool strict)
           datum_ne(tinstant_value_p(instants[ninsts - 2]),
             tinstant_value_p(instants[ninsts - 1]), basetype))
       {
-        instants[ninsts - 1] = tinstant_make(tinstant_value_p(instants[ninsts - 2]),
+        instants[ninsts - 1] = tinstant_make_intl(tinstant_value_p(instants[ninsts - 2]),
           instants[ninsts - 1]->temptype, instants[ninsts - 1]->t);
         tofree[nfree++] = instants[ninsts - 1];
       }
@@ -4443,18 +4605,31 @@ temporal_before_timestamptz(const Temporal *temp, TimestampTz t, bool strict)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(temp, NULL);
-  switch (temp->subtype)
+
+  const GSERIALIZED *geom;
+  Temporal *work = temporal_strip_geom(temp, &geom);
+  if (! work)
+    return NULL;
+
+  Temporal *result;
+  assert(temptype_subtype(work->subtype));
+  switch (work->subtype)
   {
     case TINSTANT:
-      return (Temporal *) tinstant_before_timestamptz((TInstant *) temp, t,
+      result = (Temporal *) tinstant_before_timestamptz((TInstant *) work, t,
         strict);
+      break;
     case TSEQUENCE:
-      return (Temporal *) tsequence_before_timestamptz((TSequence *) temp, t,
-          strict);
+      result = (Temporal *) tsequence_before_timestamptz((TSequence *) work, t,
+        strict);
+      break;
     default: /* TSEQUENCESET */
-      return (Temporal *) tsequenceset_before_timestamptz(
-        (TSequenceSet *) temp, t, strict);
+      result = (Temporal *) tsequenceset_before_timestamptz(
+        (TSequenceSet *) work, t, strict);
   }
+  if (work != temp)
+    pfree(work);
+  return temporal_attach_geom(geom, result);
 }
 
 /**
@@ -4472,18 +4647,31 @@ temporal_after_timestamptz(const Temporal *temp, TimestampTz t, bool strict)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(temp, NULL);
-  switch (temp->subtype)
+
+  const GSERIALIZED *geom;
+  Temporal *work = temporal_strip_geom(temp, &geom);
+  if (! work)
+    return NULL;
+
+  Temporal *result;
+  assert(temptype_subtype(work->subtype));
+  switch (work->subtype)
   {
     case TINSTANT:
-      return (Temporal *) tinstant_after_timestamptz((TInstant *) temp, t,
+      result = (Temporal *) tinstant_after_timestamptz((TInstant *) work, t,
         strict);
+      break;
     case TSEQUENCE:
-      return (Temporal *) tsequence_after_timestamptz((TSequence *) temp, t,
-          strict);
+      result = (Temporal *) tsequence_after_timestamptz((TSequence *) work, t,
+        strict);
+      break;
     default: /* TSEQUENCESET */
-      return (Temporal *) tsequenceset_after_timestamptz(
-        (TSequenceSet *) temp, t, strict);
+      result = (Temporal *) tsequenceset_after_timestamptz(
+        (TSequenceSet *) work, t, strict);
   }
+  if (work != temp)
+    pfree(work);
+  return temporal_attach_geom(geom, result);
 }
 
 /*****************************************************************************/

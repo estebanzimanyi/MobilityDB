@@ -820,38 +820,38 @@ ensure_sptree_op_box(const SPTree *sptree, IndexSearchOp op,
  * grown from an ordered set is deep and prunes little. #sptree_load builds the
  * same index from a whole entry set at once and chooses the depth itself.
  * @param[in] sptree The SPTree previously initialized
- * @param[in] box The bounding box to insert
+ * @param[in] bbox The bounding box to insert
  * @param[in] id The id associated with the box
  */
 bool
-sptree_insert(SPTree *sptree, void *box, int64 id)
+sptree_insert(SPTree *sptree, void *bbox, int64 id)
 {
   /* Ensure the validity of the arguments */
-  if (! ensure_not_null((void *) sptree) || ! ensure_not_null((void *) box))
+  if (! ensure_not_null((void *) sptree) || ! ensure_not_null((void *) bbox))
     return false;
 
-  sptree = sptree_part(sptree, box);
+  sptree = sptree_part(sptree, bbox);
   if (! sptree->root)
-    memcpy(&sptree->structure, box, bbox_get_size(sptree->bboxtype));
+    memcpy(&sptree->structure, bbox, bbox_get_size(sptree->bboxtype));
   /* Project the incoming box into the internal box type (TPCBox: STBox) */
   bboxunion proj;
   if (sptree->project)
   {
-    sptree->project(box, &proj);
-    box = &proj;
+    sptree->project(bbox, &proj);
+    bbox = &proj;
   }
   if (sptree->dims < 0)
-    sptree_set_dims(sptree, box);
+    sptree_set_dims(sptree, bbox);
   SPNode **slot = &sptree->root;
   int level = 0;
   while (*slot != NULL)
   {
     SPNode *cur = *slot;
     slot = &spnode_children(sptree, cur)[spnode_child(sptree, cur->centroid,
-      box, level)];
+      bbox, level)];
     level++;
   }
-  *slot = spnode_make(sptree, box, id);
+  *slot = spnode_make(sptree, bbox, id);
   return true;
 }
 
@@ -1211,7 +1211,7 @@ spnode_search(const SPTree *sptree, const SPNode *node, const void *nodebox,
   if (sptree->leaf_consistent(node->centroid, query, op))
   {
     int64 id = node->id;
-    meos_array_add(result, &id);
+    meos_array_add_intl(result, &id);
   }
   for (int quadrant = 0; node->children && quadrant < sptree->nchild;
     quadrant++)
@@ -1338,7 +1338,7 @@ spnode_search_overlaps_stbox(const SPTree *sptree, const SPNode *node,
   if (spnode_stbox_overlaps(centroid, query, x, z, t))
   {
     int64 id = node->id;
-    meos_array_add(result, &id);
+    meos_array_add_intl(result, &id);
   }
   if (! node->children)
     return;
@@ -1388,7 +1388,7 @@ spnode_search_contain_stbox(const SPTree *sptree, const SPNode *node,
       spnode_stbox_contains(query, centroid, x, z, t))
   {
     int64 id = node->id;
-    meos_array_add(result, &id);
+    meos_array_add_intl(result, &id);
   }
   if (! node->children)
     return;
@@ -1516,7 +1516,7 @@ spnode_search_tbox(const SPTree *sptree, const SPNode *node,
   if (found)
   {
     int64 id = node->id;
-    meos_array_add(result, &id);
+    meos_array_add_intl(result, &id);
   }
   if (! node->children)
     return;
@@ -1704,13 +1704,13 @@ spnode_join(const SPTree *sptree1, const SPNode *node1, const SPTree *sptree2,
   meos_array_reset(found);
   spnode_search(sptree2, sptree2->root, rootbox2, opconv, node1->centroid, 0,
     found);
-  int count = meos_array_count(found);
+  int count = meos_array_count_intl(found);
   for (int k = 0; k < count; k++)
   {
     int64 id1 = node1->id;
     int64 id2 = INDEX_RESULT_ID_N(found, k);
-    meos_array_add(result, &id1);
-    meos_array_add(result, &id2);
+    meos_array_add_intl(result, &id1);
+    meos_array_add_intl(result, &id2);
   }
   for (int quadrant = 0; node1->children && quadrant < sptree1->nchild;
     quadrant++)
@@ -1773,7 +1773,7 @@ sptree_join(const SPTree *sptree1, const SPTree *sptree2, IndexSearchOp op,
           index_op_converse(op), found, result);
       }
   meos_array_destroy(found);
-  return meos_array_count(result) / 2;
+  return meos_array_count_intl(result) / 2;
 }
 
 /*****************************************************************************
@@ -1948,7 +1948,7 @@ sptree_search_temporal_dedup(const SPTree *sptree, IndexSearchOp op,
     for (int j = 0; j < nhits; j++)
     {
       int64 id = INDEX_RESULT_ID_N(hits, j);
-      meos_array_add(raw, &id);
+      meos_array_add_intl(raw, &id);
     }
   }
   pfree(boxes);
@@ -1956,7 +1956,7 @@ sptree_search_temporal_dedup(const SPTree *sptree, IndexSearchOp op,
 
   /* Collapse duplicates by sorting, so the memory is proportional to the
    * NUMBER of candidate ids rather than to their magnitude */
-  int nraw = meos_array_count(raw);
+  int nraw = meos_array_count_intl(raw);
   if (nraw > 0)
   {
     int64 *ids = palloc((size_t) nraw * sizeof(int64));
@@ -1965,11 +1965,11 @@ sptree_search_temporal_dedup(const SPTree *sptree, IndexSearchOp op,
     qsort(ids, (size_t) nraw, sizeof(int64), sptree_id_cmp);
     for (int i = 0; i < nraw; i++)
       if (i == 0 || ids[i] != ids[i - 1])
-        meos_array_add(result, &ids[i]);
+        meos_array_add_intl(result, &ids[i]);
     pfree(ids);
   }
   meos_array_destroy(raw);
-  return meos_array_count(result);
+  return meos_array_count_intl(result);
 }
 
 /*****************************************************************************
@@ -2147,7 +2147,7 @@ sptree_height(const SPTree *sptree)
 /**
  * @ingroup meos_temporal_box_index
  * @brief Free an in-memory space-partitioning index
- * @param[in] sptree The SPTree to free
+ * @param[in] sptree The SPTree to free @freed
  */
 void
 sptree_free(SPTree *sptree)
@@ -2329,7 +2329,8 @@ spnn_heap_pop(SPNNCursor *cursor)
  *
  * As for #sptree_search, the query box is validated here, at the entry point,
  * so that every distance the traversal computes can assume it.
- * @param[in] sptree The SPTree to query
+ * @param[in] sptree The SPTree to query, which the cursor reads until it is
+ * closed @borrowed
  * @param[in] query The query bounding box of type @p sptree->bboxtype, of the
  * SRID of every box of the index carrying a spatial axis
  * @return A cursor to be freed with #sptree_nn_cursor_close
@@ -2451,7 +2452,7 @@ sptree_nn_cursor_next(SPNNCursor *cursor, int64 *id_out, double *dist_out)
 /**
  * @ingroup meos_temporal_box_index
  * @brief Close a nearest-neighbour cursor and free its resources
- * @param[in] cursor The cursor to close; @p NULL is ignored @nullable
+ * @param[in] cursor The cursor to close; @p NULL is ignored @nullable @freed
  */
 void
 sptree_nn_cursor_close(SPNNCursor *cursor)

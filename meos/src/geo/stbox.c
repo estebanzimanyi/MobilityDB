@@ -51,9 +51,11 @@
 #include <meos_internal_geo.h>
 #include "temporal/set.h"
 #include "temporal/span.h"
+#include "temporal/tcellindex.h"
 #include "temporal/spanset.h"
 #include "temporal/type_inout.h"
 #include "temporal/type_util.h"
+#include "geo/geo_funcs.h"
 #include "geo/meos_transform.h"
 #include "geo/postgis_funcs.h"
 #include "geo/tgeo.h"
@@ -98,9 +100,6 @@
 
 /* Buffer size for input and output of STBox */
 #define MAXSTBOXLEN    256
-
-/* PostGIS prototype */
-extern void ll2cart(const POINT2D *g, POINT3D *p);
 
 /*****************************************************************************
  * General functions
@@ -279,21 +278,21 @@ stbox_wkt_out(const STBox *box, bool extended, int maxdd, size_t *size_out)
  * @ingroup meos_geo_box_inout
  * @brief Return the Extended Well-Known Text (EWKT) representation of a
  * spatiotemporal box, its text prefixed with its SRID
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] maxdd Maximum number of decimal digits
  * @param[out] size_out Size of the result, the terminating null character
  * included
  * @csqlfn #Stbox_out(), #Stbox_as_ewkt()
  */
 char *
-stbox_out(const STBox *box, int maxdd, size_t *size_out)
+stbox_out(const STBox *bbox, int maxdd, size_t *size_out)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(size_out, NULL);
-  VALIDATE_NOT_NULL(box, NULL);
+  VALIDATE_NOT_NULL(bbox, NULL);
   if (! ensure_not_negative(maxdd))
     return NULL;
-  return stbox_wkt_out(box, true, maxdd, size_out);
+  return stbox_wkt_out(bbox, true, maxdd, size_out);
 }
 
 /**
@@ -301,21 +300,21 @@ stbox_out(const STBox *box, int maxdd, size_t *size_out)
  * @brief Return the Well-Known Text (WKT) representation of a spatiotemporal
  * box, its text without its SRID, as #tspatial_as_text writes a spatiotemporal
  * value
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] maxdd Maximum number of decimal digits
  * @param[out] size_out Size of the result, the terminating null character
  * included
  * @csqlfn #Stbox_as_text()
  */
 char *
-stbox_as_text(const STBox *box, int maxdd, size_t *size_out)
+stbox_as_text(const STBox *bbox, int maxdd, size_t *size_out)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(size_out, NULL);
-  VALIDATE_NOT_NULL(box, NULL);
+  VALIDATE_NOT_NULL(bbox, NULL);
   if (! ensure_not_negative(maxdd))
     return NULL;
-  return stbox_wkt_out(box, false, maxdd, size_out);
+  return stbox_wkt_out(bbox, false, maxdd, size_out);
 }
 
 /*****************************************************************************
@@ -360,34 +359,34 @@ stbox_from_hexwkb(const char *hexwkb)
  * @ingroup meos_geo_box_inout
  * @brief Return the Well-Known Binary (WKB) representation of a spatiotemporal
  * box
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] variant Output variant
  * @param[out] size_out Size of the output
  * @csqlfn #Stbox_send(), #Stbox_as_wkb()
  */
 uint8_t *
-stbox_as_wkb(const STBox *box, uint8_t variant, size_t *size_out)
+stbox_as_wkb(const STBox *bbox, uint8_t variant, size_t *size_out)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL); VALIDATE_NOT_NULL(size_out, NULL);
-  return datum_as_wkb(PointerGetDatum(box), T_STBOX, variant, size_out);
+  VALIDATE_NOT_NULL(bbox, NULL); VALIDATE_NOT_NULL(size_out, NULL);
+  return datum_as_wkb(PointerGetDatum(bbox), T_STBOX, variant, size_out);
 }
 
 /**
  * @ingroup meos_geo_box_inout
  * @brief Return the ASCII hex-encoded Well-Known Binary (HexWKB)
  * representation of a spatiotemporal box
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] variant Output variant
  * @param[out] size_out Size of the output
  * @csqlfn #Stbox_as_hexwkb()
  */
 char *
-stbox_as_hexwkb(const STBox *box, uint8_t variant, size_t *size_out)
+stbox_as_hexwkb(const STBox *bbox, uint8_t variant, size_t *size_out)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL); VALIDATE_NOT_NULL(size_out, NULL);
-  return (char *) datum_as_wkb(PointerGetDatum(box), T_STBOX,
+  VALIDATE_NOT_NULL(bbox, NULL); VALIDATE_NOT_NULL(size_out, NULL);
+  return (char *) datum_as_wkb(PointerGetDatum(bbox), T_STBOX,
     variant | (uint8_t) WKB_HEX, size_out);
 }
 
@@ -396,17 +395,17 @@ stbox_as_hexwkb(const STBox *box, uint8_t variant, size_t *size_out)
  * @brief Return the Extended Well-Known Binary (EWKB) representation of a spatiotemporal box
  * @details It is the WKB representation carrying the SRID, whatever the
  * variant states
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] variant Output variant
  * @param[out] size_out Size of the output
  * @csqlfn #Stbox_as_ewkb()
  */
 uint8_t *
-stbox_as_ewkb(const STBox *box, uint8_t variant, size_t *size_out)
+stbox_as_ewkb(const STBox *bbox, uint8_t variant, size_t *size_out)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL); VALIDATE_NOT_NULL(size_out, NULL);
-  return datum_as_wkb(PointerGetDatum(box), T_STBOX,
+  VALIDATE_NOT_NULL(bbox, NULL); VALIDATE_NOT_NULL(size_out, NULL);
+  return datum_as_wkb(PointerGetDatum(bbox), T_STBOX,
     variant | (uint8_t) WKB_EXTENDED, size_out);
 }
 
@@ -415,17 +414,17 @@ stbox_as_ewkb(const STBox *box, uint8_t variant, size_t *size_out)
  * @brief Return the ASCII hex-encoded Extended Well-Known Binary (HexEWKB) representation of a spatiotemporal box
  * @details It is the HexWKB representation carrying the SRID, whatever the
  * variant states
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] variant Output variant
  * @param[out] size_out Size of the output
  * @csqlfn #Stbox_as_hexewkb()
  */
 char *
-stbox_as_hexewkb(const STBox *box, uint8_t variant, size_t *size_out)
+stbox_as_hexewkb(const STBox *bbox, uint8_t variant, size_t *size_out)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL); VALIDATE_NOT_NULL(size_out, NULL);
-  return (char *) datum_as_wkb(PointerGetDatum(box), T_STBOX,
+  VALIDATE_NOT_NULL(bbox, NULL); VALIDATE_NOT_NULL(size_out, NULL);
+  return (char *) datum_as_wkb(PointerGetDatum(bbox), T_STBOX,
     variant | (uint8_t) (WKB_EXTENDED | WKB_HEX), size_out);
 }
 
@@ -523,15 +522,15 @@ stbox_set(bool hasx, bool hasz, bool geodetic, int32_t srid, double xmin,
 /**
  * @ingroup meos_geo_box_constructor
  * @brief Return a copy of a spatiotemporal box
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  */
 STBox *
-stbox_copy(const STBox *box)
+stbox_copy(const STBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL);
+  VALIDATE_NOT_NULL(bbox, NULL);
   STBox *result = palloc(sizeof(STBox));
-  memcpy(result, box, sizeof(STBox));
+  memcpy(result, bbox, sizeof(STBox));
   return result;
 }
 
@@ -550,7 +549,7 @@ geo_timestamptz_to_stbox(const GSERIALIZED *gs, TimestampTz t)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(gs, NULL);
-  if (gserialized_is_empty(gs))
+  if (gserialized_is_empty(gs) || ! ensure_finite_timestamptz(t))
     return NULL;
 
   STBox *result = palloc(sizeof(STBox));
@@ -593,28 +592,28 @@ geo_tstzspan_to_stbox(const GSERIALIZED *gs, const Span *s)
  * @ingroup meos_internal_box_conversion
  * @brief Return in the last argument a `GBOX` constructed from a 
  * spatiotemporal box
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[out] result GBOX
  */
 void
-stbox_set_gbox(const STBox *box, GBOX *result)
+stbox_set_gbox(const STBox *bbox, GBOX *result)
 {
-  assert(box); assert(result); assert(MEOS_FLAGS_GET_X(box->flags));
+  assert(bbox); assert(result); assert(MEOS_FLAGS_GET_X(bbox->flags));
   /* Note: zero-fill is required here, just as in heap tuples */
   memset(result, 0, sizeof(GBOX));
   /* Initialize existing dimensions */
-  result->xmin = box->xmin;
-  result->xmax = box->xmax;
-  result->ymin = box->ymin;
-  result->ymax = box->ymax;
-  if (MEOS_FLAGS_GET_Z(box->flags))
+  result->xmin = bbox->xmin;
+  result->xmax = bbox->xmax;
+  result->ymin = bbox->ymin;
+  result->ymax = bbox->ymax;
+  if (MEOS_FLAGS_GET_Z(bbox->flags))
   {
-    result->zmin = box->zmin;
-    result->zmax = box->zmax;
+    result->zmin = bbox->zmin;
+    result->zmax = bbox->zmax;
   }
-  FLAGS_SET_Z(result->flags, MEOS_FLAGS_GET_Z(box->flags));
+  FLAGS_SET_Z(result->flags, MEOS_FLAGS_GET_Z(bbox->flags));
   FLAGS_SET_M(result->flags, false);
-  FLAGS_SET_GEODETIC(result->flags, MEOS_FLAGS_GET_GEODETIC(box->flags));
+  FLAGS_SET_GEODETIC(result->flags, MEOS_FLAGS_GET_GEODETIC(bbox->flags));
   return;
 }
 
@@ -622,26 +621,26 @@ stbox_set_gbox(const STBox *box, GBOX *result)
  * @ingroup meos_internal_box_conversion
  * @brief Return in the last argument a `BOX3D` constructed from a
  * spatiotemporal box
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[out] result BOX3D
  */
 void
-stbox_set_box3d(const STBox *box, BOX3D *result)
+stbox_set_box3d(const STBox *bbox, BOX3D *result)
 {
-  assert(box); assert(result); assert(MEOS_FLAGS_GET_X(box->flags));
+  assert(bbox); assert(result); assert(MEOS_FLAGS_GET_X(bbox->flags));
   /* Note: zero-fill is required here, just as in heap tuples */
   memset(result, 0, sizeof(BOX3D));
   /* Initialize existing dimensions */
-  result->xmin = box->xmin;
-  result->xmax = box->xmax;
-  result->ymin = box->ymin;
-  result->ymax = box->ymax;
-  if (MEOS_FLAGS_GET_Z(box->flags))
+  result->xmin = bbox->xmin;
+  result->xmax = bbox->xmax;
+  result->ymin = bbox->ymin;
+  result->ymax = bbox->ymax;
+  if (MEOS_FLAGS_GET_Z(bbox->flags))
   {
-    result->zmin = box->zmin;
-    result->zmax = box->zmax;
+    result->zmin = bbox->zmin;
+    result->zmax = bbox->zmax;
   }
-  result->srid = box->srid;
+  result->srid = bbox->srid;
   /* result does not have a flags attribute */
   return;
 }
@@ -649,84 +648,66 @@ stbox_set_box3d(const STBox *box, BOX3D *result)
 /**
  * @ingroup meos_geo_box_conversion
  * @brief Convert a spatiotemporal box into a `GBOX`
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @csqlfn #Stbox_to_box2d()
  */
 GBOX *
-stbox_to_gbox(const STBox *box)
+stbox_to_gbox(const STBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL);
-  if (! ensure_has_X(T_STBOX, box->flags))
+  VALIDATE_NOT_NULL(bbox, NULL);
+  if (! ensure_has_X(T_STBOX, bbox->flags))
     return NULL;
 
   GBOX *result = palloc(sizeof(GBOX));
-  stbox_set_gbox(box, result);
+  stbox_set_gbox(bbox, result);
   return result;
 }
 
 /**
  * @ingroup meos_geo_box_conversion
  * @brief Convert a spatiotemporal box into a `BOX3D`
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @csqlfn #Stbox_to_box3d()
  */
 BOX3D *
-stbox_to_box3d(const STBox *box)
+stbox_to_box3d(const STBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL);
-  if (! ensure_has_X(T_STBOX, box->flags) ||
+  VALIDATE_NOT_NULL(bbox, NULL);
+  if (! ensure_has_X(T_STBOX, bbox->flags) ||
       /* box3d does not have flags */
-      ! ensure_not_geodetic(box->flags))
+      ! ensure_not_geodetic(bbox->flags))
     return NULL;
 
   BOX3D *result = palloc(sizeof(BOX3D));
-  stbox_set_box3d(box, result);
+  stbox_set_box3d(bbox, result);
   return result;
 }
 
 /**
  * @ingroup meos_internal_geo_box_conversion
  * @brief Return a spatiotemporal box converted as a geometry/geography
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @csqlfn #Stbox_to_geom(), #Stbox_to_geog()
  */
 GSERIALIZED *
-stbox_geo(const STBox *box)
+stbox_geo(const STBox *bbox)
 {
-  assert(box); assert(MEOS_FLAGS_GET_X(box->flags));
+  assert(bbox); assert(MEOS_FLAGS_GET_X(bbox->flags));
   LWGEOM *geo;
   GSERIALIZED *result;
   BOX3D box3d;
   STBox box1;
-  bool hasz = MEOS_FLAGS_GET_Z(box->flags);
-  bool geodetic = MEOS_FLAGS_GET_GEODETIC(box->flags);
+  bool hasz = MEOS_FLAGS_GET_Z(bbox->flags);
+  bool geodetic = MEOS_FLAGS_GET_GEODETIC(bbox->flags);
+  /* A geodetic box holds longitudes and latitudes in degrees, the coordinates
+   * of the geography, so its corners are those of the polygon as they are;
+   * a geography holds no polyhedral surface, so a geodetic box with Z is
+   * its rectangle at z = 0 */
+  memcpy(&box1, bbox, sizeof(STBox));
   if (geodetic)
-  {
-    /* Transform the stbox coordinates, expressed as Cartesian coordinates on
-     * unit sphere back to lon/lat coordinates */
-    POINT2D min2d, max2d;
-    POINT3D p1, p2;
-    GEOGRAPHIC_POINT g1, g2;
-    min2d.x = box->xmin;
-    min2d.y = box->ymin;
-    max2d.x = box->xmax;
-    max2d.y = box->ymax;
-    ll2cart(&min2d, &p1);
-    ll2cart(&max2d, &p2);
-    cart2geog(&p1, &g1);
-    cart2geog(&p2, &g2);
-    memset(&box1, 0, sizeof(STBox));
-    box1.xmin = rad2deg(g1.lon);
-    box1.ymin = rad2deg(g1.lat);
-    box1.xmax = rad2deg(g2.lon);
-    box1.ymax = rad2deg(g2.lat);
-    box1.flags = box->flags;
-    box1.srid = box->srid;
-  }
-  else
-    memcpy(&box1, box, sizeof(STBox));
+    box1.zmin = box1.zmax = 0.0;
   if (hasz)
   {
     stbox_set_box3d(&box1, &box3d);
@@ -736,7 +717,7 @@ stbox_geo(const STBox *box)
   {
     GBOX box2d;
     stbox_set_gbox(&box1, &box2d);
-    geo = box2d_to_lwgeom(&box2d, box->srid);
+    geo = box2d_to_lwgeom(&box2d, bbox->srid);
   }
   FLAGS_SET_Z(geo->flags, hasz);
   FLAGS_SET_GEODETIC(geo->flags, geodetic);
@@ -753,16 +734,16 @@ stbox_geo(const STBox *box)
 /**
  * @ingroup meos_geo_box_conversion
  * @brief Return a spatiotemporal box converted as a geometry/geography
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  */
 GSERIALIZED *
-stbox_to_geo(const STBox *box)
+stbox_to_geo(const STBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL);
-  if (! ensure_has_X(T_STBOX, box->flags))
+  VALIDATE_NOT_NULL(bbox, NULL);
+  if (! ensure_has_X(T_STBOX, bbox->flags))
     return NULL;
-  return stbox_geo(box);
+  return stbox_geo(bbox);
 }
 
 /**
@@ -770,17 +751,17 @@ stbox_to_geo(const STBox *box)
  * @brief Convert a spatiotemporal box, planar or geodetic, into a geometry
  * @details A geodetic box converts through #geog_to_geom, as every spatial type
  * does
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @errval NULL
  * @csqlfn #Stbox_to_geom()
  */
 GSERIALIZED *
-stbox_to_geom(const STBox *box)
+stbox_to_geom(const STBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL);
-  GSERIALIZED *geo = stbox_to_geo(box);
-  if (! geo || ! MEOS_FLAGS_GET_GEODETIC(box->flags))
+  VALIDATE_NOT_NULL(bbox, NULL);
+  GSERIALIZED *geo = stbox_to_geo(bbox);
+  if (! geo || ! MEOS_FLAGS_GET_GEODETIC(bbox->flags))
     return geo;
   GSERIALIZED *result = geog_to_geom(geo);
   pfree(geo);
@@ -792,17 +773,17 @@ stbox_to_geom(const STBox *box)
  * @brief Convert a spatiotemporal box, planar or geodetic, into a geography
  * @details A planar box converts through #geom_to_geog, as every spatial type
  * does
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @errval NULL
  * @csqlfn #Stbox_to_geog()
  */
 GSERIALIZED *
-stbox_to_geog(const STBox *box)
+stbox_to_geog(const STBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL);
-  GSERIALIZED *geo = stbox_to_geo(box);
-  if (! geo || MEOS_FLAGS_GET_GEODETIC(box->flags))
+  VALIDATE_NOT_NULL(bbox, NULL);
+  GSERIALIZED *geo = stbox_to_geo(bbox);
+  if (! geo || MEOS_FLAGS_GET_GEODETIC(bbox->flags))
     return geo;
   GSERIALIZED *result = geom_to_geog(geo);
   pfree(geo);
@@ -812,17 +793,17 @@ stbox_to_geog(const STBox *box)
 /**
  * @ingroup meos_geo_box_conversion
  * @brief Convert a spatiotemporal box into a timestamptz span
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @csqlfn #Stbox_to_tstzspan()
  */
 Span *
-stbox_to_tstzspan(const STBox *box)
+stbox_to_tstzspan(const STBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL);
-  if (! ensure_has_T(T_STBOX, box->flags))
+  VALIDATE_NOT_NULL(bbox, NULL);
+  if (! ensure_has_T(T_STBOX, bbox->flags))
     return NULL;
-  return span_copy(&box->period);
+  return span_copy(&bbox->period);
 }
 
 /*****************************************************************************
@@ -833,29 +814,29 @@ stbox_to_tstzspan(const STBox *box)
  * @ingroup meos_internal_box_conversion
  * @brief Set the a spatiotemporal box in the last argument from the `GBOX`
  * and the SRID
- * @param[in] box GBOX
+ * @param[in] bbox GBOX
  * @param[in] srid SRID
  * @param[out] result Spatiotemporal box
  */
 void
-gbox_set_stbox(const GBOX *box, int32_t srid, STBox *result)
+gbox_set_stbox(const GBOX *bbox, int32_t srid, STBox *result)
 {
-  assert(box);
-  bool hasz = (bool) FLAGS_GET_Z(box->flags);
-  bool geodetic = (bool) FLAGS_GET_GEODETIC(box->flags);
+  assert(bbox);
+  bool hasz = (bool) FLAGS_GET_Z(bbox->flags);
+  bool geodetic = (bool) FLAGS_GET_GEODETIC(bbox->flags);
   MEOS_FLAGS_SET_X(result->flags, true);
   MEOS_FLAGS_SET_Z(result->flags, hasz);
   MEOS_FLAGS_SET_T(result->flags, false);
   MEOS_FLAGS_SET_GEODETIC(result->flags, geodetic);
 
-  result->xmin = box->xmin;
-  result->xmax = box->xmax;
-  result->ymin = box->ymin;
-  result->ymax = box->ymax;
+  result->xmin = bbox->xmin;
+  result->xmax = bbox->xmax;
+  result->ymin = bbox->ymin;
+  result->ymax = bbox->ymax;
   if (hasz)
   {
-    result->zmin = box->zmin;
-    result->zmax = box->zmax;
+    result->zmin = bbox->zmin;
+    result->zmax = bbox->zmax;
   }
   result->srid = srid;
   return;
@@ -864,31 +845,31 @@ gbox_set_stbox(const GBOX *box, int32_t srid, STBox *result)
 /**
  * @ingroup meos_geo_box_conversion
  * @brief Convert a `GBOX` into a spatiotemporal box
- * @param[in] box GBOX
+ * @param[in] bbox GBOX
  * @csqlfn #Box2d_to_stbox()
  */
 STBox *
-gbox_to_stbox(const GBOX *box)
+gbox_to_stbox(const GBOX *bbox)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL);
+  VALIDATE_NOT_NULL(bbox, NULL);
   /* Note: zero-fill is required here, just as in heap tuples */
   STBox *result = palloc0(sizeof(STBox));
-  gbox_set_stbox(box, 0, result);
+  gbox_set_stbox(bbox, 0, result);
   return result;
 }
 
 /**
  * @ingroup meos_geo_box_conversion
  * @brief Convert a `BOX3D` into a spatiotemporal box
- * @param[in] box BOX3D
+ * @param[in] bbox BOX3D
  * @csqlfn #Box3d_to_stbox()
  */
 STBox *
-box3d_to_stbox(const BOX3D *box)
+box3d_to_stbox(const BOX3D *bbox)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL);
+  VALIDATE_NOT_NULL(bbox, NULL);
   /* Note: zero-fill is required here, just as in heap tuples */
   STBox *result = palloc0(sizeof(STBox));
   MEOS_FLAGS_SET_X(result->flags, true);
@@ -896,13 +877,13 @@ box3d_to_stbox(const BOX3D *box)
   MEOS_FLAGS_SET_T(result->flags, false);
   MEOS_FLAGS_SET_GEODETIC(result->flags, false);
 
-  result->xmin = box->xmin;
-  result->xmax = box->xmax;
-  result->ymin = box->ymin;
-  result->ymax = box->ymax;
-  result->zmin = box->zmin;
-  result->zmax = box->zmax;
-  result->srid = box->srid;
+  result->xmin = bbox->xmin;
+  result->xmax = bbox->xmax;
+  result->ymin = bbox->ymin;
+  result->ymax = bbox->ymax;
+  result->zmin = bbox->zmin;
+  result->zmax = bbox->zmax;
+  result->srid = bbox->srid;
   return result;
 }
 
@@ -932,9 +913,66 @@ point_get_coords(const GSERIALIZED *point, bool hasz, double *x, double *y,
 }
 
 /**
+ * @brief Extend a box of longitudes and latitudes by the great circles joining
+ * the consecutive points of a point array
+ */
+static void
+ptarray_extend_lonlat_box(const POINTARRAY *pa, STBox *box)
+{
+  for (uint32_t k = 1; k < pa->npoints; k++)
+  {
+    const POINT2D *p1 = getPoint2d_cp(pa, k - 1);
+    const POINT2D *p2 = getPoint2d_cp(pa, k);
+    dggs_lonlat_segment_extend_box(p1->x, p1->y, p2->x, p2->y, &box->xmin,
+      &box->ymin, &box->xmax, &box->ymax);
+  }
+  return;
+}
+
+/**
+ * @brief Extend the box of a geography by the great circles of its edges
+ * @details A geography joins its vertices by great circles, which rise above,
+ * or fall below, both of their ends, so the box of the vertices alone does not
+ * hold the geography, as #tgeoinstarr_extend_stbox_geodetic extends the box of
+ * a temporal geography point by the great circles it travels
+ */
+static void
+lwgeom_extend_lonlat_box(const LWGEOM *geom, STBox *box)
+{
+  if (lwgeom_is_empty(geom))
+    return;
+  switch (geom->type)
+  {
+    case LINETYPE:
+      ptarray_extend_lonlat_box(((const LWLINE *) geom)->points, box);
+      return;
+    case POLYGONTYPE:
+    {
+      const LWPOLY *poly = (const LWPOLY *) geom;
+      for (uint32_t i = 0; i < poly->nrings; i++)
+        ptarray_extend_lonlat_box(poly->rings[i], box);
+      return;
+    }
+    default:
+    {
+      /* A point has no edge; a multi-geometry or a collection reads each of
+       * its parts */
+      const LWCOLLECTION *coll = lwgeom_as_lwcollection(geom);
+      if (! coll)
+        return;
+      for (uint32_t i = 0; i < coll->ngeoms; i++)
+        lwgeom_extend_lonlat_box(coll->geoms[i], box);
+      return;
+    }
+  }
+}
+
+/**
  * @ingroup meos_internal_box_conversion
  * @brief Return in the last argument the spatiotemporal box of a
  * geometry/geography
+ * @details The box of a geography holds the great circles of its edges
+ * (#lwgeom_extend_lonlat_box)
  * @param[in] gs Geometry/geography
  * @param[out] result Spatiotemporal box
  */
@@ -976,11 +1014,13 @@ geo_set_stbox(const GSERIALIZED *gs, STBox *result)
    * a geodetic result where the coordinates are expressed in the unit sphere
    */
   lwgeom_calculate_gbox_cartesian(geom, &gbox);
-  lwgeom_free(geom);
   result->xmin = gbox.xmin;
   result->xmax = gbox.xmax;
   result->ymin = gbox.ymin;
   result->ymax = gbox.ymax;
+  if (geodetic)
+    lwgeom_extend_lonlat_box(geom, result);
+  lwgeom_free(geom);
   if (hasz)
   {
     result->zmin = gbox.zmin;
@@ -1071,6 +1111,9 @@ timestamptz_set_stbox(TimestampTz t, STBox *result)
 STBox *
 timestamptz_to_stbox(TimestampTz t)
 {
+  /* A box holds a time span of finite timestamps only */
+  if (! ensure_finite_timestamptz(t))
+    return NULL;
   STBox *result = palloc(sizeof(STBox));
   timestamptz_set_stbox(t, result);
   return result;
@@ -1275,77 +1318,77 @@ spatial_set_stbox(Datum d, MeosType basetype, STBox *result)
 /**
  * @ingroup meos_geo_box_accessor
  * @brief Return true if a spatiotemporal box has value dimension
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @csqlfn #Stbox_hasx()
  */
 bool
-stbox_hasx(const STBox *box)
+stbox_hasx(const STBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, false);
-  return MEOS_FLAGS_GET_X(box->flags);
+  VALIDATE_NOT_NULL(bbox, false);
+  return MEOS_FLAGS_GET_X(bbox->flags);
 }
 
 /**
  * @ingroup meos_geo_box_accessor
  * @brief Return true if a spatiotemporal box has Z dimension
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @csqlfn #Stbox_hasz()
  */
 bool
-stbox_hasz(const STBox *box)
+stbox_hasz(const STBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, false);
-  return MEOS_FLAGS_GET_Z(box->flags);
+  VALIDATE_NOT_NULL(bbox, false);
+  return MEOS_FLAGS_GET_Z(bbox->flags);
 }
 
 /**
  * @ingroup meos_geo_box_accessor
  * @brief Return true if a spatiotemporal box has time dimension
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @csqlfn #Stbox_hast()
  */
 bool
-stbox_hast(const STBox *box)
+stbox_hast(const STBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, false);
-  return MEOS_FLAGS_GET_T(box->flags);
+  VALIDATE_NOT_NULL(bbox, false);
+  return MEOS_FLAGS_GET_T(bbox->flags);
 }
 
 /**
  * @ingroup meos_geo_box_accessor
  * @brief Return true if a spatiotemporal box is geodetic
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @csqlfn #Stbox_isgeodetic()
  */
 bool
-stbox_isgeodetic(const STBox *box)
+stbox_isgeodetic(const STBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, false);
-  return MEOS_FLAGS_GET_GEODETIC(box->flags);
+  VALIDATE_NOT_NULL(bbox, false);
+  return MEOS_FLAGS_GET_GEODETIC(bbox->flags);
 }
 
 /**
  * @ingroup meos_geo_box_accessor
  * @brief Return in the last argument the minimum X value of a spatiotemporal
  * box
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[out] result Result
  * @return True when the value is written
  * @errval false
  * @csqlfn #Stbox_xmin()
  */
 bool
-stbox_xmin(const STBox *box, double *result)
+stbox_xmin(const STBox *bbox, double *result)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, false); VALIDATE_NOT_NULL(result, false);
-  if (! MEOS_FLAGS_GET_X(box->flags))
+  VALIDATE_NOT_NULL(bbox, false); VALIDATE_NOT_NULL(result, false);
+  if (! MEOS_FLAGS_GET_X(bbox->flags))
     return false;
-  *result = box->xmin;
+  *result = bbox->xmin;
   return true;
 }
 
@@ -1353,20 +1396,20 @@ stbox_xmin(const STBox *box, double *result)
  * @ingroup meos_geo_box_accessor
  * @brief Return in the last argument the maximum X value of a spatiotemporal
  * box
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[out] result Result
  * @return True when the value is written
  * @errval false
  * @csqlfn #Stbox_xmax()
  */
 bool
-stbox_xmax(const STBox *box, double *result)
+stbox_xmax(const STBox *bbox, double *result)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, false); VALIDATE_NOT_NULL(result, false);
-  if (! MEOS_FLAGS_GET_X(box->flags))
+  VALIDATE_NOT_NULL(bbox, false); VALIDATE_NOT_NULL(result, false);
+  if (! MEOS_FLAGS_GET_X(bbox->flags))
     return false;
-  *result = box->xmax;
+  *result = bbox->xmax;
   return true;
 }
 
@@ -1374,20 +1417,20 @@ stbox_xmax(const STBox *box, double *result)
  * @ingroup meos_geo_box_accessor
  * @brief Return in the last argument the minimum Y value of a spatiotemporal
  * box
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[out] result Result
  * @return True when the value is written
  * @errval false
  * @csqlfn #Stbox_ymin()
  */
 bool
-stbox_ymin(const STBox *box, double *result)
+stbox_ymin(const STBox *bbox, double *result)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, false); VALIDATE_NOT_NULL(result, false);
-  if (! MEOS_FLAGS_GET_X(box->flags))
+  VALIDATE_NOT_NULL(bbox, false); VALIDATE_NOT_NULL(result, false);
+  if (! MEOS_FLAGS_GET_X(bbox->flags))
     return false;
-  *result = box->ymin;
+  *result = bbox->ymin;
   return true;
 }
 
@@ -1395,20 +1438,20 @@ stbox_ymin(const STBox *box, double *result)
  * @ingroup meos_geo_box_accessor
  * @brief Return in the last argument the maximum Y value of a spatiotemporal
  * box
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[out] result Result
  * @return True when the value is written
  * @errval false
  * @csqlfn #Stbox_ymax()
  */
 bool
-stbox_ymax(const STBox *box, double *result)
+stbox_ymax(const STBox *bbox, double *result)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, false); VALIDATE_NOT_NULL(result, false);
-  if (! MEOS_FLAGS_GET_X(box->flags))
+  VALIDATE_NOT_NULL(bbox, false); VALIDATE_NOT_NULL(result, false);
+  if (! MEOS_FLAGS_GET_X(bbox->flags))
     return false;
-  *result = box->ymax;
+  *result = bbox->ymax;
   return true;
 }
 
@@ -1416,20 +1459,20 @@ stbox_ymax(const STBox *box, double *result)
  * @ingroup meos_geo_box_accessor
  * @brief Return in the last argument the minimum Z value of a spatiotemporal
  * box
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[out] result Result
  * @return True when the value is written
  * @errval false
  * @csqlfn #Stbox_zmin()
  */
 bool
-stbox_zmin(const STBox *box, double *result)
+stbox_zmin(const STBox *bbox, double *result)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, false); VALIDATE_NOT_NULL(result, false);
-  if (! MEOS_FLAGS_GET_Z(box->flags))
+  VALIDATE_NOT_NULL(bbox, false); VALIDATE_NOT_NULL(result, false);
+  if (! MEOS_FLAGS_GET_Z(bbox->flags))
     return false;
-  *result = box->zmin;
+  *result = bbox->zmin;
   return true;
 }
 
@@ -1437,20 +1480,20 @@ stbox_zmin(const STBox *box, double *result)
  * @ingroup meos_geo_box_accessor
  * @brief Return in the last argument the maximum Z value of a spatiotemporal
  * box
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[out] result Result
  * @return True when the value is written
  * @errval false
  * @csqlfn #Stbox_zmax()
  */
 bool
-stbox_zmax(const STBox *box, double *result)
+stbox_zmax(const STBox *bbox, double *result)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, false); VALIDATE_NOT_NULL(result, false);
-  if (! MEOS_FLAGS_GET_Z(box->flags))
+  VALIDATE_NOT_NULL(bbox, false); VALIDATE_NOT_NULL(result, false);
+  if (! MEOS_FLAGS_GET_Z(bbox->flags))
     return false;
-  *result = box->zmax;
+  *result = bbox->zmax;
   return true;
 }
 
@@ -1458,20 +1501,20 @@ stbox_zmax(const STBox *box, double *result)
  * @ingroup meos_geo_box_accessor
  * @brief Return in the last argument the minimum T value of a spatiotemporal
  * box
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[out] result Result
  * @return True when the value is written
  * @errval false
  * @csqlfn #Stbox_tmin()
  */
 bool
-stbox_tmin(const STBox *box, TimestampTz *result)
+stbox_tmin(const STBox *bbox, TimestampTz *result)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, false); VALIDATE_NOT_NULL(result, false);
-  if (! MEOS_FLAGS_GET_T(box->flags))
+  VALIDATE_NOT_NULL(bbox, false); VALIDATE_NOT_NULL(result, false);
+  if (! MEOS_FLAGS_GET_T(bbox->flags))
     return false;
-  *result = DatumGetTimestampTz(box->period.lower);
+  *result = DatumGetTimestampTz(bbox->period.lower);
   return true;
 }
 
@@ -1479,20 +1522,20 @@ stbox_tmin(const STBox *box, TimestampTz *result)
  * @ingroup meos_geo_box_accessor
  * @brief Return in the last argument whether the maximum T value of a
  * spatiotemporal box is inclusive
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[out] result Result
  * @return True when the value is written
  * @errval false
  * @csqlfn #Stbox_tmin_inc()
  */
 bool
-stbox_tmin_inc(const STBox *box, bool *result)
+stbox_tmin_inc(const STBox *bbox, bool *result)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, false); VALIDATE_NOT_NULL(result, false);
-  if (! MEOS_FLAGS_GET_T(box->flags))
+  VALIDATE_NOT_NULL(bbox, false); VALIDATE_NOT_NULL(result, false);
+  if (! MEOS_FLAGS_GET_T(bbox->flags))
     return false;
-  *result = box->period.lower_inc;
+  *result = bbox->period.lower_inc;
   return true;
 }
 
@@ -1500,20 +1543,20 @@ stbox_tmin_inc(const STBox *box, bool *result)
  * @ingroup meos_geo_box_accessor
  * @brief Return in the last argument the maximum T value of a spatiotemporal
  * box
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[out] result Result
  * @return True when the value is written
  * @errval false
  * @csqlfn #Stbox_tmax()
  */
 bool
-stbox_tmax(const STBox *box, TimestampTz *result)
+stbox_tmax(const STBox *bbox, TimestampTz *result)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, false); VALIDATE_NOT_NULL(result, false);
-  if (! MEOS_FLAGS_GET_T(box->flags))
+  VALIDATE_NOT_NULL(bbox, false); VALIDATE_NOT_NULL(result, false);
+  if (! MEOS_FLAGS_GET_T(bbox->flags))
     return false;
-  *result = DatumGetTimestampTz(box->period.upper);
+  *result = DatumGetTimestampTz(bbox->period.upper);
   return true;
 }
 
@@ -1521,106 +1564,219 @@ stbox_tmax(const STBox *box, TimestampTz *result)
  * @ingroup meos_geo_box_accessor
  * @brief Return in the last argument whether the maximum T value of a
  * spatiotemporal box is inclusive
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[out] result Result
  * @return True when the value is written
  * @errval false
  * @csqlfn #Stbox_tmax_inc()
  */
 bool
-stbox_tmax_inc(const STBox *box, bool *result)
+stbox_tmax_inc(const STBox *bbox, bool *result)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, false); VALIDATE_NOT_NULL(result, false);
-  if (! MEOS_FLAGS_GET_T(box->flags))
+  VALIDATE_NOT_NULL(bbox, false); VALIDATE_NOT_NULL(result, false);
+  if (! MEOS_FLAGS_GET_T(bbox->flags))
     return false;
-  *result = box->period.upper_inc;
+  *result = bbox->period.upper_inc;
   return true;
+}
+
+/**
+ * @brief Set @p s to the ellipsoid of the SRID of a geodetic box, as
+ * #spheroid_init_from_srid reads it, and return false with an error where the
+ * SRID states none
+ */
+static bool
+geodstbox_spheroid(const STBox *box, SPHEROID *s)
+{
+  if (spheroid_init_from_srid(box->srid, s) == LW_SUCCESS)
+    return true;
+  meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
+    "The SRID %d of a geodetic box states no ellipsoid", box->srid);
+  return false;
+}
+
+/**
+ * @brief Return the area of the region of a geodetic box, the positions
+ * whose longitude and latitude lie between its bounds
+ * @details The region is bounded by two meridians and two parallels, so its
+ * area is a zone area: on the sphere of radius R, R^2 dlon (sin lat2 -
+ * sin lat1); on a spheroid of semi-minor axis b and eccentricity e,
+ * (b^2 / 2) dlon (q(lat2) - q(lat1)) with q(lat) = sin lat / (1 - e^2 sin^2
+ * lat) + atanh(e sin lat) / e, the authalic form that liblwgeom's
+ * `spheroid_boundingbox_area` reads (Bagratuni 1967), static there and
+ * compiled only without `PROJ_GEODESIC`. The differences are taken in forms
+ * that do not cancel, where that function subtracts the two q: sin lat2 - sin lat1 as 2 cos((lat1 + lat2) / 2)
+ * sin((lat2 - lat1) / 2), the sines and cosines of the degrees read by
+ * #sind_nearest and #cosd_nearest, and the difference of the two atanh as
+ * one atanh. It is the one zone area of the tree: #stbox_area reads it on
+ * the ellipsoid of the SRID of a box, and #quadbin_cell_area on the
+ * authalic sphere of a cell
+ * @param[in] xmin,xmax,ymin,ymax The bounds in degrees, xmin <= xmax and
+ * ymin <= ymax
+ * @param[in] s The ellipsoid, or a sphere where its two semi-axes are equal
+ * @param[in] spheroid True for the ellipsoid, false for the sphere of its
+ * mean radius
+ */
+double
+geodstbox_area(double xmin, double xmax, double ymin, double ymax,
+  const SPHEROID *sph, bool spheroid)
+{
+  const SPHEROID s = *sph;
+  double dlon = (xmax - xmin) * (M_PI / 180.0);
+  double u1 = sind_nearest(ymin), u2 = sind_nearest(ymax);
+  double du = 2.0 * cosd_nearest((ymin + ymax) / 2.0) *
+    sind_nearest((ymax - ymin) / 2.0);
+  if (! spheroid || s.a == s.b)
+  {
+    double r = spheroid ? s.a : s.radius;
+    return r * r * dlon * du;
+  }
+  /* #spheroid_init sets the square of the eccentricity, not the
+   * eccentricity */
+  double e2 = s.e_sq, e = sqrt(s.e_sq);
+  double d1 = du * (1.0 + e2 * u1 * u2) /
+    ((1.0 - e2 * u1 * u1) * (1.0 - e2 * u2 * u2));
+  double d2 = atanh(e * du / (1.0 - e2 * u1 * u2)) / e;
+  return s.b * s.b / 2.0 * dlon * (d1 + d2);
+}
+
+/**
+ * @brief Return the perimeter of the region of a geodetic box, the
+ * positions whose longitude and latitude lie between its bounds
+ * @details The boundary is the two meridian arcs and the two parallel arcs
+ * of the region; a box of every longitude is a band, whose two meridian
+ * edges are one meridian inside it, so its boundary is its two parallels. On
+ * the sphere of radius R a meridian arc is R dlat and a parallel R cos lat
+ * dlon; on a spheroid a meridian arc is the geodesic between its ends, as
+ * #spheroid_distance measures it, and a parallel N(lat) cos lat dlon, N = a /
+ * sqrt(1 - e^2 sin^2 lat) being the radius of curvature in the prime
+ * vertical, as liblwgeom's `spheroid_parallel_arc_length` reads it. The
+ * ellipsoid is that of the SRID of the box, read by #spheroid_init_from_srid
+ * as #geog_area reads it, and its sphere the one of its mean radius
+ * @param[in] box Geodetic box
+ * @param[in] spheroid True for the spheroid, false for the sphere
+ */
+static double
+geodstbox_perimeter(const STBox *box, const SPHEROID *sph, bool spheroid)
+{
+  const SPHEROID s = *sph;
+  double dlon = (box->xmax - box->xmin) * (M_PI / 180.0);
+  bool band = (box->xmax - box->xmin == 360.0);
+  double c1 = cosd_nearest(box->ymin), c2 = cosd_nearest(box->ymax);
+  if (! spheroid || s.a == s.b)
+  {
+    double r = spheroid ? s.a : s.radius;
+    double meridians = band ? 0.0 :
+      2.0 * r * (box->ymax - box->ymin) * (M_PI / 180.0);
+    return meridians + r * dlon * (c1 + c2);
+  }
+  double meridians = 0.0;
+  if (! band)
+  {
+    GEOGRAPHIC_POINT g1, g2;
+    geographic_point_init(box->xmin, box->ymin, &g1);
+    geographic_point_init(box->xmin, box->ymax, &g2);
+    meridians = 2.0 * spheroid_distance(&g1, &g2, &s);
+  }
+  double u1 = sind_nearest(box->ymin), u2 = sind_nearest(box->ymax);
+  double n1 = prime_vertical_radius(s.a, s.e_sq, u1);
+  double n2 = prime_vertical_radius(s.a, s.e_sq, u2);
+  return meridians + dlon * (n1 * c1 + n2 * c2);
 }
 
 /**
  * @ingroup meos_geo_box_accessor
  * @brief Return the area of a spatiotemporal box
- * @param[in] box Spatiotemporal box
- * @param[in] spheroid When true, the calculation uses the WGS 84 spheroid,
- * otherwise it uses a faster spherical calculation
+ * @param[in] bbox Spatiotemporal box
+ * @details A geodetic box is measured on the region its bounds state, on the
+ * ellipsoid of its SRID or the sphere of its mean radius (#geodstbox_area)
+ * @param[in] spheroid True for the ellipsoid of the SRID of a geodetic box,
+ * false for its sphere, read for geodetic boxes only
  * @errval DBL_MAX
  * @csqlfn #Stbox_area()
  */
 double
-stbox_area(const STBox *box, bool spheroid)
+stbox_area(const STBox *bbox, bool spheroid)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, DBL_MAX); 
-  if (! ensure_has_X(T_STBOX, box->flags))
+  VALIDATE_NOT_NULL(bbox, DBL_MAX); 
+  if (! ensure_has_X(T_STBOX, bbox->flags))
     return DBL_MAX;
 
-  if (! MEOS_FLAGS_GET_GEODETIC(box->flags))
+  if (! MEOS_FLAGS_GET_GEODETIC(bbox->flags))
   {
     /* An extent of finite bounds can exceed the largest double while the
      * area does not, so the area is then read from the halves of the bounds,
      * which halving keeps exact as #floatsegm_interpolate keeps its weights;
      * an area beyond the largest double raises (#ensure_finite_result) */
-    double dx = box->xmax - box->xmin, dy = box->ymax - box->ymin;
+    double dx = bbox->xmax - bbox->xmin, dy = bbox->ymax - bbox->ymin;
     double result = (isfinite(dx) && isfinite(dy)) ? dx * dy :
-      4.0 * ((box->xmax / 2.0 - box->xmin / 2.0) *
-        (box->ymax / 2.0 - box->ymin / 2.0));
+      4.0 * ((bbox->xmax / 2.0 - bbox->xmin / 2.0) *
+        (bbox->ymax / 2.0 - bbox->ymin / 2.0));
     return ensure_finite_result(result) ? result : DBL_MAX;
   }
 
-  GSERIALIZED *geo = stbox_geo(box);
-  double result = geog_area(geo, spheroid);
-  pfree(geo);
-  return result;
+  SPHEROID s;
+  if (! geodstbox_spheroid(bbox, &s))
+    return DBL_MAX;
+  return geodstbox_area(bbox->xmin, bbox->xmax, bbox->ymin, bbox->ymax, &s,
+    spheroid);
 }
 
 /**
  * @ingroup meos_geo_box_accessor
  * @brief Return the volume of a 3D spatiotemporal box
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @errval DBL_MAX
  * @csqlfn #Stbox_volume()
  */
 double
-stbox_volume(const STBox *box)
+stbox_volume(const STBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, DBL_MAX); 
-  if (! ensure_has_X(T_STBOX, box->flags) ||
-      ! ensure_has_Z(T_STBOX, box->flags) || ! ensure_not_geodetic(box->flags))
+  VALIDATE_NOT_NULL(bbox, DBL_MAX); 
+  if (! ensure_has_X(T_STBOX, bbox->flags) ||
+      ! ensure_has_Z(T_STBOX, bbox->flags) || ! ensure_not_geodetic(bbox->flags))
     return DBL_MAX;
   /* The halves of the bounds where an extent exceeds the largest double, as
    * #stbox_area reads them */
-  double dx = box->xmax - box->xmin, dy = box->ymax - box->ymin,
-    dz = box->zmax - box->zmin;
+  double dx = bbox->xmax - bbox->xmin, dy = bbox->ymax - bbox->ymin,
+    dz = bbox->zmax - bbox->zmin;
   double result = (isfinite(dx) && isfinite(dy) && isfinite(dz)) ?
     dx * dy * dz :
-    8.0 * ((box->xmax / 2.0 - box->xmin / 2.0) *
-      (box->ymax / 2.0 - box->ymin / 2.0) *
-      (box->zmax / 2.0 - box->zmin / 2.0));
+    8.0 * ((bbox->xmax / 2.0 - bbox->xmin / 2.0) *
+      (bbox->ymax / 2.0 - bbox->ymin / 2.0) *
+      (bbox->zmax / 2.0 - bbox->zmin / 2.0));
   return ensure_finite_result(result) ? result : DBL_MAX;
 }
 
 /**
  * @ingroup meos_geo_box_accessor
  * @brief Return the permieter of the spatiotemporal box
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] spheroid When true, the calculation uses the WGS 84 spheroid,
  * otherwise it uses a faster spherical calculation
  * @errval DBL_MAX
  * @csqlfn #Stbox_perimeter()
  */
 double
-stbox_perimeter(const STBox *box, bool spheroid)
+stbox_perimeter(const STBox *bbox, bool spheroid)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, DBL_MAX); 
-  if (! ensure_has_X(T_STBOX, box->flags))
+  VALIDATE_NOT_NULL(bbox, DBL_MAX); 
+  if (! ensure_has_X(T_STBOX, bbox->flags))
     return DBL_MAX;
 
-  GSERIALIZED *geo = stbox_geo(box);
-  double result = MEOS_FLAGS_GET_GEODETIC(box->flags) ?
-    geog_perimeter(geo, spheroid) : geom_perimeter(geo);
+  if (MEOS_FLAGS_GET_GEODETIC(bbox->flags))
+  {
+    SPHEROID s;
+    if (! geodstbox_spheroid(bbox, &s))
+      return DBL_MAX;
+    return geodstbox_perimeter(bbox, &s, spheroid);
+  }
+  GSERIALIZED *geo = stbox_geo(bbox);
+  double result = geom_perimeter(geo);
   pfree(geo);
   return result;
 }
@@ -1659,20 +1815,20 @@ stbox_round_set(const STBox *box, int maxdd, STBox *result)
  * @ingroup meos_geo_box_transf
  * @brief Return a spatiotemporal box with the precision of the coordinates set
  * to a number of decimal places
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] maxdd Maximum number of decimal digits
  * @csqlfn #Stbox_round()
  */
 STBox *
-stbox_round(const STBox *box, int maxdd)
+stbox_round(const STBox *bbox, int maxdd)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL); 
-  if (! ensure_has_X(T_STBOX, box->flags) || ! ensure_not_negative(maxdd))
+  VALIDATE_NOT_NULL(bbox, NULL); 
+  if (! ensure_has_X(T_STBOX, bbox->flags) || ! ensure_not_negative(maxdd))
     return NULL;
 
-  STBox *result = stbox_copy(box);
-  stbox_round_set(box, maxdd, result);
+  STBox *result = stbox_copy(bbox);
+  stbox_round_set(bbox, maxdd, result);
   return result;
 }
 
@@ -1706,7 +1862,7 @@ stboxarr_round(const STBox *boxarr, int count, int maxdd)
  * @ingroup meos_internal_box_transf
  * @brief Return a spatiotemporal box with the time span shifted and/or scaled
  * by two intervals
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] shift Interval to shift the time span, NULL for none
  * @param[in] duration Duration of the result, NULL for none
  * @pre The box has a time dimension and at least one of the two intervals is
@@ -1714,16 +1870,16 @@ stboxarr_round(const STBox *boxarr, int count, int maxdd)
  * @csqlfn #Stbox_shift_time(), #Stbox_scale_time(), #Stbox_shift_scale_time()
  */
 STBox *
-stbox_shift_scale_time_intl(const STBox *box, const Interval *shift,
+stbox_shift_scale_time_intl(const STBox *bbox, const Interval *shift,
   const Interval *duration)
 {
-  assert(box); assert(MEOS_FLAGS_GET_T(box->flags)); assert(shift || duration);
+  assert(bbox); assert(MEOS_FLAGS_GET_T(bbox->flags)); assert(shift || duration);
   assert(! duration || positive_duration(duration));
   /* Copy the input period to the result */
-  STBox *result = stbox_copy(box);
+  STBox *result = stbox_copy(bbox);
   /* Shift and/or scale the resulting period */
-  TimestampTz lower = DatumGetTimestampTz(box->period.lower);
-  TimestampTz upper = DatumGetTimestampTz(box->period.upper);
+  TimestampTz lower = DatumGetTimestampTz(bbox->period.lower);
+  TimestampTz upper = DatumGetTimestampTz(bbox->period.upper);
   span_bounds_shift_scale_time(shift, duration, &lower, &upper);
   result->period.lower = TimestampTzGetDatum(lower);
   result->period.upper = TimestampTzGetDatum(upper);
@@ -1733,78 +1889,78 @@ stbox_shift_scale_time_intl(const STBox *box, const Interval *shift,
 /**
  * @ingroup meos_geo_box_transf
  * @brief Return a spatiotemporal box with the time span shifted by an interval
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] shift Interval to shift the time span
  * @csqlfn #Stbox_shift_time()
  */
 STBox *
-stbox_shift_time(const STBox *box, const Interval *shift)
+stbox_shift_time(const STBox *bbox, const Interval *shift)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL); VALIDATE_NOT_NULL(shift, NULL);
-  if (! ensure_has_T(T_STBOX, box->flags))
+  VALIDATE_NOT_NULL(bbox, NULL); VALIDATE_NOT_NULL(shift, NULL);
+  if (! ensure_has_T(T_STBOX, bbox->flags))
     return NULL;
-  return stbox_shift_scale_time_intl(box, shift, NULL);
+  return stbox_shift_scale_time_intl(bbox, shift, NULL);
 }
 
 /**
  * @ingroup meos_geo_box_transf
  * @brief Return a spatiotemporal box with the time span scaled by an interval
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] duration Duration of the result
  * @csqlfn #Stbox_scale_time()
  */
 STBox *
-stbox_scale_time(const STBox *box, const Interval *duration)
+stbox_scale_time(const STBox *bbox, const Interval *duration)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL); VALIDATE_NOT_NULL(duration, NULL);
-  if (! ensure_has_T(T_STBOX, box->flags) ||
+  VALIDATE_NOT_NULL(bbox, NULL); VALIDATE_NOT_NULL(duration, NULL);
+  if (! ensure_has_T(T_STBOX, bbox->flags) ||
       ! ensure_positive_duration(duration))
     return NULL;
-  return stbox_shift_scale_time_intl(box, NULL, duration);
+  return stbox_shift_scale_time_intl(bbox, NULL, duration);
 }
 
 /**
  * @ingroup meos_geo_box_transf
  * @brief Return a spatiotemporal box with the time span shifted and scaled by
  * two intervals
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] shift Interval to shift the time span
  * @param[in] duration Duration of the result
  * @csqlfn #Stbox_shift_scale_time()
  */
 STBox *
-stbox_shift_scale_time(const STBox *box, const Interval *shift,
+stbox_shift_scale_time(const STBox *bbox, const Interval *shift,
   const Interval *duration)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL); VALIDATE_NOT_NULL(shift, NULL);
+  VALIDATE_NOT_NULL(bbox, NULL); VALIDATE_NOT_NULL(shift, NULL);
   VALIDATE_NOT_NULL(duration, NULL);
-  if (! ensure_has_T(T_STBOX, box->flags) ||
+  if (! ensure_has_T(T_STBOX, bbox->flags) ||
       ! ensure_positive_duration(duration))
     return NULL;
-  return stbox_shift_scale_time_intl(box, shift, duration);
+  return stbox_shift_scale_time_intl(bbox, shift, duration);
 }
 
 /**
  * @ingroup meos_geo_box_transf
  * @brief Return a spatiotemporal box with only the space dimension
  * @csqlfn #Stbox_get_space()
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  */
 STBox *
-stbox_get_space(const STBox *box)
+stbox_get_space(const STBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL); 
-  if (! ensure_has_X(T_STBOX, box->flags))
+  VALIDATE_NOT_NULL(bbox, NULL); 
+  if (! ensure_has_X(T_STBOX, bbox->flags))
     return NULL;
 
   STBox *result = palloc(sizeof(STBox));
-  stbox_set(true, MEOS_FLAGS_GET_Z(box->flags),
-    MEOS_FLAGS_GET_GEODETIC(box->flags), box->srid, box->xmin, box->xmax,
-    box->ymin, box->ymax, box->zmin, box->zmax, NULL, result);
+  stbox_set(true, MEOS_FLAGS_GET_Z(bbox->flags),
+    MEOS_FLAGS_GET_GEODETIC(bbox->flags), bbox->srid, bbox->xmin, bbox->xmax,
+    bbox->ymin, bbox->ymax, bbox->zmin, bbox->zmax, NULL, result);
   return result;
 }
 
@@ -1812,28 +1968,28 @@ stbox_get_space(const STBox *box)
  * @ingroup meos_internal_box_transf
  * @brief Set a spatiotemporal box to another one with the space bounds
  * expanded/decreased by a double
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] d Value for expanding
  * @param[out] result Spatiotemporal box
  * @errval false
  */
 bool
-stbox_expand_space_set(const STBox *box, double d, STBox *result)
+stbox_expand_space_set(const STBox *bbox, double d, STBox *result)
 {
-  assert(box); assert(result);
-  if (! ensure_has_X(T_STBOX, box->flags))
+  assert(bbox); assert(result);
+  if (! ensure_has_X(T_STBOX, bbox->flags))
     return false;
   /* When the value is negative, ensure that its absolute value is less than
    * the size of all spatial dimensions */
-  bool hasz = MEOS_FLAGS_GET_Z(box->flags) ||
-    MEOS_FLAGS_GET_GEODETIC(box->flags);
+  bool hasz = MEOS_FLAGS_GET_Z(bbox->flags) ||
+    MEOS_FLAGS_GET_GEODETIC(bbox->flags);
   if (d < 0 && (
-       fabs(d) >= (box->xmax - box->xmin) ||
-       fabs(d) >= (box->ymax - box->ymin) ||
-       (hasz && (fabs(d) >= (box->zmax - box->zmin)))))
+       fabs(d) >= (bbox->xmax - bbox->xmin) ||
+       fabs(d) >= (bbox->ymax - bbox->ymin) ||
+       (hasz && (fabs(d) >= (bbox->zmax - bbox->zmin)))))
     return false;
 
-  memcpy(result, box, sizeof(STBox));
+  memcpy(result, bbox, sizeof(STBox));
   result->xmin -= d;
   result->ymin -= d;
   result->xmax += d;
@@ -1850,19 +2006,19 @@ stbox_expand_space_set(const STBox *box, double d, STBox *result)
  * @ingroup meos_geo_box_transf
  * @brief Return a spatiotemporal box with the space bounds expanded/decreased
  * by a double
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] d Value for expanding
  * @csqlfn #Stbox_expand_space()
  */
 STBox *
-stbox_expand_space(const STBox *box, double d)
+stbox_expand_space(const STBox *bbox, double d)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL);
+  VALIDATE_NOT_NULL(bbox, NULL);
   if (! ensure_finite(d))
     return NULL;
   STBox *result = palloc(sizeof(STBox));
-  if (! stbox_expand_space_set(box, d, result))
+  if (! stbox_expand_space_set(bbox, d, result))
   {
     pfree(result);
     return NULL;
@@ -1874,21 +2030,21 @@ stbox_expand_space(const STBox *box, double d)
  * @ingroup meos_geo_box_transf
  * @brief Return a spatiotemporal box with the time span expanded/decreased by
  * an interval
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] interv Interval for expanding
  * @csqlfn #Stbox_expand_time()
  */
 STBox *
-stbox_expand_time(const STBox *box, const Interval *interv)
+stbox_expand_time(const STBox *bbox, const Interval *interv)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL); VALIDATE_NOT_NULL(interv, NULL);
-  if (! ensure_has_T(T_STBOX, box->flags))
+  VALIDATE_NOT_NULL(bbox, NULL); VALIDATE_NOT_NULL(interv, NULL);
+  if (! ensure_has_T(T_STBOX, bbox->flags))
     return NULL;
-  Span *s = tstzspan_expand(&box->period, interv);
+  Span *s = tstzspan_expand(&bbox->period, interv);
   if (! s)
     return NULL;
-  STBox *result = stbox_copy(box);
+  STBox *result = stbox_copy(bbox);
   memcpy(&result->period, s, sizeof(Span));
   pfree(s);
   return result;
@@ -1901,35 +2057,37 @@ stbox_expand_time(const STBox *box, const Interval *interv)
 /**
  * @ingroup meos_geo_box_srid
  * @brief Return the SRID of a spatiotemporal box
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @csqlfn #Stbox_srid()
  */
 int32_t
-stbox_srid(const STBox *box)
+stbox_srid(const STBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, SRID_INVALID);
-  if (! ensure_has_X(T_STBOX, box->flags))
+  VALIDATE_NOT_NULL(bbox, SRID_INVALID);
+  if (! ensure_has_X(T_STBOX, bbox->flags))
     return SRID_INVALID;
-  return box->srid;
+  return bbox->srid;
 }
 
 /**
  * @ingroup meos_geo_box_srid
  * @brief Return a spatiotemporal box with the coordinates set to an SRID
- * @param[in] box Spatiotemporal box
+ * @details The invalid SRID is refused and any other SRID is clamped as
+ * #geo_set_srid clamps it
+ * @param[in] bbox Spatiotemporal box
  * @param[in] srid SRID
  * @csqlfn #Stbox_set_srid()
  */
 STBox *
-stbox_set_srid(const STBox *box, int32_t srid)
+stbox_set_srid(const STBox *bbox, int32_t srid)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL);
-  if (! ensure_has_X(T_STBOX, box->flags))
+  VALIDATE_NOT_NULL(bbox, NULL);
+  if (! ensure_has_X(T_STBOX, bbox->flags) || ! ensure_srid_valid(srid))
     return NULL;
-  STBox *result = stbox_copy(box);
-  result->srid = srid;
+  STBox *result = stbox_copy(bbox);
+  result->srid = clamp_srid(srid);
   return result;
 }
 
@@ -1992,48 +2150,48 @@ stbox_transf_pj(const STBox *box, int32_t srid_to, const LWPROJ *pj)
 /**
  * @ingroup meos_geo_box_srid
  * @brief Return a spatiotemporal box transformed to another SRID
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] srid_to Target SRID
  * @csqlfn #Stbox_transform()
  */
 STBox *
-stbox_transform(const STBox *box, int32_t srid_to)
+stbox_transform(const STBox *bbox, int32_t srid_to)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL);
-  if (! ensure_srid_known(box->srid) || ! ensure_srid_known(srid_to))
+  VALIDATE_NOT_NULL(bbox, NULL);
+  if (! ensure_srid_known(bbox->srid) || ! ensure_srid_known(srid_to))
     return NULL;
 
   /* Input and output SRIDs are equal, noop */
-  if (box->srid == srid_to)
-    return stbox_copy(box);
+  if (bbox->srid == srid_to)
+    return stbox_copy(bbox);
 
   /* Get the structure with information about the projection */
   LWPROJ *pj;
-  if (! lwproj_lookup(box->srid, srid_to, &pj))
+  if (! lwproj_lookup(bbox->srid, srid_to, &pj))
     return NULL;
 
   /* Transform the spatiotemporal box */
-  return stbox_transf_pj(box, srid_to, pj);
+  return stbox_transf_pj(bbox, srid_to, pj);
 }
 
 /**
  * @ingroup meos_geo_box_srid
  * @brief Return a spatiotemporal box transformed to another SRID using a
  * pipeline
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] pipelinestr Pipeline string
  * @param[in] srid Target SRID, may be `SRID_UNKNOWN`
  * @param[in] is_forward True when the transformation is forward
  * @csqlfn #Stbox_transform_pipeline()
  */
 STBox *
-stbox_transform_pipeline(const STBox *box, const char *pipelinestr,
+stbox_transform_pipeline(const STBox *bbox, const char *pipelinestr,
   int32_t srid, bool is_forward)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL); VALIDATE_NOT_NULL(pipelinestr, NULL);
-  if (! ensure_srid_known(box->srid))
+  VALIDATE_NOT_NULL(bbox, NULL); VALIDATE_NOT_NULL(pipelinestr, NULL);
+  if (! ensure_srid_known(bbox->srid))
     return NULL;
 
   /* There is NO test verifying whether the input and output SRIDs are equal */
@@ -2044,7 +2202,7 @@ stbox_transform_pipeline(const STBox *box, const char *pipelinestr,
     return NULL;
 
   /* Transform the spatiotemporal box */
-  STBox *result = stbox_transf_pj(box, srid, pj);
+  STBox *result = stbox_transf_pj(bbox, srid, pj);
 
   /* Clean up and return */
   proj_destroy(pj->pj); pfree(pj);
@@ -2071,25 +2229,6 @@ stbox_stbox_flags(const STBox *box1, const STBox *box2, bool *hasx,
   *geodetic = MEOS_FLAGS_GET_GEODETIC(box1->flags) &&
     MEOS_FLAGS_GET_GEODETIC(box2->flags);
   return;
-}
-
-/**
- * @brief Verify the conditions and set the ouput variables with the values of
- * the flags of the boxes
- * @details Mixing 2D/3D is enabled to compute, for example, 2.5D operations
- * @param[in] box1,box2 Input boxes
- * @param[out] hasx,hasz,hast,geodetic Boolean variables
- */
-static bool
-topo_stbox_stbox_init(const STBox *box1, const STBox *box2, bool *hasx,
-  bool *hasz, bool *hast, bool *geodetic)
-{
-  /* Ensure the validity of the arguments */
-  if (! ensure_valid_stbox_stbox(box1, box2) ||
-      ! ensure_common_dimension(box1->flags, box2->flags))
-    return false;
-  stbox_stbox_flags(box1, box2, hasx, hasz, hast, geodetic);
-  return true;
 }
 
 /**
@@ -2125,8 +2264,8 @@ bool
 contains_stbox_stbox(const STBox *box1, const STBox *box2)
 {
   /* Ensure the validity of the arguments */
-  bool hasx, hasz, hast, geodetic;
-  if (! topo_stbox_stbox_init(box1, box2, &hasx, &hasz, &hast, &geodetic))
+  if (! ensure_valid_stbox_stbox(box1, box2) ||
+      ! ensure_common_dimension(box1->flags, box2->flags))
     return false;
   return stbox_contains(box1, box2);
 }
@@ -2158,8 +2297,8 @@ bool
 contained_stbox_stbox(const STBox *box1, const STBox *box2)
 {
   /* Ensure the validity of the arguments */
-  bool hasx, hasz, hast, geodetic;
-  if (! topo_stbox_stbox_init(box1, box2, &hasx, &hasz, &hast, &geodetic))
+  if (! ensure_valid_stbox_stbox(box1, box2) ||
+      ! ensure_common_dimension(box1->flags, box2->flags))
     return false;
   return stbox_contained(box1, box2);
 }
@@ -2196,8 +2335,8 @@ bool
 overlaps_stbox_stbox(const STBox *box1, const STBox *box2)
 {
   /* Ensure the validity of the arguments */
-  bool hasx, hasz, hast, geodetic;
-  if (! topo_stbox_stbox_init(box1, box2, &hasx, &hasz, &hast, &geodetic))
+  if (! ensure_valid_stbox_stbox(box1, box2) ||
+      ! ensure_common_dimension(box1->flags, box2->flags))
     return false;
   return stbox_overlaps(box1, box2);
 }
@@ -2238,8 +2377,8 @@ bool
 same_stbox_stbox(const STBox *box1, const STBox *box2)
 {
   /* Ensure the validity of the arguments */
-  bool hasx, hasz, hast, geodetic;
-  if (! topo_stbox_stbox_init(box1, box2, &hasx, &hasz, &hast, &geodetic))
+  if (! ensure_valid_stbox_stbox(box1, box2) ||
+      ! ensure_common_dimension(box1->flags, box2->flags))
     return false;
   return stbox_same(box1, box2);
 }
@@ -2313,8 +2452,8 @@ bool
 adjacent_stbox_stbox(const STBox *box1, const STBox *box2)
 {
   /* Ensure the validity of the arguments */
-  bool hasx, hasz, hast, geodetic;
-  if (! topo_stbox_stbox_init(box1, box2, &hasx, &hasz, &hast, &geodetic))
+  if (! ensure_valid_stbox_stbox(box1, box2) ||
+      ! ensure_common_dimension(box1->flags, box2->flags))
     return false;
   return stbox_adjacent(box1, box2);
 }
@@ -2912,6 +3051,689 @@ overafter_stbox_stbox(const STBox *box1, const STBox *box2)
 
 
 /*****************************************************************************
+ * Bounding box functions for a span and a spatiotemporal box
+ *****************************************************************************/
+
+/**
+ * @brief Generic bounding box function for a timestamptz span and a
+ * spatiotemporal box, which applies a function on spatiotemporal boxes to the
+ * box of the span, as #boxop_span_tbox applies a function on temporal boxes to
+ * the box of a span
+ * @param[in] s Span
+ * @param[in] box Spatiotemporal box
+ * @param[in] func Bounding box function on spatiotemporal boxes
+ * @param[in] invert True if the spatiotemporal box is the first argument of
+ * the function
+ */
+static bool
+boxop_span_stbox(const Span *s, const STBox *box,
+  bool (*func)(const STBox *, const STBox *), bool invert)
+{
+  assert(s); assert(box); assert(func); assert(s->spantype == T_TSTZSPAN);
+  STBox box1;
+  tstzspan_set_stbox(s, &box1);
+  return invert ? func(box, &box1) : func(&box1, box);
+}
+
+/**
+ * @ingroup meos_geo_box_topo
+ * @brief Return true if the box of a timestamptz span and a spatiotemporal box
+ * are adjacent
+ * @param[in] s Span
+ * @param[in] bbox Spatiotemporal box
+ * @csqlfn #Adjacent_tstzspan_stbox()
+ */
+bool
+adjacent_tstzspan_stbox(const Span *s, const STBox *bbox)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(s, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_span_isof_type(s, T_TSTZSPAN))
+    return false;
+  return boxop_span_stbox(s, bbox, &adjacent_stbox_stbox, INVERT_NO);
+}
+
+/**
+ * @ingroup meos_geo_box_topo
+ * @brief Return true if a spatiotemporal box and the box of a timestamptz span
+ * are adjacent
+ * @param[in] bbox Spatiotemporal box
+ * @param[in] s Span
+ * @csqlfn #Adjacent_stbox_tstzspan()
+ */
+bool
+adjacent_stbox_tstzspan(const STBox *bbox, const Span *s)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(s, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_span_isof_type(s, T_TSTZSPAN))
+    return false;
+  return boxop_span_stbox(s, bbox, &adjacent_stbox_stbox, INVERT);
+}
+
+/**
+ * @ingroup meos_geo_box_topo
+ * @brief Return true if the box of a timestamptz span is contained in a
+ * spatiotemporal box
+ * @param[in] s Span
+ * @param[in] bbox Spatiotemporal box
+ * @csqlfn #Contained_tstzspan_stbox()
+ */
+bool
+contained_tstzspan_stbox(const Span *s, const STBox *bbox)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(s, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_span_isof_type(s, T_TSTZSPAN))
+    return false;
+  return boxop_span_stbox(s, bbox, &contained_stbox_stbox, INVERT_NO);
+}
+
+/**
+ * @ingroup meos_geo_box_topo
+ * @brief Return true if a spatiotemporal box is contained in the box of a
+ * timestamptz span
+ * @param[in] bbox Spatiotemporal box
+ * @param[in] s Span
+ * @csqlfn #Contained_stbox_tstzspan()
+ */
+bool
+contained_stbox_tstzspan(const STBox *bbox, const Span *s)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(s, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_span_isof_type(s, T_TSTZSPAN))
+    return false;
+  return boxop_span_stbox(s, bbox, &contained_stbox_stbox, INVERT);
+}
+
+/**
+ * @ingroup meos_geo_box_topo
+ * @brief Return true if the box of a timestamptz span contains a
+ * spatiotemporal box
+ * @param[in] s Span
+ * @param[in] bbox Spatiotemporal box
+ * @csqlfn #Contains_tstzspan_stbox()
+ */
+bool
+contains_tstzspan_stbox(const Span *s, const STBox *bbox)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(s, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_span_isof_type(s, T_TSTZSPAN))
+    return false;
+  return boxop_span_stbox(s, bbox, &contains_stbox_stbox, INVERT_NO);
+}
+
+/**
+ * @ingroup meos_geo_box_topo
+ * @brief Return true if a spatiotemporal box contains the box of a timestamptz
+ * span
+ * @param[in] bbox Spatiotemporal box
+ * @param[in] s Span
+ * @csqlfn #Contains_stbox_tstzspan()
+ */
+bool
+contains_stbox_tstzspan(const STBox *bbox, const Span *s)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(s, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_span_isof_type(s, T_TSTZSPAN))
+    return false;
+  return boxop_span_stbox(s, bbox, &contains_stbox_stbox, INVERT);
+}
+
+/**
+ * @ingroup meos_geo_box_topo
+ * @brief Return true if the box of a timestamptz span and a spatiotemporal box
+ * overlap
+ * @param[in] s Span
+ * @param[in] bbox Spatiotemporal box
+ * @csqlfn #Overlaps_tstzspan_stbox()
+ */
+bool
+overlaps_tstzspan_stbox(const Span *s, const STBox *bbox)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(s, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_span_isof_type(s, T_TSTZSPAN))
+    return false;
+  return boxop_span_stbox(s, bbox, &overlaps_stbox_stbox, INVERT_NO);
+}
+
+/**
+ * @ingroup meos_geo_box_topo
+ * @brief Return true if a spatiotemporal box and the box of a timestamptz span
+ * overlap
+ * @param[in] bbox Spatiotemporal box
+ * @param[in] s Span
+ * @csqlfn #Overlaps_stbox_tstzspan()
+ */
+bool
+overlaps_stbox_tstzspan(const STBox *bbox, const Span *s)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(s, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_span_isof_type(s, T_TSTZSPAN))
+    return false;
+  return boxop_span_stbox(s, bbox, &overlaps_stbox_stbox, INVERT);
+}
+
+/**
+ * @ingroup meos_geo_box_topo
+ * @brief Return true if the box of a timestamptz span and a spatiotemporal box
+ * are equal in the common dimensions
+ * @param[in] s Span
+ * @param[in] bbox Spatiotemporal box
+ * @csqlfn #Same_tstzspan_stbox()
+ */
+bool
+same_tstzspan_stbox(const Span *s, const STBox *bbox)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(s, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_span_isof_type(s, T_TSTZSPAN))
+    return false;
+  return boxop_span_stbox(s, bbox, &same_stbox_stbox, INVERT_NO);
+}
+
+/**
+ * @ingroup meos_geo_box_topo
+ * @brief Return true if a spatiotemporal box and the box of a timestamptz span
+ * are equal in the common dimensions
+ * @param[in] bbox Spatiotemporal box
+ * @param[in] s Span
+ * @csqlfn #Same_stbox_tstzspan()
+ */
+bool
+same_stbox_tstzspan(const STBox *bbox, const Span *s)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(s, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_span_isof_type(s, T_TSTZSPAN))
+    return false;
+  return boxop_span_stbox(s, bbox, &same_stbox_stbox, INVERT);
+}
+
+/*****************************************************************************/
+
+/**
+ * @ingroup meos_geo_box_pos
+ * @brief Return true if the box of a timestamptz span is after a
+ * spatiotemporal box
+ * @param[in] s Span
+ * @param[in] bbox Spatiotemporal box
+ * @csqlfn #After_tstzspan_stbox()
+ */
+bool
+after_tstzspan_stbox(const Span *s, const STBox *bbox)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(s, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_span_isof_type(s, T_TSTZSPAN))
+    return false;
+  return boxop_span_stbox(s, bbox, &after_stbox_stbox, INVERT_NO);
+}
+
+/**
+ * @ingroup meos_geo_box_pos
+ * @brief Return true if a spatiotemporal box is after the box of a timestamptz
+ * span
+ * @param[in] bbox Spatiotemporal box
+ * @param[in] s Span
+ * @csqlfn #After_stbox_tstzspan()
+ */
+bool
+after_stbox_tstzspan(const STBox *bbox, const Span *s)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(s, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_span_isof_type(s, T_TSTZSPAN))
+    return false;
+  return boxop_span_stbox(s, bbox, &after_stbox_stbox, INVERT);
+}
+
+/**
+ * @ingroup meos_geo_box_pos
+ * @brief Return true if the box of a timestamptz span is before a
+ * spatiotemporal box
+ * @param[in] s Span
+ * @param[in] bbox Spatiotemporal box
+ * @csqlfn #Before_tstzspan_stbox()
+ */
+bool
+before_tstzspan_stbox(const Span *s, const STBox *bbox)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(s, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_span_isof_type(s, T_TSTZSPAN))
+    return false;
+  return boxop_span_stbox(s, bbox, &before_stbox_stbox, INVERT_NO);
+}
+
+/**
+ * @ingroup meos_geo_box_pos
+ * @brief Return true if a spatiotemporal box is before the box of a
+ * timestamptz span
+ * @param[in] bbox Spatiotemporal box
+ * @param[in] s Span
+ * @csqlfn #Before_stbox_tstzspan()
+ */
+bool
+before_stbox_tstzspan(const STBox *bbox, const Span *s)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(s, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_span_isof_type(s, T_TSTZSPAN))
+    return false;
+  return boxop_span_stbox(s, bbox, &before_stbox_stbox, INVERT);
+}
+
+/**
+ * @ingroup meos_geo_box_pos
+ * @brief Return true if the box of a timestamptz span is not before a temporal
+ * box
+ * @param[in] s Span
+ * @param[in] bbox Spatiotemporal box
+ * @csqlfn #Overafter_tstzspan_stbox()
+ */
+bool
+overafter_tstzspan_stbox(const Span *s, const STBox *bbox)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(s, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_span_isof_type(s, T_TSTZSPAN))
+    return false;
+  return boxop_span_stbox(s, bbox, &overafter_stbox_stbox, INVERT_NO);
+}
+
+/**
+ * @ingroup meos_geo_box_pos
+ * @brief Return true if a spatiotemporal box is not before the box of a
+ * timestamptz span
+ * @param[in] bbox Spatiotemporal box
+ * @param[in] s Span
+ * @csqlfn #Overafter_stbox_tstzspan()
+ */
+bool
+overafter_stbox_tstzspan(const STBox *bbox, const Span *s)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(s, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_span_isof_type(s, T_TSTZSPAN))
+    return false;
+  return boxop_span_stbox(s, bbox, &overafter_stbox_stbox, INVERT);
+}
+
+/**
+ * @ingroup meos_geo_box_pos
+ * @brief Return true if the box of a timestamptz span is not after a temporal
+ * box
+ * @param[in] s Span
+ * @param[in] bbox Spatiotemporal box
+ * @csqlfn #Overbefore_tstzspan_stbox()
+ */
+bool
+overbefore_tstzspan_stbox(const Span *s, const STBox *bbox)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(s, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_span_isof_type(s, T_TSTZSPAN))
+    return false;
+  return boxop_span_stbox(s, bbox, &overbefore_stbox_stbox, INVERT_NO);
+}
+
+/**
+ * @ingroup meos_geo_box_pos
+ * @brief Return true if a spatiotemporal box is not after the box of a
+ * timestamptz span
+ * @param[in] bbox Spatiotemporal box
+ * @param[in] s Span
+ * @csqlfn #Overbefore_stbox_tstzspan()
+ */
+bool
+overbefore_stbox_tstzspan(const STBox *bbox, const Span *s)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(s, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_span_isof_type(s, T_TSTZSPAN))
+    return false;
+  return boxop_span_stbox(s, bbox, &overbefore_stbox_stbox, INVERT);
+}
+
+
+/*****************************************************************************
+ * Bounding box functions for a span set and a spatiotemporal box
+ *****************************************************************************/
+
+/**
+ * @ingroup meos_geo_box_topo
+ * @brief Return true if the box of a timestamptz span set and a spatiotemporal
+ * box are adjacent
+ * @param[in] ss Span set
+ * @param[in] bbox Spatiotemporal box
+ * @csqlfn #Adjacent_tstzspanset_stbox()
+ */
+bool
+adjacent_tstzspanset_stbox(const SpanSet *ss, const STBox *bbox)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ss, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_spanset_isof_type(ss, T_TSTZSPANSET))
+    return false;
+  return boxop_span_stbox(&ss->span, bbox, &adjacent_stbox_stbox, INVERT_NO);
+}
+
+/**
+ * @ingroup meos_geo_box_topo
+ * @brief Return true if a spatiotemporal box and the box of a timestamptz span
+ * set are adjacent
+ * @param[in] bbox Spatiotemporal box
+ * @param[in] ss Span set
+ * @csqlfn #Adjacent_stbox_tstzspanset()
+ */
+bool
+adjacent_stbox_tstzspanset(const STBox *bbox, const SpanSet *ss)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ss, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_spanset_isof_type(ss, T_TSTZSPANSET))
+    return false;
+  return boxop_span_stbox(&ss->span, bbox, &adjacent_stbox_stbox, INVERT);
+}
+
+/**
+ * @ingroup meos_geo_box_topo
+ * @brief Return true if the box of a timestamptz span set is contained in a
+ * spatiotemporal box
+ * @param[in] ss Span set
+ * @param[in] bbox Spatiotemporal box
+ * @csqlfn #Contained_tstzspanset_stbox()
+ */
+bool
+contained_tstzspanset_stbox(const SpanSet *ss, const STBox *bbox)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ss, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_spanset_isof_type(ss, T_TSTZSPANSET))
+    return false;
+  return boxop_span_stbox(&ss->span, bbox, &contained_stbox_stbox, INVERT_NO);
+}
+
+/**
+ * @ingroup meos_geo_box_topo
+ * @brief Return true if a spatiotemporal box is contained in the box of a
+ * timestamptz span set
+ * @param[in] bbox Spatiotemporal box
+ * @param[in] ss Span set
+ * @csqlfn #Contained_stbox_tstzspanset()
+ */
+bool
+contained_stbox_tstzspanset(const STBox *bbox, const SpanSet *ss)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ss, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_spanset_isof_type(ss, T_TSTZSPANSET))
+    return false;
+  return boxop_span_stbox(&ss->span, bbox, &contained_stbox_stbox, INVERT);
+}
+
+/**
+ * @ingroup meos_geo_box_topo
+ * @brief Return true if the box of a timestamptz span set contains a
+ * spatiotemporal box
+ * @param[in] ss Span set
+ * @param[in] bbox Spatiotemporal box
+ * @csqlfn #Contains_tstzspanset_stbox()
+ */
+bool
+contains_tstzspanset_stbox(const SpanSet *ss, const STBox *bbox)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ss, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_spanset_isof_type(ss, T_TSTZSPANSET))
+    return false;
+  return boxop_span_stbox(&ss->span, bbox, &contains_stbox_stbox, INVERT_NO);
+}
+
+/**
+ * @ingroup meos_geo_box_topo
+ * @brief Return true if a spatiotemporal box contains the box of a timestamptz
+ * span
+ * @param[in] bbox Spatiotemporal box
+ * @param[in] ss Span set
+ * @csqlfn #Contains_stbox_tstzspanset()
+ */
+bool
+contains_stbox_tstzspanset(const STBox *bbox, const SpanSet *ss)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ss, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_spanset_isof_type(ss, T_TSTZSPANSET))
+    return false;
+  return boxop_span_stbox(&ss->span, bbox, &contains_stbox_stbox, INVERT);
+}
+
+/**
+ * @ingroup meos_geo_box_topo
+ * @brief Return true if the box of a timestamptz span set and a spatiotemporal
+ * box overlap
+ * @param[in] ss Span set
+ * @param[in] bbox Spatiotemporal box
+ * @csqlfn #Overlaps_tstzspanset_stbox()
+ */
+bool
+overlaps_tstzspanset_stbox(const SpanSet *ss, const STBox *bbox)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ss, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_spanset_isof_type(ss, T_TSTZSPANSET))
+    return false;
+  return boxop_span_stbox(&ss->span, bbox, &overlaps_stbox_stbox, INVERT_NO);
+}
+
+/**
+ * @ingroup meos_geo_box_topo
+ * @brief Return true if a spatiotemporal box and the box of a timestamptz span
+ * set overlap
+ * @param[in] bbox Spatiotemporal box
+ * @param[in] ss Span set
+ * @csqlfn #Overlaps_stbox_tstzspanset()
+ */
+bool
+overlaps_stbox_tstzspanset(const STBox *bbox, const SpanSet *ss)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ss, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_spanset_isof_type(ss, T_TSTZSPANSET))
+    return false;
+  return boxop_span_stbox(&ss->span, bbox, &overlaps_stbox_stbox, INVERT);
+}
+
+/**
+ * @ingroup meos_geo_box_topo
+ * @brief Return true if the box of a timestamptz span set and a spatiotemporal
+ * box are equal in the common dimensions
+ * @param[in] ss Span set
+ * @param[in] bbox Spatiotemporal box
+ * @csqlfn #Same_tstzspanset_stbox()
+ */
+bool
+same_tstzspanset_stbox(const SpanSet *ss, const STBox *bbox)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ss, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_spanset_isof_type(ss, T_TSTZSPANSET))
+    return false;
+  return boxop_span_stbox(&ss->span, bbox, &same_stbox_stbox, INVERT_NO);
+}
+
+/**
+ * @ingroup meos_geo_box_topo
+ * @brief Return true if a spatiotemporal box and the box of a timestamptz span
+ * set are equal in the common dimensions
+ * @param[in] bbox Spatiotemporal box
+ * @param[in] ss Span set
+ * @csqlfn #Same_stbox_tstzspanset()
+ */
+bool
+same_stbox_tstzspanset(const STBox *bbox, const SpanSet *ss)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ss, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_spanset_isof_type(ss, T_TSTZSPANSET))
+    return false;
+  return boxop_span_stbox(&ss->span, bbox, &same_stbox_stbox, INVERT);
+}
+
+/*****************************************************************************/
+
+/**
+ * @ingroup meos_geo_box_pos
+ * @brief Return true if the box of a timestamptz span set is after a
+ * spatiotemporal box
+ * @param[in] ss Span set
+ * @param[in] bbox Spatiotemporal box
+ * @csqlfn #After_tstzspanset_stbox()
+ */
+bool
+after_tstzspanset_stbox(const SpanSet *ss, const STBox *bbox)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ss, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_spanset_isof_type(ss, T_TSTZSPANSET))
+    return false;
+  return boxop_span_stbox(&ss->span, bbox, &after_stbox_stbox, INVERT_NO);
+}
+
+/**
+ * @ingroup meos_geo_box_pos
+ * @brief Return true if a spatiotemporal box is after the box of a timestamptz
+ * span
+ * @param[in] bbox Spatiotemporal box
+ * @param[in] ss Span set
+ * @csqlfn #After_stbox_tstzspanset()
+ */
+bool
+after_stbox_tstzspanset(const STBox *bbox, const SpanSet *ss)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ss, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_spanset_isof_type(ss, T_TSTZSPANSET))
+    return false;
+  return boxop_span_stbox(&ss->span, bbox, &after_stbox_stbox, INVERT);
+}
+
+/**
+ * @ingroup meos_geo_box_pos
+ * @brief Return true if the box of a timestamptz span set is before a
+ * spatiotemporal box
+ * @param[in] ss Span set
+ * @param[in] bbox Spatiotemporal box
+ * @csqlfn #Before_tstzspanset_stbox()
+ */
+bool
+before_tstzspanset_stbox(const SpanSet *ss, const STBox *bbox)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ss, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_spanset_isof_type(ss, T_TSTZSPANSET))
+    return false;
+  return boxop_span_stbox(&ss->span, bbox, &before_stbox_stbox, INVERT_NO);
+}
+
+/**
+ * @ingroup meos_geo_box_pos
+ * @brief Return true if a spatiotemporal box is before the box of a
+ * timestamptz span set
+ * @param[in] bbox Spatiotemporal box
+ * @param[in] ss Span set
+ * @csqlfn #Before_stbox_tstzspanset()
+ */
+bool
+before_stbox_tstzspanset(const STBox *bbox, const SpanSet *ss)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ss, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_spanset_isof_type(ss, T_TSTZSPANSET))
+    return false;
+  return boxop_span_stbox(&ss->span, bbox, &before_stbox_stbox, INVERT);
+}
+
+/**
+ * @ingroup meos_geo_box_pos
+ * @brief Return true if the box of a timestamptz span set is not before a
+ * temporal box
+ * @param[in] ss Span set
+ * @param[in] bbox Spatiotemporal box
+ * @csqlfn #Overafter_tstzspanset_stbox()
+ */
+bool
+overafter_tstzspanset_stbox(const SpanSet *ss, const STBox *bbox)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ss, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_spanset_isof_type(ss, T_TSTZSPANSET))
+    return false;
+  return boxop_span_stbox(&ss->span, bbox, &overafter_stbox_stbox, INVERT_NO);
+}
+
+/**
+ * @ingroup meos_geo_box_pos
+ * @brief Return true if a spatiotemporal box is not before the box of a
+ * timestamptz span set
+ * @param[in] bbox Spatiotemporal box
+ * @param[in] ss Span set
+ * @csqlfn #Overafter_stbox_tstzspanset()
+ */
+bool
+overafter_stbox_tstzspanset(const STBox *bbox, const SpanSet *ss)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ss, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_spanset_isof_type(ss, T_TSTZSPANSET))
+    return false;
+  return boxop_span_stbox(&ss->span, bbox, &overafter_stbox_stbox, INVERT);
+}
+
+/**
+ * @ingroup meos_geo_box_pos
+ * @brief Return true if the box of a timestamptz span set is not after a
+ * temporal box
+ * @param[in] ss Span set
+ * @param[in] bbox Spatiotemporal box
+ * @csqlfn #Overbefore_tstzspanset_stbox()
+ */
+bool
+overbefore_tstzspanset_stbox(const SpanSet *ss, const STBox *bbox)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ss, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_spanset_isof_type(ss, T_TSTZSPANSET))
+    return false;
+  return boxop_span_stbox(&ss->span, bbox, &overbefore_stbox_stbox, INVERT_NO);
+}
+
+/**
+ * @ingroup meos_geo_box_pos
+ * @brief Return true if a spatiotemporal box is not after the box of a
+ * timestamptz span set
+ * @param[in] bbox Spatiotemporal box
+ * @param[in] ss Span set
+ * @csqlfn #Overbefore_stbox_tstzspanset()
+ */
+bool
+overbefore_stbox_tstzspanset(const STBox *bbox, const SpanSet *ss)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_NOT_NULL(ss, false); VALIDATE_NOT_NULL(bbox, false);
+  if (! ensure_spanset_isof_type(ss, T_TSTZSPANSET))
+    return false;
+  return boxop_span_stbox(&ss->span, bbox, &overbefore_stbox_stbox, INVERT);
+}
+
+
+/*****************************************************************************
  * Set operators
  *****************************************************************************/
 
@@ -3040,69 +3862,69 @@ intersection_stbox_stbox(const STBox *box1, const STBox *box2)
  * |  0  |  1  |   |  4  |  5  |
  * -------------   -------------
  * @endcode
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[out] count Number of elements in the output array
  * @csqlfn #Stbox_quad_split()
  */
 STBox *
-stbox_quad_split(const STBox *box, int *count)
+stbox_quad_split(const STBox *bbox, int *count)
 {
   /* The out parameter is defined even when a later check fails */
   VALIDATE_NOT_NULL(count, NULL); 
   *count = 0;
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL);
-  if (! ensure_has_X(T_STBOX, box->flags))
+  VALIDATE_NOT_NULL(bbox, NULL);
+  if (! ensure_has_X(T_STBOX, bbox->flags))
     return NULL;
 
-  bool hasz = MEOS_FLAGS_GET_Z(box->flags);
-  bool hast = MEOS_FLAGS_GET_T(box->flags);
-  bool geodetic = MEOS_FLAGS_GET_GEODETIC(box->flags);
-  const Span *period = hast ? &box->period : NULL;
+  bool hasz = MEOS_FLAGS_GET_Z(bbox->flags);
+  bool hast = MEOS_FLAGS_GET_T(bbox->flags);
+  bool geodetic = MEOS_FLAGS_GET_GEODETIC(bbox->flags);
+  const Span *period = hast ? &bbox->period : NULL;
   *count = hasz ? 8 : 4;
   STBox *result = palloc(sizeof(STBox) * (*count));
-  double deltax = (box->xmax - box->xmin) / 2.0;
-  double deltay = (box->ymax - box->ymin) / 2.0;
-  double deltaz = hasz ? (box->zmax - box->zmin) / 2.0 : 0.0;
+  double deltax = (bbox->xmax - bbox->xmin) / 2.0;
+  double deltay = (bbox->ymax - bbox->ymin) / 2.0;
+  double deltaz = hasz ? (bbox->zmax - bbox->zmin) / 2.0 : 0.0;
   if (hasz)
   {
     /* Front */
-    stbox_set(true, hasz, geodetic, box->srid, box->xmin, box->xmin + deltax,
-      box->ymin, box->ymin + deltay, box->zmin, box->zmin + deltaz,
+    stbox_set(true, hasz, geodetic, bbox->srid, bbox->xmin, bbox->xmin + deltax,
+      bbox->ymin, bbox->ymin + deltay, bbox->zmin, bbox->zmin + deltaz,
       period, &result[0]);
-    stbox_set(true, hasz, geodetic, box->srid, box->xmin + deltax,
-      box->xmax, box->ymin, box->ymin + deltay, box->zmin, box->zmin + deltaz,
+    stbox_set(true, hasz, geodetic, bbox->srid, bbox->xmin + deltax,
+      bbox->xmax, bbox->ymin, bbox->ymin + deltay, bbox->zmin, bbox->zmin + deltaz,
       period, &result[1]);
-    stbox_set(true, hasz, geodetic, box->srid, box->xmin, box->xmin + deltax,
-      box->ymin + deltay, box->ymax, box->zmin, box->zmin + deltaz,
+    stbox_set(true, hasz, geodetic, bbox->srid, bbox->xmin, bbox->xmin + deltax,
+      bbox->ymin + deltay, bbox->ymax, bbox->zmin, bbox->zmin + deltaz,
       period, &result[2]);
-    stbox_set(true, hasz, geodetic, box->srid, box->xmin + deltax, box->xmax,
-      box->ymin + deltay, box->ymax, box->zmin, box->zmin + deltaz,
+    stbox_set(true, hasz, geodetic, bbox->srid, bbox->xmin + deltax, bbox->xmax,
+      bbox->ymin + deltay, bbox->ymax, bbox->zmin, bbox->zmin + deltaz,
       period, &result[3]);
     /* Back */
-    stbox_set(true, hasz, geodetic, box->srid, box->xmin, box->xmin + deltax,
-      box->ymin, box->ymin + deltay, box->zmin + deltaz, box->zmax,
+    stbox_set(true, hasz, geodetic, bbox->srid, bbox->xmin, bbox->xmin + deltax,
+      bbox->ymin, bbox->ymin + deltay, bbox->zmin + deltaz, bbox->zmax,
       period, &result[4]);
-    stbox_set(true, hasz, geodetic, box->srid, box->xmin + deltax,
-      box->xmax, box->ymin, box->ymin + deltay, box->zmin + deltaz, box->zmax,
+    stbox_set(true, hasz, geodetic, bbox->srid, bbox->xmin + deltax,
+      bbox->xmax, bbox->ymin, bbox->ymin + deltay, bbox->zmin + deltaz, bbox->zmax,
       period, &result[5]);
-    stbox_set(true, hasz, geodetic, box->srid, box->xmin, box->xmin + deltax,
-      box->ymin + deltay, box->ymax, box->zmin + deltaz, box->zmax,
+    stbox_set(true, hasz, geodetic, bbox->srid, bbox->xmin, bbox->xmin + deltax,
+      bbox->ymin + deltay, bbox->ymax, bbox->zmin + deltaz, bbox->zmax,
       period, &result[6]);
-    stbox_set(true, hasz, geodetic, box->srid, box->xmin + deltax, box->xmax,
-      box->ymin + deltay, box->ymax, box->zmin + deltaz, box->zmax,
+    stbox_set(true, hasz, geodetic, bbox->srid, bbox->xmin + deltax, bbox->xmax,
+      bbox->ymin + deltay, bbox->ymax, bbox->zmin + deltaz, bbox->zmax,
       period , &result[7]);
   }
   else
   {
-    stbox_set(true, hasz, geodetic, box->srid, box->xmin, box->xmin + deltax,
-      box->ymin, box->ymin + deltay, 0.0, 0.0, period, &result[0]);
-    stbox_set(true, hasz, geodetic, box->srid, box->xmin + deltax,
-      box->xmax, box->ymin, box->ymin + deltay, 0.0, 0.0, period, &result[1]);
-    stbox_set(true, hasz, geodetic, box->srid, box->xmin, box->xmin + deltax,
-      box->ymin + deltay, box->ymax, 0.0, 0.0, period, &result[2]);
-    stbox_set(true, hasz, geodetic, box->srid, box->xmin + deltax, box->xmax,
-      box->ymin + deltay, box->ymax, 0.0, 0.0, period , &result[3]);
+    stbox_set(true, hasz, geodetic, bbox->srid, bbox->xmin, bbox->xmin + deltax,
+      bbox->ymin, bbox->ymin + deltay, 0.0, 0.0, period, &result[0]);
+    stbox_set(true, hasz, geodetic, bbox->srid, bbox->xmin + deltax,
+      bbox->xmax, bbox->ymin, bbox->ymin + deltay, 0.0, 0.0, period, &result[1]);
+    stbox_set(true, hasz, geodetic, bbox->srid, bbox->xmin, bbox->xmin + deltax,
+      bbox->ymin + deltay, bbox->ymax, 0.0, 0.0, period, &result[2]);
+    stbox_set(true, hasz, geodetic, bbox->srid, bbox->xmin + deltax, bbox->xmax,
+      bbox->ymin + deltay, bbox->ymax, 0.0, 0.0, period , &result[3]);
   }
   return result;
 }
@@ -3345,17 +4167,17 @@ stbox_sortkey_put(const STBox *box, uint8_t *out)
  * carries, so that comparing two keys byte by byte as unsigned values orders
  * the boxes as #stbox_cmp does and two boxes have the same key when
  * #stbox_eq holds
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[out] size Number of bytes of the key
  * @see #stbox_sortkey
  */
 uint8_t *
-stbox_sortkey_intl(const STBox *box, size_t *size)
+stbox_sortkey_intl(const STBox *bbox, size_t *size)
 {
-  assert(box); assert(size);
-  *size = stbox_sortkey_size(box);
+  assert(bbox); assert(size);
+  *size = stbox_sortkey_size(bbox);
   uint8_t *result = palloc(*size);
-  stbox_sortkey_put(box, result);
+  stbox_sortkey_put(bbox, result);
   return result;
 }
 
@@ -3363,16 +4185,16 @@ stbox_sortkey_intl(const STBox *box, size_t *size)
  * @ingroup meos_geo_box_comp
  * @brief Return the sort key of a spatiotemporal box, the bytes whose unsigned
  * byte order is the order of #stbox_cmp and whose byte equality is #stbox_eq
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[out] size Number of bytes of the key
  * @errval NULL
  */
 uint8_t *
-stbox_sortkey(const STBox *box, size_t *size)
+stbox_sortkey(const STBox *bbox, size_t *size)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, NULL); VALIDATE_NOT_NULL(size, NULL);
-  return stbox_sortkey_intl(box, size);
+  VALIDATE_NOT_NULL(bbox, NULL); VALIDATE_NOT_NULL(size, NULL);
+  return stbox_sortkey_intl(bbox, size);
 }
 
 /*****************************************************************************/
@@ -3380,50 +4202,50 @@ stbox_sortkey(const STBox *box, size_t *size)
 /**
  * @ingroup meos_geo_box_comp
  * @brief Return the 32-bit hash value of a spatiotemporal box
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @errval UINT32_MAX
  * @sqlfn hash()
  * @csqlfn #Stbox_hash()
  */
 uint32
-stbox_hash(const STBox *box)
+stbox_hash(const STBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, UINT32_MAX);
+  VALIDATE_NOT_NULL(bbox, UINT32_MAX);
 
   /* Determine the dimensions of the spatiotemporal box */
-  bool hasx = MEOS_FLAGS_GET_X(box->flags);
-  bool hasz = MEOS_FLAGS_GET_Z(box->flags);
-  bool hast = MEOS_FLAGS_GET_T(box->flags);
+  bool hasx = MEOS_FLAGS_GET_X(bbox->flags);
+  bool hasz = MEOS_FLAGS_GET_Z(bbox->flags);
+  bool hast = MEOS_FLAGS_GET_T(bbox->flags);
 
   /* Merge hashes of period and remaining values */
   uint32 result = 0;
   if (hast)
-    result = span_hash(&box->period);
+    result = span_hash(&bbox->period);
   if (hasx)
   {
-    result ^= float8_hash(box->xmin);
+    result ^= float8_hash(bbox->xmin);
     result = pg_rotate_left32(result, 1);
-    result ^= float8_hash(box->ymin);
-    result = pg_rotate_left32(result, 1);
-    if (hasz)
-    {
-      result ^= float8_hash(box->zmin);
-      result = pg_rotate_left32(result, 1);
-    }
-    result ^= float8_hash(box->xmax);
-    result = pg_rotate_left32(result, 1);
-    result ^= float8_hash(box->ymax);
+    result ^= float8_hash(bbox->ymin);
     result = pg_rotate_left32(result, 1);
     if (hasz)
     {
-      result ^= float8_hash(box->zmax);
+      result ^= float8_hash(bbox->zmin);
       result = pg_rotate_left32(result, 1);
     }
-    result ^= hash_uint32(box->srid);
+    result ^= float8_hash(bbox->xmax);
+    result = pg_rotate_left32(result, 1);
+    result ^= float8_hash(bbox->ymax);
+    result = pg_rotate_left32(result, 1);
+    if (hasz)
+    {
+      result ^= float8_hash(bbox->zmax);
+      result = pg_rotate_left32(result, 1);
+    }
+    result ^= hash_uint32(bbox->srid);
     result = pg_rotate_left32(result, 1);
   }
-  result ^= hash_uint32((uint32) box->flags);
+  result ^= hash_uint32((uint32) bbox->flags);
     result = pg_rotate_left32(result, 1);
   return result;
 }
@@ -3431,52 +4253,96 @@ stbox_hash(const STBox *box)
 /**
  * @ingroup meos_geo_box_comp
  * @brief Return the 64-bit hash of a spatiotemporal box using a seed
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @param[in] seed Seed
  * @errval UINT64_MAX
  * @csqlfn #Stbox_hash_extended()
  */
 uint64
-stbox_hash_extended(const STBox *box, uint64 seed)
+stbox_hash_extended(const STBox *bbox, uint64 seed)
 {
   /* Ensure the validity of the arguments */
-  VALIDATE_NOT_NULL(box, UINT64_MAX);
+  VALIDATE_NOT_NULL(bbox, UINT64_MAX);
 
-  bool hasx = MEOS_FLAGS_GET_X(box->flags);
-  bool hasz = MEOS_FLAGS_GET_Z(box->flags);
-  bool hast = MEOS_FLAGS_GET_T(box->flags);
+  bool hasx = MEOS_FLAGS_GET_X(bbox->flags);
+  bool hasz = MEOS_FLAGS_GET_Z(bbox->flags);
+  bool hast = MEOS_FLAGS_GET_T(bbox->flags);
 
   /* Merge hashes of period and remaining values */
   uint64 result = 0;
   if (hast)
-    result = span_hash_extended(&box->period, seed);
+    result = span_hash_extended(&bbox->period, seed);
   if (hasx)
   {
-    result ^= float8_hash_extended(box->xmin, seed);
+    result ^= float8_hash_extended(bbox->xmin, seed);
     result = ROTATE_HIGH_AND_LOW_32BITS(result);
-    result ^= float8_hash_extended(box->ymin, seed);
-    result = ROTATE_HIGH_AND_LOW_32BITS(result);
-    if (hasz)
-    {
-      result ^= float8_hash_extended(box->zmin, seed);
-      result = ROTATE_HIGH_AND_LOW_32BITS(result);
-    }
-    result ^= float8_hash_extended(box->xmax, seed);
-    result = ROTATE_HIGH_AND_LOW_32BITS(result);
-    result ^= float8_hash_extended(box->ymax, seed);
+    result ^= float8_hash_extended(bbox->ymin, seed);
     result = ROTATE_HIGH_AND_LOW_32BITS(result);
     if (hasz)
     {
-      result ^= float8_hash_extended(box->zmax, seed);
+      result ^= float8_hash_extended(bbox->zmin, seed);
       result = ROTATE_HIGH_AND_LOW_32BITS(result);
     }
-    result ^= hash_uint32_extended(box->srid, seed);
+    result ^= float8_hash_extended(bbox->xmax, seed);
     result = ROTATE_HIGH_AND_LOW_32BITS(result);
-    result ^= hash_uint32_extended((uint32) box->flags, seed);
+    result ^= float8_hash_extended(bbox->ymax, seed);
+    result = ROTATE_HIGH_AND_LOW_32BITS(result);
+    if (hasz)
+    {
+      result ^= float8_hash_extended(bbox->zmax, seed);
+      result = ROTATE_HIGH_AND_LOW_32BITS(result);
+    }
+    result ^= hash_uint32_extended(bbox->srid, seed);
+    result = ROTATE_HIGH_AND_LOW_32BITS(result);
+    result ^= hash_uint32_extended((uint32) bbox->flags, seed);
     result = ROTATE_HIGH_AND_LOW_32BITS(result);
   }
 
   return result;
+}
+
+/*****************************************************************************
+ * Distance of a timestamptz span or span set and the time span of a
+ * spatiotemporal box
+ *****************************************************************************/
+
+/**
+ * @ingroup meos_temporal_dist
+ * @brief Return the distance between a timestamptz span and the time span of
+ * a spatiotemporal box, as #distance_tstzspan_tstzspan answers for two spans
+ * @param[in] s Span
+ * @param[in] bbox Spatiotemporal box
+ * @errval NULL
+ * @csqlfn #Distance_tstzspan_stbox(), #Distance_stbox_tstzspan()
+ */
+Interval *
+distance_tstzspan_stbox(const Span *s, const STBox *bbox)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_TSTZSPAN(s, NULL); VALIDATE_NOT_NULL(bbox, NULL);
+  if (! ensure_has_T(T_STBOX, bbox->flags))
+    return NULL;
+  return DatumGetIntervalP(distance_span_span(s, &bbox->period));
+}
+
+/**
+ * @ingroup meos_temporal_dist
+ * @brief Return the distance between a timestamptz span set and the time span
+ * of a spatiotemporal box, the distance of the span bounding the span set, as
+ * #distance_tstzspanset_tstzspan answers for a span
+ * @param[in] ss Span set
+ * @param[in] bbox Spatiotemporal box
+ * @errval NULL
+ * @csqlfn #Distance_tstzspanset_stbox(), #Distance_stbox_tstzspanset()
+ */
+Interval *
+distance_tstzspanset_stbox(const SpanSet *ss, const STBox *bbox)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_TSTZSPANSET(ss, NULL); VALIDATE_NOT_NULL(bbox, NULL);
+  if (! ensure_has_T(T_STBOX, bbox->flags))
+    return NULL;
+  return DatumGetIntervalP(distance_spanset_span(ss, &bbox->period));
 }
 
 /*****************************************************************************/

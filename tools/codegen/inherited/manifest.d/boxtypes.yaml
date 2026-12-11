@@ -24,10 +24,19 @@ boxtypes:
     # stating the box against itself and against each partner whose `axes` carry it.
     # A temporal partner with `files` has its own three classes there, in regions
     # written by render_tempopclass on the same axes, its nearest approach distance
-    # also taking its `distwith` types; `tempclasses` states their functions
+    # also taking its `distwith` types; `tempclasses` states their functions.
+    # A box type stating `mestsplits` gives each partner a multi-entry class per
+    # tree and split, in the file of the extension mobilitydb_mest cloning its
+    # GiST or SP-GiST file (render_mestopclass); `meststem` is the stem of the
+    # extraction methods of the splits (<stem>_mest_<split>split), and
+    # `mestoptions` the options method of a split where the box type's differs
+    # from the one every box type takes (MEST_OPTIONS)
     opclasses:
       tempclasses: {gistconsistent: own, gistcompress: tspatial_gist_compress,
                     spgistcompress: tspatial_spgist_compress}
+      mestsplits: [equi, seg, tile, merge, linear, adapt]
+      meststem: Tgeo
+      mestoptions: {tile: mest_stbox_options, linear: mest_stbox_options}
       partners:
         - {type: tgeompoint, axes: [topo, x, y, z, t, dist], distwith: [geometry],
            files: {gist: mobilitydb/sql/geo/073_tpoint_gist.in.sql,
@@ -38,7 +47,10 @@ boxtypes:
         - {type: tgeometry, axes: [topo, x, y, z, t, dist], distwith: [geometry],
            files: {gist: mobilitydb/sql/geo/073_tgeo_gist.in.sql,
                    spgist: mobilitydb/sql/geo/074_tgeo_spgist.in.sql}}
+        # no tile split: the restriction of a temporal geography to a box,
+        # which a tile reads, answers a temporal geography point alone
         - {type: tgeography, axes: [topo, t, dist], distwith: [geography],
+           mestsplits: [equi, seg, merge, linear, adapt],
            files: {gist: mobilitydb/sql/geo/073_tgeo_gist.in.sql,
                    spgist: mobilitydb/sql/geo/074_tgeo_spgist.in.sql}}
         - {type: geometry, axes: [dist]}
@@ -86,9 +98,15 @@ boxtypes:
     # (templates/boxbox.sql.tmpl) is the region of `sqlfile`, a function over two
     # boxes carrying the `support` function and an operator the `sel` selectivity;
     # a span side declares its functions over each type of its `sqltypes`
-    boxbox:    {file: mobilitydb/src/geo/stbox.c, group: mobilitydb_geo_box,
-                sqlfile: mobilitydb/sql/geo/051_stbox.in.sql, sel: tspatial,
-                support: span_supportfn}
+    boxbox:
+      file:  mobilitydb/src/geo/stbox.c
+      group: mobilitydb_geo_box
+      sqlfile: mobilitydb/sql/geo/051_stbox.in.sql
+      sel:   tspatial
+      support: span_supportfn
+      sides:
+        - {box: tstzspan, c: Span, var: s, getarg: PG_GETARG_SPAN_P, desc: the box of a timestamptz span, posaxes: [t]}
+        - {box: tstzspanset, c: SpanSet, var: ss, getarg: PG_GETARG_SPANSET_P, desc: the box of a timestamptz span set, posaxes: [t]}
     # nearest approach distance wrappers (templates/nadpairs.c.tmpl): one per
     # pair [left, right, kernel], the kernel naming the order of its arguments,
     # a side marked `free` released after the call; `nadearth` adds the earth
@@ -366,6 +384,8 @@ boxtypes:
     opclasses:
       tempclasses: {gistconsistent: box, gistcompress: tpc_gist_compress,
                     spgistcompress: tpc_spgist_compress, distpairs: true}
+      mestsplits: [equi, seg, merge, adapt]
+      meststem: Tpointcloud
       partners:
         - {type: tpcpoint, axes: [topo, x, y, z, t, dist],
            files: {gist: mobilitydb/sql/pointcloud/439_tpc_gist.in.sql,
@@ -422,6 +442,24 @@ boxtypes:
   - box:       tstzspan
     tside:     temporal
     prim:      span
+    # the span set of the box's values: the operators over the box also take it,
+    # through the span bounding it, and the ever and always overlaps read it exactly
+    spanset:   tstzspanset
+    # its wrappers: the span set read by PG_GETARG_SPANSET_P and answered by
+    # boxop_temporal_tstzspanset through the span bounding it, the kernel the
+    # one of two spans (overlaps_span_span), the position ones on the time axis
+    spansetside:
+      box:        tstzspanset
+      boxc:       Span
+      argc:       SpanSet
+      prim:       span
+      getarg:     PG_GETARG_SPANSET_P
+      dispbox:    boxop_temporal_tstzspanset
+      boxdesc:    timestamptz span set
+      boxdescpl:  timestamptz span sets
+      posaxes:    [t]
+      posprimaxes: {t: x}
+      possqlclasses: [span, tbox, stbox, tpcbox]
     boxc:      Span
     getarg:    PG_GETARG_SPAN_P
     dispbox:   boxop_temporal_tstzspan
@@ -441,6 +479,8 @@ boxtypes:
       tempclasses: {gistconsistent: own, gistfn: span, gistcompress: own,
                     spgistfn: span, spgistconfig: tstzspan,
                     spgistcompress: temporal_spgist_compress}
+      mestsplits: [equi, seg, bin]
+      meststem: Temporal
       partners:
         - {type: tbool, axes: [topo, t],
            files: {gist: mobilitydb/sql/temporal/043_temporal_gist.in.sql,
@@ -449,8 +489,8 @@ boxtypes:
            files: {gist: mobilitydb/sql/temporal/043_temporal_gist.in.sql,
                    spgist: mobilitydb/sql/temporal/044_temporal_spgist.in.sql}}
         - {type: tjsonb, axes: [topo, t], opnames: {"@>": "#@>", "<@": "<@#"},
-           files: {gist: mobilitydb/sql/json/466_tjsonb_indexes.in.sql,
-                   spgist: mobilitydb/sql/json/466_tjsonb_indexes.in.sql}}
+           files: {gist: mobilitydb/sql/json/466_tjsonb_gist.in.sql,
+                   spgist: mobilitydb/sql/json/467_tjsonb_spgist.in.sql}}
     # position wrappers: a span names its one dimension x, so the time operations call
     # the x kernels (before -> left_span_span); a wrapper with a box operand backs the
     # SQL function of every class over a timestamptz span (spanBefore ... tpcboxBefore)
@@ -512,6 +552,8 @@ boxtypes:
     opclasses:
       tempclasses: {gistconsistent: own, gistcompress: own, spgistfn: tbox,
                     spgistcompress: tnumber_spgist_compress}
+      mestsplits: [equi, seg, tile]
+      meststem: Tnumber
       partners:
         - {type: tint, axes: [topo, x, t, dist], valspan: intspan,
            files: {gist: mobilitydb/sql/temporal/043_temporal_gist.in.sql,
@@ -567,6 +609,7 @@ boxtypes:
         - {box: numspan, c: Span, var: s, getarg: PG_GETARG_SPAN_P, desc: the box of a number span, posaxes: [x],
            sqltypes: [intspan, bigintspan, floatspan]}
         - {box: tstzspan, c: Span, var: s, getarg: PG_GETARG_SPAN_P, desc: the box of a timestamptz span, posaxes: [t]}
+        - {box: tstzspanset, c: SpanSet, var: ss, getarg: PG_GETARG_SPANSET_P, desc: the box of a timestamptz span set, posaxes: [t]}
     # nearest approach distance wrappers (templates/nadops.c.tmpl): the base value
     # by the temporal value both ways (nadbase), the box's directions and, per
     # number type of the value span, its span directions

@@ -35,53 +35,55 @@ transformation_families:
   - ops:
     - inst
   - fns:
-    - sig: tboolSeq(tbool, text DEFAULT NULL)
+    - sig: tboolSeq(tbool)
       ret: tbool
       sym: Temporal_as_tsequence
-      strict: false
-      pre: '-- The functions are not strict
-
-        '
-    - sig: tintSeq(tint, text DEFAULT NULL)
+    - sig: tboolSeq(tbool, text)
+      ret: tbool
+      sym: Temporal_as_tsequence
+    - sig: tintSeq(tint)
       ret: tint
       sym: Temporal_as_tsequence
-      strict: false
-    - sig: tbigintSeq(tbigint, text DEFAULT NULL)
+    - sig: tintSeq(tint, text)
+      ret: tint
+      sym: Temporal_as_tsequence
+    - sig: tbigintSeq(tbigint)
       ret: tbigint
       sym: Temporal_as_tsequence
-      strict: false
-    - sig: tfloatSeq(tfloat, text DEFAULT NULL)
+    - sig: tbigintSeq(tbigint, text)
+      ret: tbigint
+      sym: Temporal_as_tsequence
+    - sig: tfloatSeq(tfloat)
       ret: tfloat
       sym: Temporal_as_tsequence
-      strict: false
-    - sig: ttextSeq(ttext, text DEFAULT NULL)
+    - sig: tfloatSeq(tfloat, text)
+      ret: tfloat
+      sym: Temporal_as_tsequence
+    - sig: ttextSeq(ttext)
       ret: ttext
       sym: Temporal_as_tsequence
-      strict: false
+    - sig: ttextSeq(ttext, text)
+      ret: ttext
+      sym: Temporal_as_tsequence
   - fns:
     - sig: tboolSeqSet(tbool)
       ret: tbool
       sym: Temporal_as_tsequenceset
-      strict: false
-      pre: '-- The functions are not strict
-
-        '
     - sig: tintSeqSet(tint)
       ret: tint
       sym: Temporal_as_tsequenceset
-      strict: false
     - sig: tbigintSeqSet(tbigint)
       ret: tbigint
       sym: Temporal_as_tsequenceset
-      strict: false
-    - sig: tfloatSeqSet(tfloat, text DEFAULT NULL)
+    - sig: tfloatSeqSet(tfloat)
       ret: tfloat
       sym: Temporal_as_tsequenceset
-      strict: false
+    - sig: tfloatSeqSet(tfloat, text)
+      ret: tfloat
+      sym: Temporal_as_tsequenceset
     - sig: ttextSeqSet(ttext)
       ret: ttext
       sym: Temporal_as_tsequenceset
-      strict: false
   - ops:
     - setInterp
   - lit: /******************************************************************************/
@@ -95,6 +97,12 @@ transformation_families:
     - scaleTime
   - ops:
     - shiftScaleTime
+  - ops:
+    - occurrence
+  - ops:
+    - occurrenceOrigins
+  - ops:
+    - occurrences
   - gen: {sig: "tprecision({TEMP}, duration interval,\n  torigin timestamptz DEFAULT '2000-01-03')", ret: tfloat, sym: Temporal_tprecision, presence: numeric}
   - ops:
     - tsample
@@ -304,6 +312,12 @@ transformation_families:
     - scaleTime
   - ops:
     - shiftScaleTime
+  - ops:
+    - occurrence
+  - ops:
+    - occurrenceOrigins
+  - ops:
+    - occurrences
 - family: json
   file: mobilitydb/sql/json/452_tjsonb.in.sql
   reference: true
@@ -328,6 +342,12 @@ transformation_families:
     - scaleTime
   - ops:
     - shiftScaleTime
+  - ops:
+    - occurrence
+  - ops:
+    - occurrenceOrigins
+  - ops:
+    - occurrences
   - ops:
     - tsample
 - family: npoint
@@ -361,7 +381,6 @@ transformation_families:
   end: "\n * Restrictions\n"
   temps:
   - tpcpoint
-  seqset_notext: true
   blocks:
   - lit: "/******************************************************************************\n * Transformation functions\n ******************************************************************************/"
   - ops:
@@ -376,6 +395,12 @@ transformation_families:
     - scaleTime
   - ops:
     - shiftScaleTime
+  - ops:
+    - occurrence
+  - ops:
+    - occurrenceOrigins
+  - ops:
+    - occurrences
   - ops:
     - tsample
 - family: tpcpatch
@@ -400,6 +425,12 @@ transformation_families:
     - scaleTime
   - ops:
     - shiftScaleTime
+  - ops:
+    - occurrence
+  - ops:
+    - occurrenceOrigins
+  - ops:
+    - occurrences
   - ops:
     - tsample
 - family: pose
@@ -434,6 +465,12 @@ transformation_families:
     - scaleTime
   - ops:
     - shiftScaleTime
+  - ops:
+    - occurrence
+  - ops:
+    - occurrenceOrigins
+  - ops:
+    - occurrences
 - family: posechain
   file: mobilitydb/sql/posechain/552_tposechain.in.sql
   reference: true
@@ -466,6 +503,12 @@ transformation_families:
     - scaleTime
   - ops:
     - shiftScaleTime
+  - ops:
+    - occurrence
+  - ops:
+    - occurrenceOrigins
+  - ops:
+    - occurrences
 
 - family: h3
   file: mobilitydb/sql/h3/253_th3index.in.sql
@@ -503,6 +546,12 @@ transformation_families:
     - shiftTime
     - scaleTime
     - shiftScaleTime
+  - ops:
+    - occurrence
+  - ops:
+    - occurrenceOrigins
+  - ops:
+    - occurrences
     - tprecision
     - tsample
 - family: quadbin
@@ -541,6 +590,12 @@ transformation_families:
     - shiftTime
     - scaleTime
     - shiftScaleTime
+  - ops:
+    - occurrence
+  - ops:
+    - occurrenceOrigins
+  - ops:
+    - occurrences
     - tprecision
     - tsample
 - family: s2cell
@@ -579,6 +634,12 @@ transformation_families:
     - shiftTime
     - scaleTime
     - shiftScaleTime
+  - ops:
+    - occurrence
+  - ops:
+    - occurrenceOrigins
+  - ops:
+    - occurrences
     - tprecision
     - tsample
 
@@ -615,6 +676,12 @@ transformation_families:
     - scaleTime
   - ops:
     - shiftScaleTime
+  - ops:
+    - occurrence
+  - ops:
+    - occurrenceOrigins
+  - ops:
+    - occurrences
     - tprecision
   - lit: '-- CREATE FUNCTION tsample(trgeometry, duration interval,
 

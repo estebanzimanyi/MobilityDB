@@ -40,6 +40,14 @@
 /* MEOS */
 #include <meos.h>
 
+/* The functions declared below are the MEOS API, which the MobilityDB
+ * extension exports as libmeos does, so that another extension loaded in the
+ * backend can call them; every other function of the extension stays hidden */
+#if defined(__GNUC__) && ! defined(_WIN32) && ! defined(__CYGWIN__)
+#pragma GCC visibility push(default)
+#endif
+
+
 /*****************************************************************************
  * Data structures
  *****************************************************************************/
@@ -138,6 +146,7 @@ typedef enum
   T_S2CELL         = 85,  /**< static Google S2 cell index type (uint64) */
   T_S2CELLSET      = 86,  /**< s2cell set type */
   T_TS2CELL        = 87,  /**< temporal S2 index type (cell index over time) */
+  T_RASTER         = 88,  /**< PostGIS raster type */
   NUM_MEOS_TYPES          /* Dummy value that determines the size of the
                            * lookup array MeosType -> Oid */
 } MeosType;
@@ -195,6 +204,8 @@ typedef enum
   TEMPCONTAINS_OP  = 43, /**< Contains `#@>` operator for JSON */
   TEMPCONTAINED_OP = 44, /**< Contained `<@#` operator for JSON */
 #endif /* JSON */
+  EVEROVERLAPS_OP   = 45, /**< Everoverlaps `?&&` operator */
+  ALWAYSOVERLAPS_OP = 46, /**< Alwaysoverlaps `%&&` operator */
 } MeosOper;
 
 /**
@@ -318,6 +329,10 @@ extern bool ensure_tgeodetic_type(MeosType type);
 extern bool ensure_tnumber_tpoint_type(MeosType type);
 
 /*****************************************************************************/
+
+#if defined(__GNUC__) && ! defined(_WIN32) && ! defined(__CYGWIN__)
+#pragma GCC visibility pop
+#endif
 
 #endif /* __MEOS_CATALOG_H__ */
 

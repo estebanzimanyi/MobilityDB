@@ -45,11 +45,22 @@ CREATE FUNCTION eEqual(h3index, th3index)
   AS 'MODULE_PATHNAME', 'Ever_eq_h3index_th3index'
   SUPPORT tspatial_supportfn
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION eEqual(h3indexset, th3index)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Ever_eq_h3indexset_th3index'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE OPERATOR ?= (
   LEFTARG = h3index, RIGHTARG = th3index,
   PROCEDURE = eEqual,
+  COMMUTATOR = ?=,
   NEGATOR = %<>,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+CREATE OPERATOR ?= (
+  LEFTARG = h3indexset, RIGHTARG = th3index,
+  PROCEDURE = eEqual,
+  COMMUTATOR = ?=,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
 
@@ -58,11 +69,22 @@ CREATE FUNCTION aEqual(h3index, th3index)
   AS 'MODULE_PATHNAME', 'Always_eq_h3index_th3index'
   SUPPORT tspatial_supportfn
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION aEqual(h3indexset, th3index)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Always_eq_h3indexset_th3index'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE OPERATOR %= (
   LEFTARG = h3index, RIGHTARG = th3index,
   PROCEDURE = aEqual,
+  COMMUTATOR = %=,
   NEGATOR = ?<>,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+CREATE OPERATOR %= (
+  LEFTARG = h3indexset, RIGHTARG = th3index,
+  PROCEDURE = aEqual,
+  COMMUTATOR = %=,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
 
@@ -74,6 +96,7 @@ CREATE FUNCTION eNotEqual(h3index, th3index)
 CREATE OPERATOR ?<> (
   LEFTARG = h3index, RIGHTARG = th3index,
   PROCEDURE = eNotEqual,
+  COMMUTATOR = ?<>,
   NEGATOR = %=,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -86,7 +109,32 @@ CREATE FUNCTION aNotEqual(h3index, th3index)
 CREATE OPERATOR %<> (
   LEFTARG = h3index, RIGHTARG = th3index,
   PROCEDURE = aNotEqual,
+  COMMUTATOR = %<>,
   NEGATOR = ?=,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+
+CREATE FUNCTION eOverlaps(stbox, th3index)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Ever_overlaps_stbox_th3index'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR ?&& (
+  LEFTARG = stbox, RIGHTARG = th3index,
+  PROCEDURE = eOverlaps,
+  COMMUTATOR = ?&&,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+
+CREATE FUNCTION aOverlaps(stbox, th3index)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Always_overlaps_stbox_th3index'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR %&& (
+  LEFTARG = stbox, RIGHTARG = th3index,
+  PROCEDURE = aOverlaps,
+  COMMUTATOR = %&&,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
 
@@ -97,11 +145,22 @@ CREATE FUNCTION eEqual(th3index, h3index)
   AS 'MODULE_PATHNAME', 'Ever_eq_th3index_h3index'
   SUPPORT tspatial_supportfn
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION eEqual(th3index, h3indexset)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Ever_eq_th3index_h3indexset'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE OPERATOR ?= (
   LEFTARG = th3index, RIGHTARG = h3index,
   PROCEDURE = eEqual,
+  COMMUTATOR = ?=,
   NEGATOR = %<>,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+CREATE OPERATOR ?= (
+  LEFTARG = th3index, RIGHTARG = h3indexset,
+  PROCEDURE = eEqual,
+  COMMUTATOR = ?=,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
 
@@ -110,11 +169,22 @@ CREATE FUNCTION aEqual(th3index, h3index)
   AS 'MODULE_PATHNAME', 'Always_eq_th3index_h3index'
   SUPPORT tspatial_supportfn
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION aEqual(th3index, h3indexset)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Always_eq_th3index_h3indexset'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE OPERATOR %= (
   LEFTARG = th3index, RIGHTARG = h3index,
   PROCEDURE = aEqual,
+  COMMUTATOR = %=,
   NEGATOR = ?<>,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+CREATE OPERATOR %= (
+  LEFTARG = th3index, RIGHTARG = h3indexset,
+  PROCEDURE = aEqual,
+  COMMUTATOR = %=,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
 
@@ -126,6 +196,7 @@ CREATE FUNCTION eNotEqual(th3index, h3index)
 CREATE OPERATOR ?<> (
   LEFTARG = th3index, RIGHTARG = h3index,
   PROCEDURE = eNotEqual,
+  COMMUTATOR = ?<>,
   NEGATOR = %=,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -138,7 +209,32 @@ CREATE FUNCTION aNotEqual(th3index, h3index)
 CREATE OPERATOR %<> (
   LEFTARG = th3index, RIGHTARG = h3index,
   PROCEDURE = aNotEqual,
+  COMMUTATOR = %<>,
   NEGATOR = ?=,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+
+CREATE FUNCTION eOverlaps(th3index, stbox)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Ever_overlaps_th3index_stbox'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR ?&& (
+  LEFTARG = th3index, RIGHTARG = stbox,
+  PROCEDURE = eOverlaps,
+  COMMUTATOR = ?&&,
+  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
+);
+
+CREATE FUNCTION aOverlaps(th3index, stbox)
+  RETURNS boolean
+  AS 'MODULE_PATHNAME', 'Always_overlaps_th3index_stbox'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE OPERATOR %&& (
+  LEFTARG = th3index, RIGHTARG = stbox,
+  PROCEDURE = aOverlaps,
+  COMMUTATOR = %&&,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
 
@@ -153,6 +249,7 @@ CREATE FUNCTION eEqual(th3index, th3index)
 CREATE OPERATOR ?= (
   LEFTARG = th3index, RIGHTARG = th3index,
   PROCEDURE = eEqual,
+  COMMUTATOR = ?=,
   NEGATOR = %<>,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -166,6 +263,7 @@ CREATE FUNCTION aEqual(th3index, th3index)
 CREATE OPERATOR %= (
   LEFTARG = th3index, RIGHTARG = th3index,
   PROCEDURE = aEqual,
+  COMMUTATOR = %=,
   NEGATOR = ?<>,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -178,6 +276,7 @@ CREATE FUNCTION eNotEqual(th3index, th3index)
 CREATE OPERATOR ?<> (
   LEFTARG = th3index, RIGHTARG = th3index,
   PROCEDURE = eNotEqual,
+  COMMUTATOR = ?<>,
   NEGATOR = %=,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );
@@ -190,6 +289,7 @@ CREATE FUNCTION aNotEqual(th3index, th3index)
 CREATE OPERATOR %<> (
   LEFTARG = th3index, RIGHTARG = th3index,
   PROCEDURE = aNotEqual,
+  COMMUTATOR = %<>,
   NEGATOR = ?=,
   RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
 );

@@ -708,6 +708,8 @@ tbox_spgist_inner_consistent(FunctionCallInfo fcinfo, SPGistIndexType idxtype)
       switch (strategy)
       {
         case RTOverlapStrategyNumber:
+        case RTEverOverlapStrategyNumber:
+        case RTAlwaysOverlapStrategyNumber:
         case RTContainedByStrategyNumber:
         case RTAdjacentStrategyNumber:
           flag = overlap4D(&next_nodebox, &queries[i]);
@@ -879,7 +881,7 @@ Tbox_spgist_leaf_consistent(PG_FUNCTION_ARGS)
         distances[i] = -get_float8_infinity();
         continue;
       }
-      distances[i] = distance_double(nad_tbox_tbox(&box, key),
+      distances[i] = distance_double(nad_tbox_tbox_intl(&box, key),
         key->span.basetype);
     }
   }

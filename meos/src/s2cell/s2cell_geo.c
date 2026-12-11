@@ -49,7 +49,6 @@
 #include <string.h>
 /* PostGIS */
 #include <liblwgeom.h>
-#include <lwgeodetic.h>  /* lwpoly_covers_point2d */
 /* MEOS */
 #include <meos.h>
 #include <meos_geo.h>
@@ -57,6 +56,7 @@
 #include <meos_internal_geo.h>  /* GSERIALIZED_POINT2D_P */
 #include <meos_s2cell.h>
 #include "geo/geo_funcs.h"  /* ensure_geodetic_geo */
+#include "geo/postgis_funcs.h"  /* geog_poly_cover_lonlat */
 #include "geo/tgeo_spatialfuncs.h"
 #include "temporal/set.h"  /* ensure_set_isof_type */
 #include "temporal/temporal.h"  /* ORDER macro for set_make_free */
@@ -70,20 +70,25 @@
  * @ingroup meos_s2cell
  * @brief Return the S2 cell covering a lon/lat point at a level
  * @param[in] point Point geometry in a lon/lat (SRID 4326) reference system
- * @param[in] level S2 level
+ * @param[in] resolution S2 level
  * @csqlfn #S2cell_point_to_cell()
  */
 S2CellId
-geo_to_s2cell_cell(const GSERIALIZED *point, int32 level)
+geo_to_s2cell_cell(const GSERIALIZED *point, int32 resolution)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(point, (S2CellId) 0);
   if (! ensure_point_type(point) || ! ensure_not_empty(point) ||
       ! ensure_srid_is_latlong(gserialized_get_srid(point)) ||
-      ! ensure_valid_cell_resolution(T_TS2CELL, level))
+      ! ensure_valid_cell_resolution(T_TS2CELL, resolution))
     return (S2CellId) 0;
+  /* A geodetic point lies in the cell its great-circle outline bounds
+   * (#s2cell_point_cell_geodetic), a planar one in the cell its
+   * straight-edged outline bounds (#s2cell_point_cell_planar) */
   const POINT2D *p = GSERIALIZED_POINT2D_P(point);
-  return s2cell_point_to_cell(p->x, p->y, (uint32_t) level);
+  return FLAGS_GET_GEODETIC(point->gflags) ?
+    s2cell_point_cell_geodetic(p->x, p->y, (uint32_t) resolution) :
+    s2cell_point_cell_planar(p->x, p->y, (uint32_t) resolution);
 }
 
 /*****************************************************************************
@@ -282,7 +287,7 @@ segment_to_cells_into(double lon1, double lat1, double lon2, double lat2,
   }
   for (int k = 0; k < ncells; k++)
     s2cell_buf_push(out, cells[k]);
-  s2cell_buf_push(out, s2cell_point_to_cell(lon2, lat2, (uint32_t) level));
+  s2cell_buf_push(out, s2cell_point_cell_geodetic(lon2, lat2, (uint32_t) level));
   pfree(cells); pfree(enter);
 }
 
@@ -295,7 +300,7 @@ pointarray_to_cells_into(const POINTARRAY *pa, int32 level, s2cell_buf *out)
   if (pa == NULL || pa->npoints == 0)
     return;
   const POINT2D *p = getPoint2d_cp(pa, 0);
-  s2cell_buf_push(out, s2cell_point_to_cell(p->x, p->y, (uint32_t) level));
+  s2cell_buf_push(out, s2cell_point_cell_geodetic(p->x, p->y, (uint32_t) level));
   for (uint32_t i = 0; i + 1 < pa->npoints && ! out->overflow; i++)
   {
     const POINT2D *p0 = getPoint2d_cp(pa, i);
@@ -341,14 +346,14 @@ s2cell_ids_in_range(const S2CellId *ids, int count, S2CellId lo, S2CellId hi)
  * cell holds a boundary cell of the level exactly when one lies in that
  * range. A cell holding none meets no boundary point: it lies wholly inside
  * the polygon or wholly outside it, and its centre decides which
- * @param[in] poly Polygon, carrying its geodetic bounding box
+ * @param[in] cover Polygon, read for the positions it covers
  * @param[in] cell Cell to read
  * @param[in] level Level of the cover
  * @param[in] bnd,nbnd Sorted cells of the rings at the level
  * @param[in,out] out Accumulator
  */
 static void
-polygon_fill_cell(const LWPOLY *poly, S2CellId cell, int32 level,
+polygon_fill_cell(const GeogPolyCover *cover, S2CellId cell, int32 level,
   const S2CellId *bnd, int nbnd, s2cell_buf *out)
 {
   if (out->overflow)
@@ -362,14 +367,12 @@ polygon_fill_cell(const LWPOLY *poly, S2CellId cell, int32 level,
       return;
     S2CellId child = cell - lsb + (lsb >> 2);
     for (int k = 0; k < 4; k++, child += lsb >> 1)
-      polygon_fill_cell(poly, child, level, bnd, nbnd, out);
+      polygon_fill_cell(cover, child, level, bnd, nbnd, out);
     return;
   }
   double lon, lat;
   s2cell_cell_point(cell, &lon, &lat);
-  POINT2D pt;
-  pt.x = lon; pt.y = lat;
-  if (! lwpoly_covers_point2d(poly, &pt))
+  if (geog_poly_cover_lonlat(cover, lon, lat) != 1)
     return;
   uint64 lsb_level = s2cell_lsb_for_level((uint32_t) level);
   long count = (long) (lsb / lsb_level);
@@ -401,11 +404,13 @@ polygon_to_cells_into(LWPOLY *poly, int32 level, s2cell_buf *out)
   S2CellId *bnd = palloc(sizeof(S2CellId) * (size_t) nbnd);
   memcpy(bnd, out->cells + first, sizeof(S2CellId) * (size_t) nbnd);
   qsort(bnd, (size_t) nbnd, sizeof(S2CellId), s2cell_id_compare);
-  /* The point-in-polygon test reads the box of the polygon, computed once */
-  lwgeom_add_bbox(lwpoly_as_lwgeom(poly));
-  for (uint64 face = 0; face < 6 && ! out->overflow; face++)
-    polygon_fill_cell(poly, (face << S2_FACE_SHIFT) + s2cell_lsb_for_level(0),
-      level, bnd, nbnd, out);
+  /* The polygon is read once for the centres of the cells it is asked to
+   * cover */
+  GeogPolyCover *cover = geog_poly_cover_make(poly);
+  for (uint64 face = 0; face < 6 && cover && ! out->overflow; face++)
+    polygon_fill_cell(cover, (face << S2_FACE_SHIFT) +
+      s2cell_lsb_for_level(0), level, bnd, nbnd, out);
+  geog_poly_cover_free(cover);
   pfree(bnd);
 }
 
@@ -423,7 +428,7 @@ lwgeom_to_cells_into(LWGEOM *geom, int32 level, s2cell_buf *out)
     case POINTTYPE:
     {
       const POINT2D *p = getPoint2d_cp(((const LWPOINT *) geom)->point, 0);
-      s2cell_buf_push(out, s2cell_point_to_cell(p->x, p->y,
+      s2cell_buf_push(out, s2cell_point_cell_geodetic(p->x, p->y,
         (uint32_t) level));
       break;
     }
@@ -466,16 +471,16 @@ lwgeom_to_cells_into(LWGEOM *geom, int32 level, s2cell_buf *out)
  * their components, and any other type, alone or inside a collection, is
  * refused. An empty geography meets no cell and gives `NULL`.
  * @param[in] gs Geography
- * @param[in] level S2 level
+ * @param[in] resolution S2 level
  * @errval NULL
  * @csqlfn #Geo_to_s2cellset()
  */
 Set *
-geo_to_s2cell_set(const GSERIALIZED *gs, int32 level)
+geo_to_s2cell_set(const GSERIALIZED *gs, int32 resolution)
 {
   /* Ensure the validity of the arguments */
   VALIDATE_NOT_NULL(gs, NULL);
-  if (! ensure_valid_cell_resolution(T_TS2CELL, level) ||
+  if (! ensure_valid_cell_resolution(T_TS2CELL, resolution) ||
       ! ensure_geodetic_geo(gs) ||
       ! ensure_srid_is_latlong(gserialized_get_srid(gs)))
     return NULL;
@@ -485,7 +490,7 @@ geo_to_s2cell_set(const GSERIALIZED *gs, int32 level)
     return NULL;
   s2cell_buf buf;
   s2cell_buf_init(&buf, 64);
-  lwgeom_to_cells_into(lwgeom, level, &buf);
+  lwgeom_to_cells_into(lwgeom, resolution, &buf);
   lwgeom_free(lwgeom);
   if (buf.error)
   {
@@ -497,7 +502,7 @@ geo_to_s2cell_set(const GSERIALIZED *gs, int32 level)
     s2cell_buf_free(&buf);
     meos_error(ERROR, MEOS_ERR_INVALID_ARG_VALUE,
       "The cover of the geometry at level %d exceeds %d cells",
-      level, S2CELL_MAX_COVER_CELLS);
+      resolution, S2CELL_MAX_COVER_CELLS);
     return NULL;
   }
   return s2cell_buf_to_set(&buf);
@@ -529,6 +534,25 @@ ever_eq_s2cellset_ts2cell(const Set *cells, const Temporal *temp)
 
 /**
  * @ingroup meos_s2cell
+ * @brief Return true if a temporal S2 cell always takes a cell of an S2 cell set
+ * @details Returns 1 if every value of @p temp is a cell of
+ * @p cells, 0 if one is not, and -1 on error: the walk stops at the first
+ * instant the set does not contain (#tcellindex_always_in_set)
+ * @param[in] cells Set of S2 cells
+ * @param[in] temp Temporal S2 cell
+ * @csqlfn #Always_eq_s2cellset_ts2cell()
+ * @errval -1
+ */
+int
+always_eq_s2cellset_ts2cell(const Set *cells, const Temporal *temp)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_S2CELLSET(cells, -1); VALIDATE_TS2CELL(temp, -1);
+  return tcellindex_always_in_set(temp, cells) ? 1 : 0;
+}
+
+/**
+ * @ingroup meos_s2cell
  * @brief Return true if a temporal S2 cell ever takes a cell of an S2 cell set
  * @details Returns 1 if any cell of @p cells appears among the values of
  * @p temp, 0 if none does, and -1 on error. Read with #geo_to_s2cell_set it
@@ -545,6 +569,25 @@ ever_eq_ts2cell_s2cellset(const Temporal *temp, const Set *cells)
   /* Ensure the validity of the arguments */
   VALIDATE_TS2CELL(temp, -1); VALIDATE_S2CELLSET(cells, -1);
   return tcellindex_ever_in_set(temp, cells) ? 1 : 0;
+}
+
+/**
+ * @ingroup meos_s2cell
+ * @brief Return true if a temporal S2 cell always takes a cell of an S2 cell set
+ * @details Returns 1 if every value of @p temp is a cell of
+ * @p cells, 0 if one is not, and -1 on error: the walk stops at the first
+ * instant the set does not contain (#tcellindex_always_in_set)
+ * @param[in] temp Temporal S2 cell
+ * @param[in] cells Set of S2 cells
+ * @csqlfn #Always_eq_ts2cell_s2cellset()
+ * @errval -1
+ */
+int
+always_eq_ts2cell_s2cellset(const Temporal *temp, const Set *cells)
+{
+  /* Ensure the validity of the arguments */
+  VALIDATE_TS2CELL(temp, -1); VALIDATE_S2CELLSET(cells, -1);
+  return tcellindex_always_in_set(temp, cells) ? 1 : 0;
 }
 
 /*****************************************************************************/

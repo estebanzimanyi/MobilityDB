@@ -473,6 +473,8 @@ parse_sane_timezone(struct pg_tm *tm, text *zone)
     int val;
     pg_tz *tzp;
     int type = pg_DecodeTimezoneName(tzname, &val, &tzp);
+    if (type < 0)
+      return INT_MAX;
     if (type == TZNAME_FIXED_OFFSET)
     {
       /* fixed-offset abbreviation */
@@ -625,6 +627,8 @@ timestamptz_make_at_timezone(int32 year, int32 month, int32 day, int32 hour,
   }
 
   int tz = parse_sane_timezone(&tt, (text *) zone);
+  if (tz == INT_MAX)
+    return DT_NOEND;
   TimestampTz result = dt2local(timestamp, -tz);
   if (!IS_VALID_TIMESTAMP(result))
   {
@@ -1357,6 +1361,7 @@ time_of_day(void)
   char buf[128];
   gettimeofday(&tp, NULL);
   pg_time_t tt = (pg_time_t) tp.tv_sec;
+  meos_ensure_timezone();
   pg_strftime(templ, sizeof(templ), "%a %b %d %H:%M:%S.%%06d %Y %Z",
     pg_localtime(&tt, session_timezone));
   snprintf(buf, sizeof(buf), templ, tp.tv_usec);
@@ -2481,6 +2486,22 @@ pg_interval_hash_extended(const Interval *interv, uint64 seed)
 bool
 timestamp_overlaps(Timestamp ts1, Timestamp te1, Timestamp ts2, Timestamp te2)
 {
+  /* Take ts1 and ts2 as the lesser endpoints of their intervals, as
+   * PostgreSQL's overlaps_timestamp does and as #time_overlaps and
+   * #timetz_overlaps do */
+  if (gt_timestamp_timestamp(ts1, te1))
+  {
+    Timestamp tt = ts1;
+    ts1 = te1;
+    te1 = tt;
+  }
+  if (gt_timestamp_timestamp(ts2, te2))
+  {
+    Timestamp tt = ts2;
+    ts2 = te2;
+    te2 = tt;
+  }
+
   /*
    * We can consider three cases: ts1 > ts2, ts1 < ts2, ts1 = ts2
    */
@@ -2504,7 +2525,7 @@ timestamp_overlaps(Timestamp ts1, Timestamp te1, Timestamp ts2, Timestamp te2)
       return (true);
 
     /*
-     * We had ts2 <= te2 above, and we just found ts2 >= te1,chence te2 >= te1
+     * We had ts2 <= te2 above, and we just found ts2 >= te1, hence te2 >= te1
      */
     return (false);
   }
@@ -3088,7 +3109,10 @@ timestamptz_pl_interval_internal(TimestampTz timestamp,
   {
     /* Use session timezone if caller asks for default */
     if (attimezone == NULL)
+    {
+      meos_ensure_timezone();
       attimezone = session_timezone;
+    }
 
     if (interval->month != 0)
     {
@@ -3231,6 +3255,9 @@ add_timestamptz_interval_at_zone(TimestampTz ts, const Interval *interv,
   const text *zone)
 {
   pg_tz *attimezone = lookup_timezone((text *) zone);
+  /* A null time zone would be read as the session time zone */
+  if (! attimezone)
+    return DT_NOEND;
   TimestampTz result = timestamptz_pl_interval_internal(ts, (Interval *) interv,
     attimezone);
   return result;
@@ -3247,6 +3274,9 @@ minus_timestamptz_interval_at_zone(TimestampTz ts, const Interval *interv,
   const text *zone)
 {
   pg_tz *attimezone = lookup_timezone((text *) zone);
+  /* A null time zone would be read as the session time zone */
+  if (! attimezone)
+    return DT_NOEND;
   TimestampTz result = timestamptz_mi_interval_internal(ts, (Interval *) interv,
     attimezone);
   return result;
@@ -4518,12 +4548,14 @@ timestamptz_trunc_internal(TimestampTz ts, const text *units, pg_tz *tzp)
 TimestampTz
 timestamptz_trunc(TimestampTz ts, const text *units)
 {
+  meos_ensure_timezone();
   return timestamptz_trunc_internal(ts, units, session_timezone);
 }
 #endif
 TimestampTz
 pg_timestamptz_trunc(TimestampTz ts, const text *units)
 {
+  meos_ensure_timezone();
   return timestamptz_trunc_internal(ts, (text *) units, session_timezone);
 }
 
@@ -4549,6 +4581,8 @@ pg_timestamptz_trunc_zone(TimestampTz ts, const text *units,
    * Look up the requested timezone.
    */
   pg_tz *tzp = lookup_timezone((text *) zone);
+  if (! tzp)
+    return DT_NOEND;
   TimestampTz result = timestamptz_trunc_internal(ts, (text *) units, tzp);
   return result;
 }
@@ -5180,7 +5214,7 @@ pg_timestamp_part(Timestamp ts, const text *units)
 }
 
 /**
- * @ingroup meos_base_timestamp
+ * @ingroup meos_internal_timestamp
  * @brief Extract from a field from a timestamp
  * @return On error return DT_NOEND
  * @note Derived from PostgreSQL function @p extract_timestamp()
@@ -5458,7 +5492,7 @@ pg_timestamptz_part(TimestampTz ts, const text *units)
 }
 
 /**
- * @ingroup meos_base_timestamp
+ * @ingroup meos_internal_timestamp
  * @brief Extract a field from a timestamptz
  * @return On error return INT_MAX
  * @note Derived from PostgreSQL function @p extract_timestamptz()
@@ -5749,7 +5783,7 @@ pg_interval_part(const Interval *interv, const text *units)
 }
 
 /**
- * @ingroup meos_base_interval
+ * @ingroup meos_internal_interval
  * @brief Extract a field from an interval
  * @return On error return DT_NOEND
  * @note Derived from PostgreSQL function @p extract_interval()
@@ -5797,6 +5831,8 @@ pg_timestamp_zone(Timestamp ts, const text *zone)
   int val, tz;
   pg_tz *tzp;
   int type = pg_DecodeTimezoneName(tzname, &val, &tzp);
+  if (type < 0)
+    return DT_NOEND;
   if (type == TZNAME_FIXED_OFFSET)
   {
     /* fixed-offset abbreviation */
@@ -5897,6 +5933,7 @@ bool
 TimestampTimestampTzRequiresRewrite(void)
 {
   long offset;
+  meos_ensure_timezone();
   if (pg_get_timezone_offset(session_timezone, &offset) && offset == 0)
     return false;
   return true;
@@ -5938,6 +5975,7 @@ timestamp2timestamptz_opt_overflow(Timestamp ts, int *overflow)
   /* We don't expect this to fail, but check it pro forma */
   if (timestamp2tm(ts, NULL, tm, &fsec, NULL, NULL) == 0)
   {
+    meos_ensure_timezone();
     tz = DetermineTimeZoneOffset(tm, session_timezone);
     TimestampTz result = dt2local(ts, -tz);
 
@@ -6041,6 +6079,8 @@ pg_timestamptz_zone(TimestampTz tstz, const text *zone)
   pg_tz *tzp;
   int tz;
   int type = pg_DecodeTimezoneName(tzname, &val, &tzp);
+  if (type < 0)
+    return DT_NOEND;
   if (type == TZNAME_FIXED_OFFSET)
   {
     /* fixed-offset abbreviation */

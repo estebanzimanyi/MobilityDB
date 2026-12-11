@@ -112,6 +112,9 @@ typedef struct
   int nvert;             /**< Number of vertices */
   int nedge;             /**< Number of edges: nvert, or 0 for a point */
   double rmax;           /**< Largest distance of a vertex to the center */
+  double rmax_up;        /**< A double no less than the exact largest
+                              distance of an input vertex to the center, see
+                              #dist_segm_apart() */
   DistRefVert *verts;    /**< Vertices */
   DistRefEdge *edges;    /**< Edges */
 } DistRefPoly;
@@ -135,7 +138,10 @@ extern bool distrefpoly_set_static(DistRefPoly *rp, const LWPOLY *poly,
 extern void distrefpoly_set_segment(DistRefPoly *rp, double x1, double y1,
   double x2, double y2, double *cx, double *cy);
 extern void distrefpoly_set_point(DistRefPoly *rp);
+extern double *distrefpoly_xy(const DistRefPoly *rp);
 extern void distrefpoly_free(DistRefPoly *rp);
+extern bool distrefpoly_cover(const LWPOLY *poly, DistRefPoly **pieces,
+  int *npieces);
 
 /*****************************************************************************
  * Functions of the walk
@@ -194,13 +200,33 @@ typedef struct
 } DistEvent;
 
 /**
- * @brief Growable array of #DistEvent
+ * @brief A piece of the distance in a segment: an interval of time in which
+ * the walk follows one feature, or in which the bodies overlap
+ * @details For a vertex, @p f is the squared distance and @p len is 0.  For
+ * an edge, @p f is the cross function, which is not negative in the region
+ * of the edge, and @p len is the length of the edge, so that the distance is
+ * f / len.  In an overlap, the distance is zero.
+ */
+typedef struct
+{
+  double t0, t1;         /**< Interval, in [0, 1] */
+  bool zero;             /**< True if the bodies overlap */
+  double len;            /**< Length of the edge, or 0 for a vertex */
+  DistFun f;             /**< Function of the feature */
+} DistPiece;
+
+/**
+ * @brief Growable array of #DistEvent, and of the #DistPiece between them
+ * when the caller asks for them, see #distevents_keep_pieces()
  */
 typedef struct
 {
   DistEvent *ev;
   int count;
   int size;
+  DistPiece *pc;         /**< Pieces, or NULL if they are not kept */
+  int npc;               /**< Number of pieces */
+  int pcsize;            /**< Size of the array of pieces */
 } DistEvents;
 
 /* Results of #distwalk_segm() */
@@ -209,7 +235,12 @@ typedef struct
 #define DISTWALK_SOLVE  (-2)  /**< The root isolation failed */
 
 extern void distevents_init(DistEvents *events);
+extern void distevents_keep_pieces(DistEvents *events);
 extern void distevents_free(DistEvents *events);
+extern double distpiece_dist(const DistPiece *p, double t);
+extern void distevents_settle(DistEvents *events, double near,
+  const double *axy, int na, const double *apose0, const double *apose1,
+  const double *bxy, int nb, const double *bpose0, const double *bpose1);
 
 extern double distwalk_ftol(const DistSegm *seg, const DistRefPoly *ra,
   const DistRefPoly *rb);

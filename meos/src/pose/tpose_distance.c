@@ -41,6 +41,7 @@
 #include <meos_internal_geo.h>
 #include "temporal/lifting.h"
 #include "geo/postgis_funcs.h"
+#include "geo/tgeo_distance.h"
 #include "geo/tgeo_spatialfuncs.h"
 #include "pose/pose.h"
 #include "pose/tpose.h"
@@ -134,10 +135,8 @@ nai_tpose_geo(const Temporal *temp, const GSERIALIZED *gs)
   TInstant *resultgeom = nai_tgeo_geo(tpoint, gs, true);
   /* We do not call the function tgeompointinst_tposeinst to avoid
    * roundoff errors. The closest point may be at an exclusive bound. */
-  Datum value;
-  temporal_value_at_timestamptz(temp, resultgeom->t, false, &value);
-  TInstant *result = tinstant_make_free(value, temp->temptype, resultgeom->t);
-  pfree(tpoint); pfree(resultgeom);
+  TInstant *result = nai_value_of(temp, resultgeom);
+  pfree(tpoint);
   return result;
 }
 
@@ -161,10 +160,8 @@ nai_tpose_pose(const Temporal *temp, const Pose *pose)
   TInstant *res = nai_tgeo_geo(tpoint, geom, true);
   /* We do not call the function tgeompointinst_tposeinst to avoid
    * roundoff errors. The closest point may be at an exclusive bound. */
-  Datum value;
-  temporal_value_at_timestamptz(temp, res->t, false, &value);
-  TInstant *result = tinstant_make_free(value, temp->temptype, res->t);
-  pfree(geom); pfree(tpoint); pfree(res);
+  TInstant *result = nai_value_of(temp, res);
+  pfree(geom); pfree(tpoint);
   return result;
 }
 
@@ -189,9 +186,7 @@ nai_tpose_tpose(const Temporal *temp1, const Temporal *temp2)
   TimestampTz t = min->t;
   pfree(dist);
   /* The closest point may be at an exclusive bound. */
-  Datum value;
-  temporal_value_at_timestamptz(temp1, t, false, &value);
-  return tinstant_make_free(value, temp1->temptype, t);
+  return nai_value_at(temp1, t);
 }
 
 /*****************************************************************************
@@ -229,25 +224,25 @@ nad_tpose_geo(const Temporal *temp, const GSERIALIZED *gs)
  * @brief Return the nearest approach distance of a temporal pose and a
  * spatiotemporal box
  * @param[in] temp Temporal pose
- * @param[in] box Spatiotemporal box
+ * @param[in] bbox Spatiotemporal box
  * @csqlfn #NAD_tpose_stbox() #NAD_stbox_tpose()
  * @errval -1.0
  */
 double
-nad_tpose_stbox(const Temporal *temp, const STBox *box)
+nad_tpose_stbox(const Temporal *temp, const STBox *bbox)
 {
   /* Ensure the validity of the arguments */
-  if (! ensure_valid_tpose_stbox(temp, box))
+  if (! ensure_valid_tpose_stbox(temp, bbox))
     return -1.0;
 
   /* Project the temporal value to the timespan of the box */
-  bool hast = MEOS_FLAGS_GET_T(box->flags);
+  bool hast = MEOS_FLAGS_GET_T(bbox->flags);
   Span p, inter;
   Temporal *temp1 = (Temporal *) temp;
   if (hast)
   {
     temporal_set_tstzspan(temp, &p);
-    if (! inter_span_span(&p, &box->period, &inter))
+    if (! inter_span_span(&p, &bbox->period, &inter))
       return DBL_MAX;
     temp1 = temporal_restrict_tstzspan(temp, &inter, REST_AT);
     /* The two spans meet while no value lies inside the intersection, which a
@@ -257,7 +252,7 @@ nad_tpose_stbox(const Temporal *temp, const STBox *box)
   }
 
   GSERIALIZED *traj = tpose_trajectory(temp1);
-  GSERIALIZED *geo = stbox_geo(box);
+  GSERIALIZED *geo = stbox_geo(bbox);
   double result = pose_geo_distance(traj, geo);
   pfree(traj); pfree(geo);
   if (hast)

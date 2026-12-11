@@ -51,6 +51,7 @@
 #include <meos.h>
 #include <meos_internal_geo.h>
 #include "temporal/lifting.h"
+#include "temporal/span.h"
 #include "temporal/tbool_ops.h"
 #include "temporal/temporal_compops.h"
 #include "temporal/tinstant.h"
@@ -416,25 +417,10 @@ tinterrel_tcbufferseq_step_geom(const TSequence *seq, const GSERIALIZED *gs,
   /* If there is no intersection */
   if (! ss)
     return NULL;
-  Datum bool_true = tinter ? BoolGetDatum(true) : BoolGetDatum(false);
-  Datum bool_false = tinter ? BoolGetDatum(false) : BoolGetDatum(true);
-  TSequenceSet *res_true = tsequenceset_from_base_tstzspanset(bool_true,
-    T_TBOOL, ss, STEP);
-  SpanSet *ss_time = tsequence_time(seq);
-  SpanSet *ss_minus = minus_spanset_spanset(ss_time, ss);
-  /* If the result is true for the whole sequence, `ss_minus` is empty */
-  TSequenceSet *result;
-  if (ss_minus)
-  {
-    TSequenceSet *res_false = tsequenceset_from_base_tstzspanset(bool_false,
-      T_TBOOL, ss_minus, STEP);
-    result = tsequenceset_merge(res_true, res_false);
-    pfree(res_true); pfree(ss_minus); pfree(res_false);
-  }
-  else
-    result = res_true;
-  pfree(ss); pfree(ss_time); 
-  return (Temporal *) result;
+  Temporal *result = tbool_value_on_tstzspanset((const Temporal *) seq, ss,
+    tinter);
+  pfree(ss);
+  return result;
 }
 
 /**
@@ -553,25 +539,10 @@ tinterrel_tcbufferseq_linear_geom(const TSequence *seq, const GSERIALIZED *gs,
   /* If there is no intersection */
   if (! ss)
     return NULL;
-  Datum bool_true = tinter ? BoolGetDatum(true) : BoolGetDatum(false);
-  Datum bool_false = tinter ? BoolGetDatum(false) : BoolGetDatum(true);
-  TSequenceSet *res_true = tsequenceset_from_base_tstzspanset(bool_true,
-    T_TBOOL, ss, STEP);
-  SpanSet *ss_time = tsequence_time(seq);
-  SpanSet *ss_minus = minus_spanset_spanset(ss_time, ss);
-  /* If the result is true for the whole sequence set `ss_minus` is empty */
-  TSequenceSet *result;
-  if (ss_minus)
-  {
-    TSequenceSet *res_false = tsequenceset_from_base_tstzspanset(bool_false,
-      T_TBOOL, ss_minus, STEP);
-    result = tsequenceset_merge(res_true, res_false);
-    pfree(res_true); pfree(ss_minus); pfree(res_false);
-  }
-  else
-    result = res_true;
-  pfree(ss); pfree(ss_time); 
-  return (Temporal *) result;
+  Temporal *result = tbool_value_on_tstzspanset((const Temporal *) seq, ss,
+    tinter);
+  pfree(ss);
+  return result;
 }
 
 /**
@@ -738,28 +709,12 @@ static Temporal *
 tinterrel_tcbufferseq_from_spanset(const TSequence *seq, const SpanSet *ss,
   bool tinter)
 {
-  Datum bool_true = tinter ? BoolGetDatum(true) : BoolGetDatum(false);
-  Datum bool_false = tinter ? BoolGetDatum(false) : BoolGetDatum(true);
   /* No intersecting sub-period: the relationship is false over the whole
    * sequence (resp. true for disjoint), matching the traversed-area path */
   if (! ss)
-    return (Temporal *) tsequence_from_base_temp(bool_false, T_TBOOL, seq);
-  TSequenceSet *res_true = tsequenceset_from_base_tstzspanset(bool_true,
-    T_TBOOL, ss, STEP);
-  SpanSet *ss_time = tsequence_time(seq);
-  SpanSet *ss_minus = minus_spanset_spanset(ss_time, ss);
-  TSequenceSet *result;
-  if (ss_minus)
-  {
-    TSequenceSet *res_false = tsequenceset_from_base_tstzspanset(bool_false,
-      T_TBOOL, ss_minus, STEP);
-    result = tsequenceset_merge(res_true, res_false);
-    pfree(res_true); pfree(ss_minus); pfree(res_false);
-  }
-  else
-    result = res_true;
-  pfree(ss_time);
-  return (Temporal *) result;
+    return (Temporal *) tsequence_from_base_temp(BoolGetDatum(! tinter),
+      T_TBOOL, seq);
+  return tbool_value_on_tstzspanset((const Temporal *) seq, ss, tinter);
 }
 
 /**
@@ -847,6 +802,8 @@ tcbufferseq_linear_within_spanset(const TSequence *seq, double dist,
   int maxo = tcbuffer_geo_ctx_nsegs(ctx) + 2;
   double *rlo = palloc(sizeof(double) * maxo);
   double *rhi = palloc(sizeof(double) * maxo);
+  int64 *nlo = palloc(sizeof(int64) * MOTION_EDGE_PERIODS * maxo);
+  int64 *nhi = palloc(sizeof(int64) * MOTION_EDGE_PERIODS * maxo);
   SpanSet *ss = NULL;
   bool lower_inc = seq->period.lower_inc;
   const TInstant *inst1 = TSEQUENCE_INST_N(seq, 0);
@@ -854,13 +811,26 @@ tcbufferseq_linear_within_spanset(const TSequence *seq, double dist,
   {
     const TInstant *inst2 = TSEQUENCE_INST_N(seq, i);
     bool upper_inc = seq->period.upper_inc;
-    double dur = (double) (inst2->t - inst1->t);
-    int nr = tcbufferseg_within_ctx(DatumGetCbufferP(tinstant_value_p(inst1)),
-      DatumGetCbufferP(tinstant_value_p(inst2)), dist, ctx, rlo, rhi, maxo);
+    const Cbuffer *cb1 = DatumGetCbufferP(tinstant_value_p(inst1));
+    const Cbuffer *cb2 = DatumGetCbufferP(tinstant_value_p(inst2));
+    /* The exact engine dates the periods in whole microseconds; a geometry
+     * it does not answer, faces that overlap, takes the roots */
+    int64 D = inst2->t - inst1->t;
+    int nr = tcbufferseg_within_exact_ctx(cb1, cb2, dist, ctx, D, nlo, nhi);
+    if (nr < 0)
+    {
+      double dur = (double) D;
+      nr = tcbufferseg_within_ctx(cb1, cb2, dist, ctx, rlo, rhi, maxo);
+      for (int j = 0; j < nr; j++)
+      {
+        nlo[j] = llround(rlo[j] * dur);
+        nhi[j] = llround(rhi[j] * dur);
+      }
+    }
     for (int j = 0; j < nr; j++)
     {
-      TimestampTz mint = inst1->t + (TimestampTz) llround(rlo[j] * dur);
-      TimestampTz maxt = inst1->t + (TimestampTz) llround(rhi[j] * dur);
+      TimestampTz mint = inst1->t + (TimestampTz) nlo[j];
+      TimestampTz maxt = inst1->t + (TimestampTz) nhi[j];
       if (mint < inst1->t) mint = inst1->t;
       if (maxt > inst2->t) maxt = inst2->t;
       bool lower_inc1 = (mint == inst1->t) ? lower_inc : true;
@@ -881,7 +851,7 @@ tcbufferseq_linear_within_spanset(const TSequence *seq, double dist,
     }
     inst1 = inst2;
   }
-  pfree(rlo); pfree(rhi);
+  pfree(rlo); pfree(rhi); pfree(nlo); pfree(nhi);
   return ss;
 }
 
@@ -1339,6 +1309,25 @@ tcontains_tcbuffer_cbuffer(const Temporal *temp, const Cbuffer *cb)
 }
 
 /**
+ * @brief Return true if a sequence takes the value of an instant in its period
+ * @details The instant is the one at @p i. A linear or step sequence takes
+ * the value of its last instant only where the period includes it. A linear
+ * sequence takes that of its first instant only where the period includes it,
+ * and a step sequence over the stretch up to the next instant, whichever bound
+ * the period has, as #tcbufferseq_contains_spanset states its periods. The
+ * instants of a single instant and of a discrete sequence are all read
+ */
+static inline bool
+tcbufferseq_inst_held(const TSequence *seq, int i)
+{
+  if (seq->count == 1 || MEOS_FLAGS_DISCRETE_INTERP(seq->flags))
+    return true;
+  return (i > 0 || ! MEOS_FLAGS_LINEAR_INTERP(seq->flags) ||
+      seq->period.lower_inc) &&
+    (i < seq->count - 1 || seq->period.upper_inc);
+}
+
+/**
  * @brief Return a temporal Boolean that states whether a temporal circular
  * buffer contains or covers another one
  * @details The relation is contains when @p strict is true and covers
@@ -1673,23 +1662,43 @@ tintersects_tcbuffer_tcbuffer(const Temporal *temp1, const Temporal *temp2)
  *****************************************************************************/
 
 /**
- * @brief Union the degenerate instant span [t, t] into @p ss (a contact instant)
+ * @brief Union into a spanset a span of timestamps
+ */
+static SpanSet *
+tcbuffer_union_span(SpanSet *ss, TimestampTz lower, TimestampTz upper,
+  bool lower_inc, bool upper_inc)
+{
+  Span sp;
+  span_set(TimestampTzGetDatum(lower), TimestampTzGetDatum(upper), lower_inc,
+    upper_inc, T_TIMESTAMPTZ, T_TSTZSPAN, &sp);
+  if (! ss)
+    return span_to_spanset(&sp);
+  SpanSet *res = union_spanset_span(ss, &sp);
+  pfree(ss);
+  return res;
+}
+
+/**
+ * @brief Union into a spanset a span of timestamps holding a whole microsecond
+ * @details Bounds holding none (#tstz_bounds_whole_us) leave the spanset as it
+ * is
+ */
+static SpanSet *
+tcbuffer_union_span_us(SpanSet *ss, TimestampTz lower, TimestampTz upper,
+  bool lower_inc, bool upper_inc)
+{
+  if (! tstz_bounds_whole_us(lower, upper, lower_inc, upper_inc, NULL, NULL))
+    return ss;
+  return tcbuffer_union_span(ss, lower, upper, lower_inc, upper_inc);
+}
+
+/**
+ * @brief Union the degenerate span [t, t] of a contact instant into a spanset
  */
 static SpanSet *
 tcbuffer_touch_union_instant(SpanSet *ss, TimestampTz t)
 {
-  Span *sp = span_make(TimestampTzGetDatum(t), TimestampTzGetDatum(t), true,
-    true, T_TIMESTAMPTZ);
-  SpanSet *res;
-  if (! ss)
-    res = span_to_spanset(sp);
-  else
-  {
-    res = union_spanset_span(ss, sp);
-    pfree(ss);
-  }
-  pfree(sp);
-  return res;
+  return tcbuffer_union_span(ss, t, t, true, true);
 }
 
 /**
@@ -1979,26 +1988,24 @@ tcbufferseq_contains_spanset(const TSequence *seq, const void *ctx, bool strict)
   SpanSet *ss = NULL;
   if (MEOS_FLAGS_GET_INTERP(seq->flags) == STEP)
   {
-    bool lower_inc = seq->period.lower_inc;
+    /* The value of an instant holds from it up to the next instant, which
+     * carries its own value, and that of the last one only at it, where the
+     * period includes it (#tcbufferseq_inst_held) */
     for (int i = 0; i < seq->count; i++)
     {
       const TInstant *inst = TSEQUENCE_INST_N(seq, i);
-      if (! tcbuffer_disc_contains_ctx(
-          DatumGetCbufferP(tinstant_value_p(inst)), ctx, strict))
+      if (! tcbufferseq_inst_held(seq, i) ||
+          ! tcbuffer_disc_contains_ctx(
+            DatumGetCbufferP(tinstant_value_p(inst)), ctx, strict))
         continue;
-      const TInstant *next = (i < seq->count - 1) ?
-        TSEQUENCE_INST_N(seq, i + 1) : inst;
-      bool upper_inc = (i == seq->count - 1) ? false : seq->period.upper_inc;
-      TimestampTz mint = inst->t, maxt = next->t;
-      if (mint == maxt)
+      if (i == seq->count - 1)
       {
-        if (i == 0 ? lower_inc : true)
-          ss = tcbuffer_touch_union_instant(ss, mint);
+        ss = tcbuffer_touch_union_instant(ss, inst->t);
         continue;
       }
-      bool lower_inc1 = (i == 0) ? lower_inc : true;
-      Span *sp = span_make(TimestampTzGetDatum(mint), TimestampTzGetDatum(maxt),
-        lower_inc1, upper_inc, T_TIMESTAMPTZ);
+      Span *sp = span_make(TimestampTzGetDatum(inst->t),
+        TimestampTzGetDatum(TSEQUENCE_INST_N(seq, i + 1)->t),
+        i > 0 || seq->period.lower_inc, false, T_TIMESTAMPTZ);
       if (! ss)
         ss = span_to_spanset(sp);
       else
@@ -2033,6 +2040,22 @@ tcbufferseq_contains_spanset(const TSequence *seq, const void *ctx, bool strict)
     /* A segment clear of the box of the geometry is never in it */
     if (tcbufferseg_clear_of_box_ctx(cb1, cb2, ctx))
     {
+      inst1 = inst2;
+      continue;
+    }
+    /* Against a disc the period holds exactly the whole microseconds at which
+     * the relation holds, the ends of the segment included
+     * (#tcbuffer_disc_seg_period) */
+    int64 n1, n2, D = inst2->t - inst1->t;
+    int np = tcbuffer_disc_seg_period(cb1, cb2, ctx, strict, D, &n1, &n2);
+    if (np >= 0)
+    {
+      if (np > 0)
+      {
+        bool li = n1 > 0 || i > 1 || seq->period.lower_inc;
+        bool ui = n2 < D || i < seq->count - 1 || seq->period.upper_inc;
+        ss = tcbuffer_union_span_us(ss, inst1->t + n1, inst1->t + n2, li, ui);
+      }
       inst1 = inst2;
       continue;
     }
@@ -2323,56 +2346,66 @@ eatouches_tcbuffer_geo_native(const Temporal *temp, const GSERIALIZED *gs,
 /*****************************************************************************
  * Ever/always contains and covers
  *
- * eContains/aContains (and the covers variants) derive from the same
- * interior/clearance test as the temporal contains Boolean, so they are exactly
- * consistent with ever/always(tContains). eContains scans the instants and the
- * per-segment sub-intervals with early exit on the first that holds; aContains
- * tests whether the holding sub-periods cover the whole definition time.
+ * eContains/aContains (and the covers variants) ask whether the relation
+ * holds at some or at every instant, over continuous time: the instants a
+ * sequence holds are read as instants and the stretches between them as
+ * stretches, whether or not they hold a whole microsecond, which the temporal
+ * contains Boolean states. Against a disc each segment of a linear sequence
+ * is read exactly; against a geometry it is read between the boundary roots
+ * computed in doubles, and always asks whether the sub-periods of the
+ * temporal form cover the period of the sequence.
  *****************************************************************************/
 
 /**
  * @brief Return true if the geometry ever contains (@p strict) or covers a
  * temporal circular buffer sequence
- * @details The function scans the instants and (for linear interpolation) the
- * per-segment sub-intervals with early exit.
+ * @details The relationship ever holds when it holds at some instant of the
+ * sequence, decided over continuous time: the instants of a single instant
+ * or of a discrete or step sequence that it holds (#tcbufferseq_inst_held),
+ * read in order up to the first one at which it holds, and otherwise some
+ * instant strictly inside a segment of a linear sequence. Against a disc
+ * (@p disc) each segment is read strictly inside, exactly
+ * (#tcbuffer_disc_seg_inside). Against a geometry the relationship is read
+ * between the roots of its boundary (#tcbufferseg_boundary_roots), which
+ * MEOS computes in doubles.
  */
 static bool
 tcbufferseq_ever_contains_native(const TSequence *seq, const void *ctx,
-  bool strict)
+  bool strict, bool disc)
 {
-  bool linear = MEOS_FLAGS_LINEAR_INTERP(seq->flags);
   for (int i = 0; i < seq->count; i++)
-  {
-    /* For linear interpolation a boundary instant excluded by the period
-     * inclusivity is not part of the value; for step it governs a sub-period,
-     * so it is always considered. This keeps the scan consistent with the
-     * temporal contains Boolean the spanset builder produces. */
-    if (linear && i == 0 && ! seq->period.lower_inc)
-      continue;
-    if (linear && i == seq->count - 1 && ! seq->period.upper_inc)
-      continue;
-    if (tcbuffer_disc_contains_ctx(
-        DatumGetCbufferP(tinstant_value_p(TSEQUENCE_INST_N(seq, i))), ctx,
-        strict))
+    if (tcbufferseq_inst_held(seq, i) &&
+        tcbuffer_disc_contains_ctx(
+          DatumGetCbufferP(tinstant_value_p(TSEQUENCE_INST_N(seq, i))), ctx,
+          strict))
       return true;
-  }
-  if (seq->count == 1 || ! linear)
+  if (seq->count == 1 || ! MEOS_FLAGS_LINEAR_INTERP(seq->flags))
     return false;
+  if (disc)
+  {
+    for (int i = 1; i < seq->count; i++)
+      if (tcbuffer_disc_seg_inside(
+            DatumGetCbufferP(tinstant_value_p(TSEQUENCE_INST_N(seq, i - 1))),
+            DatumGetCbufferP(tinstant_value_p(TSEQUENCE_INST_N(seq, i))), ctx,
+            strict, true))
+        return true;
+    return false;
+  }
+  /* Against a geometry the relationship is constant between the roots of the
+   * boundary, so it is read at the middle of each piece of a segment between
+   * them and at each root strictly inside */
   int maxo = tcbuffer_geo_ctx_nsegs(ctx) + 2;
   double *rt = palloc(sizeof(double) * maxo);
-  const TInstant *inst1 = TSEQUENCE_INST_N(seq, 0);
   bool found = false;
   for (int i = 1; i < seq->count && ! found; i++)
   {
-    const TInstant *inst2 = TSEQUENCE_INST_N(seq, i);
-    const Cbuffer *cb1 = DatumGetCbufferP(tinstant_value_p(inst1));
-    const Cbuffer *cb2 = DatumGetCbufferP(tinstant_value_p(inst2));
+    const Cbuffer *cb1 = DatumGetCbufferP(
+      tinstant_value_p(TSEQUENCE_INST_N(seq, i - 1)));
+    const Cbuffer *cb2 = DatumGetCbufferP(
+      tinstant_value_p(TSEQUENCE_INST_N(seq, i)));
     /* A segment clear of the box of the geometry is never in it */
     if (tcbufferseg_clear_of_box_ctx(cb1, cb2, ctx))
-    {
-      inst1 = inst2;
       continue;
-    }
     int nr = tcbufferseg_boundary_roots(cb1, cb2, ctx, rt, maxo);
     for (int a = 1; a < nr; a++)
     {
@@ -2391,22 +2424,17 @@ tcbufferseq_ever_contains_native(const TSequence *seq, const void *ctx,
       {
         Cbuffer *cbm = cbuffersegm_interpolate(cb1, cb2,
           (long double) (0.5 * (prev + hi)));
-        if (tcbuffer_disc_contains_ctx(cbm, ctx, strict))
-          found = true;
+        found = tcbuffer_disc_contains_ctx(cbm, ctx, strict);
         pfree(cbm);
       }
-      /* An interior root instant (sg = 0) contributes for covers, where a disk
-       * tangent to the boundary from inside is an isolated holding instant */
-      if (j < nr && rt[j] > 0.0 && rt[j] < 1.0)
+      if (! found && j < nr && rt[j] > 0.0 && rt[j] < 1.0)
       {
         Cbuffer *cbr = cbuffersegm_interpolate(cb1, cb2, (long double) rt[j]);
-        if (tcbuffer_disc_contains_ctx(cbr, ctx, strict))
-          found = true;
+        found = tcbuffer_disc_contains_ctx(cbr, ctx, strict);
         pfree(cbr);
       }
       prev = hi;
     }
-    inst1 = inst2;
   }
   pfree(rt);
   return found;
@@ -2416,21 +2444,55 @@ tcbufferseq_ever_contains_native(const TSequence *seq, const void *ctx,
  * @brief Return true if the geometry always contains or covers a temporal
  * circular buffer sequence
  * @details The geometry contains the sequence when @p strict is true and
- * covers it otherwise. The relationship always holds when the holding
- * sub-periods cover the whole sequence period.
+ * covers it otherwise. The relationship always holds when it holds at every
+ * instant of the sequence, decided over continuous time. It holds over a
+ * single instant or a discrete sequence where it holds at each instant. Over
+ * a step sequence, and over a linear one against a geometry, the
+ * sub-periods during which it holds (#tcbufferseq_contains_spanset) cover
+ * the sequence period, their bounds against a geometry computed in doubles.
+ * Over a linear sequence against a disc (@p disc) it fails where it fails at
+ * an instant the period holds, each one exact sign. Otherwise it holds over a
+ * segment strictly inside where it covers at both its ends, the gap being
+ * convex, so over a linear sequence where it holds at every instant, the
+ * excluded bounds included; a segment ending at an excluded bound at which it
+ * fails is read strictly inside, exactly (#tcbuffer_disc_seg_inside).
  */
 static bool
 tcbufferseq_always_contains_native(const TSequence *seq, const void *ctx,
-  bool strict)
+  bool strict, bool disc)
 {
-  if (seq->count == 1 || MEOS_FLAGS_GET_INTERP(seq->flags) == DISCRETE)
+  bool linear = MEOS_FLAGS_LINEAR_INTERP(seq->flags);
+  if (seq->count == 1 || MEOS_FLAGS_GET_INTERP(seq->flags) == DISCRETE ||
+      (linear && disc))
   {
+    bool first = true, last = true;
     for (int i = 0; i < seq->count; i++)
+    {
       if (! tcbuffer_disc_contains_ctx(
           DatumGetCbufferP(tinstant_value_p(TSEQUENCE_INST_N(seq, i))), ctx,
           strict))
-        return false;
-    return true;
+      {
+        if (tcbufferseq_inst_held(seq, i))
+          return false;
+        if (i == 0)
+          first = false;
+        else
+          last = false;
+      }
+    }
+    if (! linear)
+      return true;
+    /* A bound the period excludes, at which the relationship fails, leaves
+     * the segment it ends to be read strictly inside */
+    int n = seq->count;
+    return (first || tcbuffer_disc_seg_inside(
+        DatumGetCbufferP(tinstant_value_p(TSEQUENCE_INST_N(seq, 0))),
+        DatumGetCbufferP(tinstant_value_p(TSEQUENCE_INST_N(seq, 1))), ctx,
+        strict, false)) &&
+      (last || tcbuffer_disc_seg_inside(
+        DatumGetCbufferP(tinstant_value_p(TSEQUENCE_INST_N(seq, n - 2))),
+        DatumGetCbufferP(tinstant_value_p(TSEQUENCE_INST_N(seq, n - 1))), ctx,
+        strict, false));
   }
   SpanSet *ss = tcbufferseq_contains_spanset(seq, ctx, strict);
   bool covered = (ss != NULL) && contains_spanset_span(ss, &seq->period);
@@ -2440,25 +2502,16 @@ tcbufferseq_always_contains_native(const TSequence *seq, const void *ctx,
 }
 
 /**
- * @ingroup meos_internal_cbuffer_rel_ever
- * @brief Return 1 if a geometry ever/always contains (@p strict) or covers a
- * temporal circular buffer, 0 if not, and -1 for a geometry that has no edge
- * decomposition (the caller then uses the traversed-area path)
- * @param[in] temp Temporal circular buffer
- * @param[in] gs Geometry
- * @param[in] ever True for the ever semantics, false for the always semantics
- * @param[in] strict True for contains, false for covers
- */
-/**
  * @brief Return 1 if a context ever/always contains or covers a temporal
  * circular buffer, 0 if not
  * @details The choice between contains and covers is given by @p strict. The
- * function scans the instants and per-segment sub-intervals; the context
- * abstracts either a geometry boundary or a static disc.
+ * context abstracts either a geometry boundary or a static disc (@p disc);
+ * each sequence is read by #tcbufferseq_ever_contains_native or
+ * #tcbufferseq_always_contains_native.
  */
 static int
 eacontains_tcbuffer_ctx_native(const Temporal *temp, const void *ctx,
-  bool ever, bool strict)
+  bool ever, bool strict, bool disc)
 {
   int result;
   assert(temptype_subtype(temp->subtype));
@@ -2468,8 +2521,9 @@ eacontains_tcbuffer_ctx_native(const Temporal *temp, const void *ctx,
       1 : 0;
   else if (temp->subtype == TSEQUENCE)
     result = (ever ?
-      tcbufferseq_ever_contains_native((TSequence *) temp, ctx, strict) :
-      tcbufferseq_always_contains_native((TSequence *) temp, ctx, strict)) ?
+      tcbufferseq_ever_contains_native((TSequence *) temp, ctx, strict, disc) :
+      tcbufferseq_always_contains_native((TSequence *) temp, ctx, strict,
+        disc)) ?
       1 : 0;
   else /* TSEQUENCESET */
   {
@@ -2479,9 +2533,9 @@ eacontains_tcbuffer_ctx_native(const Temporal *temp, const void *ctx,
     {
       bool r = ever ?
         tcbufferseq_ever_contains_native(TSEQUENCESET_SEQ_N(ss, i), ctx,
-          strict) :
+          strict, disc) :
         tcbufferseq_always_contains_native(TSEQUENCESET_SEQ_N(ss, i), ctx,
-          strict);
+          strict, disc);
       if (ever && r) { result = 1; break; }
       if (! ever && ! r) { result = 0; break; }
     }
@@ -2552,6 +2606,16 @@ tcbuffer_disk_may_fit_box(const Temporal *temp, double bxmin, double bymin,
   return false;
 }
 
+/**
+ * @ingroup meos_internal_cbuffer_rel_ever
+ * @brief Return 1 if a geometry ever/always contains (@p strict) or covers a
+ * temporal circular buffer, 0 if not, and -1 for a geometry that has no edge
+ * decomposition (the caller then uses the traversed-area path)
+ * @param[in] temp Temporal circular buffer
+ * @param[in] gs Geometry
+ * @param[in] ever True for the ever semantics, false for the always semantics
+ * @param[in] strict True for contains, false for covers
+ */
 int
 eacontains_tcbuffer_geo_native(const Temporal *temp, const GSERIALIZED *gs,
   bool ever, bool strict)
@@ -2584,7 +2648,7 @@ eacontains_tcbuffer_geo_native(const Temporal *temp, const GSERIALIZED *gs,
   void *ctx = tcbuffer_geo_ctx_make(gs, true);
   if (! ctx)
     return -1;
-  int result = eacontains_tcbuffer_ctx_native(temp, ctx, ever, strict);
+  int result = eacontains_tcbuffer_ctx_native(temp, ctx, ever, strict, false);
   tcbuffer_geo_ctx_free(ctx);
   return result;
 }
@@ -2615,7 +2679,7 @@ eacontains_tcbuffer_cbuffer_native(const Temporal *temp, const Cbuffer *cb,
     return 0;
 
   void *ctx = tcbuffer_disc_ctx_make(cb, container_is_temporal);
-  int result = eacontains_tcbuffer_ctx_native(temp, ctx, ever, strict);
+  int result = eacontains_tcbuffer_ctx_native(temp, ctx, ever, strict, true);
   tcbuffer_disc_ctx_free(ctx);
   return result;
 }

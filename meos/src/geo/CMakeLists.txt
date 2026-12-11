@@ -31,9 +31,11 @@ set(GEO_SOURCES
   geo_arrange.c
   geo_buffer.c
   geo_cluster.c
+  geo_dyadic.c
   geo_funcs.c
   geo_lwgeom_none.c
   geo_round.c
+  geo_trig.c
   geoset.c
   postgis_funcs.c
   stbox.c
@@ -56,12 +58,17 @@ set(GEO_SOURCES
   tspatial_spgist.c
   tspatial_tempspatialrels.c
   tspatial_srid.c
+  tspatial_transform_cache.c
 )
 
 if(MEOS)
   list(APPEND GEO_SOURCES
   tspatial_transform_meos.c
   # tspatial_rtree.c
+)
+else()
+  list(APPEND GEO_SOURCES
+  tspatial_transform.c
 )
 endif()
 

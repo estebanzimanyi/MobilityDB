@@ -1,0 +1,1216 @@
+-- Oriented envelope and convex hull
+-- Both are placed on the vertices of a geometry whose every edge is a segment,
+-- which for such a geometry are the whole of it
+-------------------------------------------------------------------------------
+
+-- The envelope of a point is that point, of two points the segment they span
+SELECT ST_AsText(round(orientedEnvelope(geometry 'Point(1 2)'), 6));
+SELECT ST_AsText(round(orientedEnvelope(geometry 'Linestring(0 0,10 0)'), 6));
+
+-- A rectangle is its own envelope, whatever angle it is written at
+SELECT ST_AsText(round(orientedEnvelope(geometry 'Polygon((0 0,10 0,10 5,0 5,0 0))'), 6));
+SELECT ST_AsText(round(orientedEnvelope(geometry 'Polygon((0 0,3 4,-1 7,-4 3,0 0))'), 6));
+
+-- An arc reaches past the points that define it, and is enclosed by reading
+-- how far its circle reaches in each direction. The envelope of a circle of
+-- radius 2 is the square of side 4 about it, of area 16; a rectangle placed on
+-- the points of that circle has area 8 and leaves a third of it outside
+SELECT ST_AsText(orientedEnvelope(geometry 'Curvepolygon(Circularstring(0 0,2 2,4 0,2 -2,0 0))'));
+SELECT round(ST_Area(orientedEnvelope(geometry 'Curvepolygon(Circularstring(0 0,2 2,4 0,2 -2,0 0))'))::numeric, 6);
+
+-- The hull of a point is that point, and of collinear points their segment
+SELECT ST_AsText(round(convexHull(geometry 'Point(1 2)'), 6));
+SELECT ST_AsText(round(convexHull(geometry 'Multipoint(0 0,1 1,2 2)'), 6));
+
+-- A point off the line of two others by less than the rounding of their cross
+-- product in doubles is a vertex of their hull
+SELECT GeometryType(convexHull(geometry
+  'Multipoint(0.5 0.5,12.000000000000036 12.000000000000037,24 24)'));
+
+-- A point inside the hull of the others does not reach its boundary
+SELECT ST_AsText(round(convexHull(geometry 'Multipoint(0 0,10 0,10 10,0 10,5 5)'), 6));
+
+-- The hull of a concave polygon closes over the notch
+SELECT ST_AsText(round(convexHull(geometry 'Polygon((0 0,10 0,10 10,5 5,0 10,0 0))'), 6));
+
+-- The hull of a geometry carrying an arc carries that arc, where a hull placed
+-- on the three points defining a semicircular arc leaves the whole arc outside
+SELECT ST_AsText(convexHull(geometry 'Circularstring(0 0,2 2,4 0)'));
+SELECT ST_AsText(convexHull(geometry 'Curvepolygon(Circularstring(0 0,2 2,4 0,2 -2,0 0))'));
+-- An arc bulging into the rectangle its ends close reaches past no point, so
+-- the hull is that rectangle
+SELECT ST_AsText(convexHull(geometry 'Curvepolygon(Compoundcurve(Circularstring(0 0,1 1,2 0),(2 0,2 10,0 10,0 0)))'));
+-- The two vertices of a degenerate hull keep the order of the geometry, an
+-- arc whose points are collinear as a line does
+SELECT ST_AsText(convexHull(geometry 'Circularstring(2 0,1 0,0 0)'));
+-- A nearly straight arc turns the way its three points do, which their
+-- coordinates decide exactly: its hull is the arc and its chord
+SELECT ST_AsText(round(convexHull(geometry 'Circularstring('
+  '0.918269344974626 -0.03255093347490989,'
+  '1.5722791133724234 -0.5984970332108608,'
+  '5.161357645272159 -3.7042992626650353)'), 6));
+
+-- Two arcs are joined by their outer common tangent, which touches the
+-- circles of radii 1 and 2 eleven apart at (1 - 1/11, sqrt(120)/11) and
+-- (12 - 2/11, 2 sqrt(120)/11)
+SELECT ST_AsText(round(convexHull(geometry
+  'Multicurve(Circularstring(0 0,1 1,2 0),Circularstring(10 0,12 2,14 0))'),
+  6));
+
+-- A circle given in five arcs, whose circles lie a rounding apart, is the
+-- hull of itself
+SELECT GeometryType(h), ST_AsText(h) LIKE '%NaN%'
+FROM (SELECT convexHull(geometry 'Curvepolygon(Circularstring('
+  '66.56284822756567 -78.56850234445656,63.22639155760828 -68.29994457883014,'
+  '54.491434593668544 -61.953626864231325,43.69443400570384 -61.95362686423132,'
+  '34.9594770417641 -68.29994457883012,31.62302037180671 -78.56850234445656,'
+  '34.9594770417641 -88.83706011008299,43.69443400570384 -95.1833778246818,'
+  '54.49143459366854 -95.1833778246818,63.22639155760828 -88.837060110083,'
+  '66.56284822756567 -78.56850234445656))') AS h) t;
+
+-------------------------------------------------------------------------------
+-- Simple geometries
+-- A geometry is simple when it has no point at which it crosses or touches
+-- itself, which is read from the segments the geometry is made of
+-------------------------------------------------------------------------------
+
+-- A point is always simple, a multipoint is simple when it repeats no point
+SELECT isSimple(geometry 'Point(1 2)');
+SELECT isSimple(geometry 'Multipoint(0 0,1 1)');
+SELECT isSimple(geometry 'Multipoint(0 0,1 1,0 0)');
+
+-- A line that crosses itself is not simple, one that only closes is
+SELECT isSimple(geometry 'Linestring(0 0,10 10,10 0,0 10)');
+SELECT isSimple(geometry 'Linestring(0 0,10 0,10 10,0 0)');
+
+-- Two lines of a multiline may meet at a point that ends both, not elsewhere
+SELECT isSimple(geometry 'Multilinestring((0 0,10 0),(10 0,10 10))');
+SELECT isSimple(geometry 'Multilinestring((0 0,10 0),(5 -5,5 5))');
+
+-- An areal geometry is simple when each of its rings is
+SELECT isSimple(geometry 'Polygon((0 0,10 0,10 10,0 10,0 0))');
+SELECT isSimple(geometry 'Polygon((0 0,10 10,10 0,0 10,0 0))');
+SELECT isSimple(geometry 'Polygon((0 0,10 0,10 10,0 10,0 0),(2 2,4 2,4 4,2 4,2 2))');
+
+-- A collection is simple when each of its components is
+SELECT isSimple(geometry 'Geometrycollection(Point(0 0),Linestring(1 1,2 2))');
+SELECT isSimple(geometry 'Geometrycollection(Point(0 0),Linestring(0 0,10 10,10 0,0 10))');
+
+-- An arc meets itself along an arc rather than at a point, and a geometry
+-- carrying one is answered natively, as PostGIS answers it
+SELECT isSimple(geometry 'Circularstring(0 0,2 2,4 0)') =
+  ST_IsSimple(geometry 'Circularstring(0 0,2 2,4 0)');
+SELECT isSimple(geometry 'Curvepolygon(Circularstring(0 0,2 2,4 0,2 -2,0 0))') =
+  ST_IsSimple(geometry 'Curvepolygon(Circularstring(0 0,2 2,4 0,2 -2,0 0))');
+
+-------------------------------------------------------------------------------
+-- buffer
+-- A buffer is bounded by the offsets of the geometry and by the joins and caps
+-- between them, and a circular arc is kept as an arc rather than sampled
+-------------------------------------------------------------------------------
+
+-- The buffer of a point is a disk, of a negative or zero distance nothing
+SELECT ST_AsText(round(buffer(geometry 'Point(0 0)', 1), 6));
+SELECT ST_AsText(round(buffer(geometry 'Point(0 0)', 0), 6));
+SELECT ST_AsText(round(buffer(geometry 'Point(0 0)', -1), 6));
+-- The buffer of a multipoint is the union of the disks about its points: two
+-- overlapping disks are one surface, a point repeating another adds nothing
+SELECT ST_AsText(round(buffer(geometry 'Multipoint(0 0,1 0)', 1), 6));
+SELECT ST_AsText(round(buffer(geometry 'Multipoint(0 0,1 0,0 0)', 1), 6));
+SELECT contains(buffer(geometry 'Multipoint(0 0,1 0)', 1), geometry 'Point(0.5 0.86)') AS lens,
+  contains(buffer(geometry 'Multipoint(0 0,1 0)', 1), geometry 'Point(0.5 0.87)') AS past;
+
+-- The two offsets of a line, closed by a cap at each end: a half disc about
+-- each end, nothing past it, or a square stretching the line by the distance
+SELECT ST_AsText(round(buffer(geometry 'Linestring(0 0,10 0)', 1), 6));
+SELECT ST_AsText(round(buffer(geometry 'Linestring(0 0,10 0)', 1, 'endcap=flat'), 6));
+SELECT ST_AsText(round(buffer(geometry 'Linestring(0 0,10 0)', 1, 'endcap=square'), 6));
+-- A line turning back on itself keeps the disc about its turn and one ring,
+-- whatever its cap
+SELECT ST_AsText(round(buffer(geometry 'Linestring(0 0,10 0,0 0.5)', 1, 'endcap=flat'), 6));
+SELECT ST_AsText(round(buffer(geometry 'Linestring(0 0,10 0,0 0.5)', 1, 'endcap=square'), 6));
+-- Past the end of the line under a flat cap, a point within the distance of
+-- the vertex before it lies in the buffer
+SELECT contains(buffer(geometry 'Linestring(10 10,3 5,3 6)', 1.5, 'endcap=flat'),
+  geometry 'Point(3.66 6.24)');
+
+-- A line from far away to a unit square holds, within half the root of two, a
+-- point at half that distance from its long edge, and not one a thousand times
+-- as far
+SELECT contains(b, ST_Point(2 ^ 39, 2 ^ 39)) AS near,
+  contains(b, ST_Point(2 ^ 39, 2 ^ 39 + 1024)) AS far
+FROM (SELECT buffer(ST_MakeLine(ARRAY[ST_Point(2 ^ 40, 2 ^ 40), ST_Point(1, 0),
+  ST_Point(1, 1), ST_Point(0, 1)]), sqrt(0.5)) AS b) AS t;
+-- From further away the distance falls below the rounding of the
+-- coordinates, no ring written in doubles holds the line, and the buffer is
+-- declined
+SELECT buffer(ST_MakeLine(ARRAY[ST_Point(2 ^ 60, 2 ^ 60), ST_Point(1, 0),
+  ST_Point(1, 1), ST_Point(0, 1)]), sqrt(0.5));
+-- A vessel moored in place: written in doubles, two neighbouring arcs of its
+-- buffer cross again beside the vertex they share, so no ring written in
+-- doubles keeps the shape of the buffer, and it is declined
+SELECT buffer(geometry 'Linestring(12.272387 57.059013,12.272383 57.059013,
+  12.272383 57.059020,12.272385 57.059018,12.272387 57.059015,
+  12.272387 57.059007,12.272385 57.059010,12.272385 57.059012)',
+  4.9999999873762135e-07);
+
+-- The outer side of a turn is filled by the join the style names
+SELECT ST_AsText(round(buffer(geometry 'Linestring(0 0,10 0,10 10)', 1, 'join=bevel'), 6));
+SELECT ST_AsText(round(buffer(geometry 'Linestring(0 0,10 0,10 10)', 1, 'join=mitre'), 6));
+-- A join or an end cap the parameters do not name is refused
+SELECT buffer(geometry 'Linestring(0 0,10 0,10 10)', 1, 'join=pointy');
+SELECT buffer(geometry 'Linestring(0 0,10 0,10 10)', 1, 'endcap=pointy');
+
+-- A polygon grows outwards and its holes inwards
+SELECT ST_AsText(round(buffer(geometry 'Polygon((0 0,10 0,10 10,0 10,0 0))', 1, 'join=mitre'), 6));
+SELECT ST_AsText(round(buffer(geometry 'Polygon((0 0,10 0,10 10,0 10,0 0))', -1, 'join=mitre'), 6));
+
+-- A hole narrower than twice the distance closes, one exactly that wide
+-- shrinks to a point and closes too, a wider one survives
+SELECT h, round(ST_Area(buffer(ST_MakePolygon(
+    ST_MakeLine(ARRAY[ST_Point(6400000, 6400000), ST_Point(6400010, 6400000),
+      ST_Point(6400010, 6400010), ST_Point(6400000, 6400010), ST_Point(6400000, 6400000)]),
+    ARRAY[ST_MakeLine(ARRAY[ST_Point(6400005 - h, 6400005 - h), ST_Point(6400005 - h, 6400005 + h),
+      ST_Point(6400005 + h, 6400005 + h), ST_Point(6400005 + h, 6400005 - h),
+      ST_Point(6400005 - h, 6400005 - h)])]), 0.001))::numeric, 6)
+FROM unnest(ARRAY[0.0005, 0.001, 0.002]) AS h;
+
+-- Round joins: the buffer of a square, and of one whose hole as wide as twice
+-- the distance shrinks to a point, are of area 140 + pi, read on their arcs
+SELECT round(area(buffer(geometry 'Polygon((0 0,10 0,10 10,0 10,0 0))', 1))::numeric, 6);
+SELECT round(area(buffer(geometry
+  'Polygon((0 0,10 0,10 10,0 10,0 0),(4 4,4 6,6 6,6 4,4 4))', 1))::numeric, 6);
+
+-- A hole grown by the distance reaches past the exterior contracted by it,
+-- and the erosion keeps the four corners the exterior holds beyond the
+-- distance of the hole: one lies two and a tenth from the exterior and from
+-- the hole's corner further than two, the other within two of the hole
+SELECT ST_NumGeometries(buffer(geometry 'Polygon((0 0,10 0,10 10,0 10,0 0),
+  (3.75 3.75,3.75 6.25,6.25 6.25,6.25 3.75,3.75 3.75))', -2)) AS surfaces;
+SELECT contains(buffer(geometry 'Polygon((0 0,10 0,10 10,0 10,0 0),
+  (3.75 3.75,3.75 6.25,6.25 6.25,6.25 3.75,3.75 3.75))', -2),
+  ST_Point(2.1, 2.1)) AS corner;
+SELECT contains(buffer(geometry 'Polygon((0 0,10 0,10 10,0 10,0 0),
+  (3.75 3.75,3.75 6.25,6.25 6.25,6.25 3.75,3.75 3.75))', -2),
+  ST_Point(2.1, 5)) AS side;
+
+-- A circular string keeps its arcs, and so does the buffer of one
+SELECT ST_AsText(round(buffer(geometry 'Circularstring(0 0,2 2,4 0)', 1), 6));
+SELECT ST_AsText(round(buffer(geometry 'Curvepolygon(Circularstring(0 0,2 2,4 0,2 -2,0 0))', 1), 6));
+-- A disc with a circular hole the distance covers whole: the point in the
+-- hole lies within the distance of the hole's circle
+SELECT contains(buffer(geometry 'Curvepolygon(Circularstring(5.813848 2.813777,
+  12.184346 5.166935,5.813848 2.813777),Circularstring(9.168692 2.718545,
+  8.696632 5.985608,9.168692 2.718545))', 2.1456446498870543),
+  ST_Point(8.599378402370817, 4.328579428763156)) AS in_hole;
+-- A hole of arcs the distance covers whole: the hole of two segments and an
+-- arc, buffered by 223, lies within the buffer whole, as does the point
+-- (777 632) of the polygon, 19.6 outside the arc of the hole
+SELECT contains(buffer(geometry 'Curvepolygon(Circularstring(336.67574
+  -466.566789,1383.46813 1589.61924,336.67574 -466.566789),
+  Compoundcurve((979.934798 774.194819,677.203023 938.042203),
+  (677.203023 938.042203,736.308033 618.808792),Circularstring(736.308033
+  618.808792,848.170603 712.103492,979.934798 774.194819)))', 223),
+  ST_Point(777, 632)) AS in_arc_hole;
+-- A ring whose arcs turn both ways turns as it does at its point furthest
+-- right: the square of side 4 whose bottom bulges out by 0.5 and whose top
+-- dips in by 0.5, the top an arc of radius 4.25 about (2 7.75), holds within
+-- 0.5 the points 0.3 above the dip and 0.4 below the bottom, and not 0.6
+-- below it
+SELECT contains(buffer(geometry 'Curvepolygon(Compoundcurve(Circularstring(0 0,
+  2 -0.5,4 0),(4 0,4 4),Circularstring(4 4,2 3.5,0 4),(0 4,0 0)))', 0.5),
+  ST_Point(2, 3.8)) AS above_dip;
+SELECT contains(buffer(geometry 'Curvepolygon(Compoundcurve(Circularstring(0 0,
+  2 -0.5,4 0),(4 0,4 4),Circularstring(4 4,2 3.5,0 4),(0 4,0 0)))', 0.5),
+  ST_Point(2, -0.9)) AS below_bulge;
+SELECT contains(buffer(geometry 'Curvepolygon(Compoundcurve(Circularstring(0 0,
+  2 -0.5,4 0),(4 0,4 4),Circularstring(4 4,2 3.5,0 4),(0 4,0 0)))', 0.5),
+  ST_Point(2, -1.1)) AS past_bulge;
+-- A hole stays a hole of the shell whose circle holds it although the circle
+-- of one of its arcs reaches past that shell: the disc of radius 10 holding
+-- the triangle of radius 2 whose arcs bulge out by 0.05 of their chord, of
+-- radius 8.75, leaves out the centre of the hole, 1.17 from its ring, and
+-- holds the point 0.4 inside the middle of its left arc
+SELECT contains(buffer(geometry 'Curvepolygon(Circularstring(10 0,-10 0,
+  10 0),Compoundcurve(Circularstring(2 0,0.58660254 1.016025404,
+  -1 1.732050808),Circularstring(-1 1.732050808,-1.173205081 0,
+  -1 -1.732050808),Circularstring(-1 -1.732050808,0.58660254 -1.016025404,
+  2 0)))', 0.5), ST_Point(0, 0)) AS hole_centre;
+SELECT contains(buffer(geometry 'Curvepolygon(Circularstring(10 0,-10 0,
+  10 0),Compoundcurve(Circularstring(2 0,0.58660254 1.016025404,
+  -1 1.732050808),Circularstring(-1 1.732050808,-1.173205081 0,
+  -1 -1.732050808),Circularstring(-1 -1.732050808,0.58660254 -1.016025404,
+  2 0)))', 0.5), ST_Point(-0.773205081, 0)) AS beside_hole_arc;
+-- An arc is offset by an arc about its own centre: a point at 1.4 from the
+-- centre of the half circle of radius 1 lies in its buffer by 0.5
+SELECT contains(buffer(geometry 'Circularstring(-1 0,0 1,1 0)', 0.5),
+  ST_Point(0, 1.4)) AS beside_arc;
+-- A flat cap cuts the strip of an end arc along the line through its end and
+-- its centre: the upper half of the ring from 0.5 to 1.5, without the point
+-- 0.22 from the end (1 0) below that line, which a round cap holds; a square
+-- cap stretches the strip by 0.5 past the end along the tangent there, and
+-- holds a point of that square 0.64 from the end
+SELECT ST_AsText(round(buffer(geometry 'Circularstring(-1 0,0 1,1 0)', 0.5,
+  'endcap=flat'), 6));
+SELECT contains(buffer(geometry 'Circularstring(-1 0,0 1,1 0)', 0.5,
+  'endcap=flat'), ST_Point(1.2, -0.1)) AS past_flat_cap;
+SELECT contains(buffer(geometry 'Circularstring(-1 0,0 1,1 0)', 0.5,
+  'endcap=square'), ST_Point(1.45, -0.45)) AS in_square_cap;
+-- The buffer of a collection is the union of the buffers of its members,
+-- each with its own cap: beside the half circle, the point (3 0) holds
+-- (2.6 0) at 0.4 from it, the square cap of the half circle holds the point
+-- of its square 0.64 from the end, and the flat cap leaves out the point
+-- below its cut
+SELECT contains(buffer(geometry 'GeometryCollection(Circularstring(-1 0,0 1,
+  1 0),Point(3 0))', 0.5, 'endcap=square'), ST_Point(1.45, -0.45))
+  AS member_square_cap;
+SELECT contains(buffer(geometry 'GeometryCollection(Circularstring(-1 0,0 1,
+  1 0),Point(3 0))', 0.5, 'endcap=flat'), ST_Point(1.2, -0.1))
+  AS member_flat_cap;
+SELECT contains(buffer(geometry 'GeometryCollection(Circularstring(-1 0,0 1,
+  1 0),Point(3 0))', 0.5, 'endcap=flat'), ST_Point(2.6, 0)) AS member_point;
+-- A line in a multicurve or a collection is walked as a curve of segments:
+-- the segment of length 2 buffered by 0.5 is its stadium, two half circles
+SELECT ST_AsText(round(buffer(geometry 'MultiCurve((0 0,2 0))', 0.5), 6));
+SELECT ST_AsText(round(buffer(geometry 'GeometryCollection(Linestring(0 0,
+  2 0),Point(5 0))', 0.5), 6));
+-- Buffered by 1.5, more than its radius 1, the normal segment of the half
+-- circle runs through its centre: the strip is the upper half disc of radius
+-- 2.5 and the lower one of radius 0.5, holding (0 -0.4) and not (0 -0.6); a
+-- square cap adds the squares past both ends, which hold (2 -1)
+SELECT ST_AsText(round(buffer(geometry 'Circularstring(-1 0,0 1,1 0)', 1.5,
+  'endcap=flat'), 6));
+SELECT contains(buffer(geometry 'Circularstring(-1 0,0 1,1 0)', 1.5,
+  'endcap=flat'), ST_Point(0, -0.4)) AS in_far_lobe;
+SELECT contains(buffer(geometry 'Circularstring(-1 0,0 1,1 0)', 1.5,
+  'endcap=flat'), ST_Point(0, -0.6)) AS past_far_lobe;
+SELECT contains(buffer(geometry 'Circularstring(-1 0,0 1,1 0)', 1.5,
+  'endcap=square'), ST_Point(2, -1)) AS in_square_past_centre;
+
+-- The buffer of a geometry of several components is their union
+SELECT ST_GeometryType(buffer(geometry 'Multipoint(0 0,10 0)', 1));
+SELECT ST_GeometryType(buffer(geometry 'Multilinestring((0 0,10 0),(0 20,10 20))', 1));
+-- The buffers of two polygons that stay apart are a surface each, and a point
+-- within the distance of the first lies in their union, the arcs where each
+-- buffer turns meeting nothing of the other
+SELECT contains(buffer(geometry 'MultiPolygon(((549003.378756243 6088596.943731396,
+  548948.5604034535 6088519.939385607,548961.794964137 6088546.243981731,
+  548986.1779411763 6088570.599007793,548993.3848006604 6088604.432136278,
+  549003.378756243 6088596.943731396)),((550539.9835761178 6089586.122404569,
+  550574.5007171528 6089599.619660147,550571.2435751263 6089598.329909987,
+  550539.9835761178 6089586.122404569)))', 316.42868675352696),
+  ST_Point(549094.7014601384, 6088726.222741437)) AS inside;
+
+-------------------------------------------------------------------------------
+-- Intersection matrix
+-------------------------------------------------------------------------------
+
+SELECT relate(geometry 'Point(1 1)', geometry 'Point(1 1)');
+SELECT relate(geometry 'Point(1 1)', geometry 'Point(2 2)');
+SELECT relate(geometry 'Linestring(0 0,2 2)', geometry 'Polygon((0 0,0 2,2 2,2 0,0 0))');
+SELECT relate(geometry 'Polygon((0 0,0 1,1 1,1 0,0 0))', geometry 'Polygon((0 0,0 2,2 2,2 0,0 0))');
+
+-- The members of a multipolygon may share a boundary edge, and that edge lies
+-- in the interior of what they cover together, as it does when the same region
+-- is written as one polygon
+SELECT relate(geometry 'Multipolygon(((0 0,0 1,1 1,0 0)),((0 0,1 1,1 0,0 0)))',
+  geometry 'Linestring(0 0,2 2)');
+SELECT relate(geometry 'Polygon((0 0,0 1,1 1,1 0,0 0))', geometry 'Linestring(0 0,2 2)');
+
+-- A TIN covers what its triangles cover written any other way
+SELECT relate(geometry 'Tin Z (((0 0 0,0 1 0,1 1 0,0 0 0)),((0 0 0,1 1 0,1 0 0,0 0 0)))',
+  geometry 'Linestring(0 0,2 2)');
+
+-- A polyhedral surface covers what its faces cover.  The unit cube is the case
+-- that says so about a watertight solid: four of its six faces stand
+-- perpendicular to the plane, so each projects to a ring enclosing no area, and
+-- what the cube covers is the unit square the row above answers for
+SELECT relate(geometry 'Polyhedralsurface Z (
+  ((0 0 0,0 1 0,1 1 0,1 0 0,0 0 0)),
+  ((0 0 0,0 0 1,0 1 1,0 1 0,0 0 0)),
+  ((0 0 0,1 0 0,1 0 1,0 0 1,0 0 0)),
+  ((1 1 1,1 0 1,0 0 1,0 1 1,1 1 1)),
+  ((1 1 1,1 1 0,1 0 0,1 0 1,1 1 1)),
+  ((1 1 1,0 1 1,0 1 0,1 1 0,1 1 1)))',
+  geometry 'Linestring(0 0,2 2)');
+
+-- A pattern is matched against that matrix
+SELECT relate(geometry 'Point(1 1)', geometry 'Point(1 1)', '0FFFFFFF2');
+-- A pattern is read in any case, and is nine symbols among T, F, *, 0, 1 and 2
+SELECT relate(geometry 'Point(1 1)', geometry 'Point(1 1)', 't*fff*ff*');
+SELECT relate(geometry 'Point(1 1)', geometry 'Point(2 2)', 't*fff*ff*');
+SELECT relate(geometry 'Point(1 1)', geometry 'Point(1 1)', 'T*F');
+SELECT relate(geometry 'Point(1 1)', geometry 'Point(1 1)', 'T*FFF*FF*F');
+SELECT relate(geometry 'Point(1 1)', geometry 'Point(1 1)', 'T*FFF*FFX');
+
+-------------------------------------------------------------------------------
+
+-------------------------------------------------------------------------------
+-- Spatial relationships
+-- Each answers as the PostGIS function of the same name with the prefix ST_ on
+-- the same pair, read in both orders: a point inside, on the boundary of and
+-- outside a square, a line crossing it, a square inside it, a square sharing an
+-- edge, an edge of it, a multipoint across it, a square overlapping it and an
+-- empty geometry
+-------------------------------------------------------------------------------
+
+WITH g(id, geom) AS (VALUES
+  (1, geometry 'Polygon((0 0,4 0,4 4,0 4,0 0))'),
+  (2, geometry 'Point(2 2)'),
+  (3, geometry 'Point(4 2)'),
+  (4, geometry 'Point(5 5)'),
+  (5, geometry 'Linestring(2 2,6 2)'),
+  (6, geometry 'Polygon((1 1,2 1,2 2,1 2,1 1))'),
+  (7, geometry 'Polygon((4 0,6 0,6 4,4 4,4 0))'),
+  (8, geometry 'Linestring(0 0,4 0)'),
+  (9, geometry 'MultiPoint(1 1,5 5)'),
+  (10, geometry 'Polygon((2 2,6 2,6 6,2 6,2 2))'),
+  (11, geometry 'Point empty')),
+pairs AS (SELECT a.geom AS a, b.geom AS b FROM g a, g b)
+SELECT count(*) AS pairs,
+  count(*) FILTER (WHERE contains(a, b) IS DISTINCT FROM ST_Contains(a, b)) AS contains,
+  count(*) FILTER (WHERE covers(a, b) IS DISTINCT FROM ST_Covers(a, b)) AS covers,
+  count(*) FILTER (WHERE disjoint(a, b) IS DISTINCT FROM ST_Disjoint(a, b)) AS disjoint,
+  count(*) FILTER (WHERE intersects(a, b) IS DISTINCT FROM ST_Intersects(a, b)) AS intersects,
+  count(*) FILTER (WHERE touches(a, b) IS DISTINCT FROM ST_Touches(a, b)) AS touches,
+  count(*) FILTER (WHERE geoEquals(a, b) IS DISTINCT FROM ST_Equals(a, b)) AS equals,
+  count(*) FILTER (WHERE dwithin(a, b, 1.5) IS DISTINCT FROM ST_DWithin(a, b, 1.5)) AS dwithin,
+  count(*) FILTER (WHERE relate(a, b, 'T*****FF*') IS DISTINCT FROM ST_Relate(a, b, 'T*****FF*')) AS relate
+FROM pairs;
+
+-- How many of the pairs each relationship holds for, so that agreement is not
+-- the agreement of two functions answering false throughout
+WITH g(id, geom) AS (VALUES
+  (1, geometry 'Polygon((0 0,4 0,4 4,0 4,0 0))'),
+  (2, geometry 'Point(2 2)'),
+  (3, geometry 'Point(4 2)'),
+  (4, geometry 'Point(5 5)'),
+  (5, geometry 'Linestring(2 2,6 2)'),
+  (6, geometry 'Polygon((1 1,2 1,2 2,1 2,1 1))'),
+  (7, geometry 'Polygon((4 0,6 0,6 4,4 4,4 0))'),
+  (8, geometry 'Linestring(0 0,4 0)'),
+  (9, geometry 'MultiPoint(1 1,5 5)'),
+  (10, geometry 'Polygon((2 2,6 2,6 6,2 6,2 2))'),
+  (11, geometry 'Point empty')),
+pairs AS (SELECT a.geom AS a, b.geom AS b FROM g a, g b)
+SELECT count(*) FILTER (WHERE contains(a, b)) AS contains,
+  count(*) FILTER (WHERE covers(a, b)) AS covers,
+  count(*) FILTER (WHERE disjoint(a, b)) AS disjoint,
+  count(*) FILTER (WHERE intersects(a, b)) AS intersects,
+  count(*) FILTER (WHERE touches(a, b)) AS touches,
+  count(*) FILTER (WHERE geoEquals(a, b)) AS equals,
+  count(*) FILTER (WHERE dwithin(a, b, 1.5)) AS dwithin,
+  count(*) FILTER (WHERE relate(a, b, 'T*****FF*')) AS relate
+FROM pairs;
+
+-- Equality reads the points, so two lines with different vertices are equal
+SELECT geoEquals(geometry 'Linestring(0 0,2 0)', geometry 'Linestring(0 0,1 0,2 0)');
+SELECT geoEquals(geometry 'Linestring(0 0,2 0)', geometry 'Linestring(0 0,3 0)');
+
+-- A relationship over two geometries with Z is tested in 3D, as the PostGIS
+-- functions with the prefix ST_3D; over a geometry with Z and one without, in 2D
+SELECT intersects(geometry 'Point(1 1 1)', geometry 'Point(1 1 2)'),
+  ST_3DIntersects(geometry 'Point(1 1 1)', geometry 'Point(1 1 2)');
+SELECT intersects(geometry 'Point(1 1 1)', geometry 'Point(1 1)'),
+  ST_Intersects(geometry 'Point(1 1 1)', geometry 'Point(1 1)');
+SELECT disjoint(geometry 'Point(1 1 1)', geometry 'Point(1 1 2)');
+SELECT dwithin(geometry 'Point(0 0 0)', geometry 'Point(0 0 2)', 1.5),
+  ST_3DDWithin(geometry 'Point(0 0 0)', geometry 'Point(0 0 2)', 1.5);
+SELECT dwithin(geometry 'Point(0 0 0)', geometry 'Point(0 0)', 1.5);
+-- A distance is compared with the exact one, whatever double that rounds to
+SELECT dwithin(geometry 'Point(0 0)', geometry 'Point(2 3)', 3.605551275463989),
+  dwithin(geometry 'Point(0 0)', geometry 'Point(2 3)', 3.6055512754639896),
+  dwithin(geometry 'Point(0 0)', geometry 'Point(1 2)', 2.23606797749979);
+SELECT dwithin(geometry 'Point(0.5 4.9406564584124654e-324)',
+    geometry 'Linestring(0 0,1 4.9406564584124654e-324)', 0),
+  dwithin(geometry 'Point(0.5 4.9406564584124654e-324)',
+    geometry 'Linestring(0 0,1 0)', 0),
+  dwithin(geometry 'Polygon((0 0,4 0,4 4,0 4,0 0))', geometry 'Point(2 2)', 0);
+SELECT dwithin(geometry 'Point(0 0 0)', geometry 'Point(2 3 0)', 3.605551275463989),
+  dwithin(geometry 'Point(0 0 0)', geometry 'Point(2 3 0)', 3.6055512754639896),
+  dwithin(geometry 'Point(0 0 0)', geometry 'Point(1 2 2)', 3);
+SELECT dwithin(geometry 'Linestring(0 0 0,2 0 0)',
+    geometry 'Linestring(1 -1 3,1 1 3)', 3),
+  dwithin(geometry 'Linestring(0 0 0,2 0 0)',
+    geometry 'Linestring(1 -1 3,1 1 3)', 2.9999999999999996),
+  dwithin(geometry 'Linestring(-1 0 -2,1 0 2)',
+    geometry 'Linestring(0 -1 4.9406564584124654e-324,0 1 4.9406564584124654e-324)', 0);
+SELECT dwithin(geometry 'Point(0 0 0)',
+    geometry 'Triangle((1 0 0,0 1 0,0 0 1,1 0 0))', 0.5773502691896257),
+  dwithin(geometry 'Point(0 0 0)',
+    geometry 'Triangle((1 0 0,0 1 0,0 0 1,1 0 0))', 0.5773502691896258),
+  dwithin(geometry 'Polygon((0 0 0,9 0 0,9 9 0,0 9 0,0 0 0))',
+    geometry 'Triangle((-1 -1 3,20 -1 3,-1 20 3,-1 -1 3))', 3),
+  dwithin(geometry 'Point(4.5 4.5 1)',
+    geometry 'Polygon((0 0 0,9 0 0,9 9 0,0 9 0,0 0 0),(3 3 0,6 3 0,6 6 0,3 6 0,3 3 0))',
+    1.8027756377319946);
+SELECT dwithin(geometry 'Point(1 1)', geometry 'CircularString(5 0,3 4,0 5)', 3.5857864376269046),
+  dwithin(geometry 'Point(1 1)', geometry 'CircularString(5 0,3 4,0 5)', 3.585786437626905),
+  dwithin(geometry 'Point(3.0000000000000004 4)', geometry 'CircularString(5 0,3 4,0 5)', 0);
+SELECT dwithin(geometry 'Linestring(0 10,10 0)', geometry 'CircularString(5 0,3 4,0 5)', 2.071067811865475),
+  dwithin(geometry 'Linestring(0 10,10 0)', geometry 'CircularString(5 0,3 4,0 5)', 2.0710678118654755),
+  dwithin(geometry 'Linestring(0 0,10 10)', geometry 'CircularString(5 0,3 4,0 5)', 0);
+SELECT dwithin(geometry 'CircularString(5 0,3 4,0 5)', geometry 'CircularString(5 10,7 6,10 5)', 4.14213562373095),
+  dwithin(geometry 'CircularString(5 0,3 4,0 5)', geometry 'CircularString(5 10,7 6,10 5)', 4.142135623730951),
+  dwithin(geometry 'CircularString(5 0,3 4,0 5)', geometry 'CircularString(0 0,4 3,0 6)', 0);
+SELECT dwithin(geometry 'Point(0 0)', geometry 'CurvePolygon(CircularString(1 0,-1 0,1 0))', 0),
+  dwithin(geometry 'Point(1.0000000000000002 0)', geometry 'CurvePolygon(CircularString(1 0,-1 0,1 0))', 0);
+SELECT dwithin(geometry 'Point(3 3)', geometry 'Triangle((0 0,4 0,0 3,0 0))', 1.7999999999999998),
+  dwithin(geometry 'Point(3 3)', geometry 'Triangle((0 0,4 0,0 3,0 0))', 1.8),
+  dwithin(geometry 'Point(1 1)', geometry 'Triangle((0 0,4 0,0 3,0 0))', 0);
+SELECT dwithin(geometry 'Point(3 3)', geometry 'Tin(((0 0,4 0,0 3,0 0)),((20 0,24 0,20 3,20 0)))', 1.7999999999999998),
+  dwithin(geometry 'Point(3 3)', geometry 'Tin(((0 0,4 0,0 3,0 0)),((20 0,24 0,20 3,20 0)))', 1.8);
+SELECT dwithin(geometry 'Point(4.5 4.5)', geometry 'Polyhedralsurface(((0 0,9 0,9 9,0 9,0 0),(3 3,6 3,6 6,3 6,3 3)))', 1.4999999999999998),
+  dwithin(geometry 'Point(4.5 4.5)', geometry 'Polyhedralsurface(((0 0,9 0,9 9,0 9,0 0),(3 3,6 3,6 6,3 6,3 3)))', 1.5),
+  dwithin(geometry 'Point(4.5 4.5)', geometry 'Polyhedralsurface(((0 0,9 0,9 9,0 9,0 0),(3 3,6 3,6 6,3 6,3 3)),((3 3,6 3,6 6,3 6,3 3)))', 0);
+SELECT dwithin(geometry 'Point(3 3)', geometry 'Triangle((0 0 5,4 0 5,0 3 5,0 0 5))', 1.7999999999999998),
+  dwithin(geometry 'Point(3 3)', geometry 'GeometryCollection(Point(20 20),Triangle((0 0,4 0,0 3,0 0)))', 1.8);
+
+-- A temporal point within reach of an arc with Z by their boxes reaches the error of its 3D distance
+SELECT eDwithin(tgeompoint '[Point(0 0 0)@2001-01-01, Point(1 1 1)@2001-01-02]', geometry 'CircularString(5 0 2,3 4 2,0 5 2)', 100);
+
+-- The containment family has no 3D form, so a geometry with Z is refused
+SELECT contains(geometry 'Polygon((0 0 1,4 0 1,4 4 1,0 4 1,0 0 1))', geometry 'Point(2 2 1)');
+SELECT covers(geometry 'Point(2 2)', geometry 'Point(2 2 1)');
+SELECT touches(geometry 'Point(2 2 1)', geometry 'Point(2 2)');
+
+-- Two geometries in different reference systems are refused
+SELECT intersects(geometry 'SRID=3857;Point(1 1)', geometry 'SRID=4326;Point(1 1)');
+
+-- A geography intersects as ST_Intersects, and is within a distance on the
+-- spheroid by default and on the sphere when the last argument is false: one
+-- degree of meridian at the equator measures 110574 m on the spheroid and
+-- 111195 m on the sphere
+SELECT intersects(geography 'Linestring(0 0,2 2)', geography 'Linestring(0 2,2 0)'),
+  ST_Intersects(geography 'Linestring(0 0,2 2)', geography 'Linestring(0 2,2 0)');
+SELECT disjoint(geography 'Point(0 0)', geography 'Point(0 1)');
+SELECT dwithin(geography 'Point(0 0)', geography 'Point(0 1)', 110800),
+  ST_DWithin(geography 'Point(0 0)', geography 'Point(0 1)', 110800);
+SELECT dwithin(geography 'Point(0 0)', geography 'Point(0 1)', 110800, false),
+  ST_DWithin(geography 'Point(0 0)', geography 'Point(0 1)', 110800, false);
+
+-- A geography covers a point exactly on the degrees, its edges the
+-- great-circle arcs between its vertices. The top edge of the square rises to
+-- about 10.0374230459107 at longitude 5: a position one ulp under it is
+-- covered and one ulp above it is not, where ST_Covers answers covered for
+-- both; a position on the boundary of a hole is covered, where ST_Covers
+-- answers not covered
+SELECT covers(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', geography 'Point(5 5)'),
+  ST_Covers(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', geography 'Point(5 5)');
+SELECT covers(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', geography 'Point(5 10.03742304591071)'),
+  covers(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', geography 'Point(5 10.037423045910714)'),
+  ST_Covers(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', geography 'Point(5 10.037423045910714)');
+SELECT covers(geography 'Polygon((0 0,10 0,10 10,0 10,0 0),(4 4,4 6,6 6,6 4,4 4))', geography 'Point(4 5)'),
+  ST_Covers(geography 'Polygon((0 0,10 0,10 10,0 10,0 0),(4 4,4 6,6 6,6 4,4 4))', geography 'Point(4 5)');
+SELECT covers(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', geography 'MultiPoint(1 1,5 5,10 10)'),
+  covers(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', geography 'MultiPoint(1 1,20 20)');
+-- A line covers the positions on its great-circle arcs, a point its own
+SELECT covers(geography 'Linestring(0 0,10 0)', geography 'Point(5 0)'),
+  covers(geography 'Linestring(0 10,10 10)', geography 'Point(5 10)'),
+  covers(geography 'Point(1 1)', geography 'Point(1 1)');
+SELECT covers(geography 'Point empty', geography 'Point(1 1)');
+-- A geography contains a point set where none of its points lies outside
+-- it and one lies inside it, and touches it where one lies on its boundary
+-- and none inside it, exactly on the degrees. The boundary of a polygon is
+-- its edges and vertices, those of its holes included; that of a line its
+-- two ends, a closed line having none; a point has none
+SELECT contains(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', geography 'Point(5 5)'),
+  contains(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', geography 'Point(5 10.03742304591071)'),
+  contains(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', geography 'Point(10 5)'),
+  contains(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', geography 'MultiPoint(5 5,10 5)');
+SELECT touches(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', geography 'Point(10 5)'),
+  touches(geography 'Point(10 5)', geography 'Polygon((0 0,10 0,10 10,0 10,0 0))'),
+  touches(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', geography 'Point(5 5)'),
+  touches(geography 'Polygon((0 0,10 0,10 10,0 10,0 0),(4 4,4 6,6 6,6 4,4 4))', geography 'Point(4 5)');
+SELECT contains(geography 'Linestring(0 0,10 0)', geography 'Point(5 0)'),
+  contains(geography 'Linestring(0 0,10 0)', geography 'Point(0 0)'),
+  touches(geography 'Linestring(0 0,10 0)', geography 'Point(0 0)'),
+  touches(geography 'Linestring(0 0,10 0,10 10,0 0)', geography 'Point(0 0)');
+SELECT contains(geography 'Point(1 1)', geography 'Point(1 1)'),
+  touches(geography 'Point(1 1)', geography 'Point(1 1)'),
+  contains(geography 'Point empty', geography 'Point(1 1)'),
+  touches(geography 'Point empty', geography 'Point(1 1)');
+/* Errors */
+-- Whether a geography covers a line or a polygon needs the meeting of two
+-- great-circle arcs decided exactly
+SELECT covers(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', geography 'Linestring(1 1,2 2)');
+SELECT contains(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', geography 'Linestring(1 1,2 2)');
+SELECT touches(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))', geography 'Linestring(1 1,2 2)');
+-- The boundary of a collection of members of several dimensions is not one
+-- the DE-9IM states
+SELECT contains(geography 'GeometryCollection(Point(1 1),Linestring(0 0,2 2))', geography 'Point(1 1)');
+
+-------------------------------------------------------------------------------
+
+-------------------------------------------------------------------------------
+-- Measures and distances
+-- Each answers as the PostGIS function of the same name with the prefix ST_ on
+-- the same geometries as the relationships above, the measures on each and the
+-- distances on every ordered pair, compared to nine decimals
+-------------------------------------------------------------------------------
+
+WITH g(id, geom) AS (VALUES
+  (1, geometry 'Polygon((0 0,4 0,4 4,0 4,0 0))'),
+  (2, geometry 'Point(2 2)'),
+  (3, geometry 'Point(4 2)'),
+  (4, geometry 'Point(5 5)'),
+  (5, geometry 'Linestring(2 2,6 2)'),
+  (6, geometry 'Polygon((1 1,2 1,2 2,1 2,1 1))'),
+  (7, geometry 'Polygon((4 0,6 0,6 4,4 4,4 0))'),
+  (8, geometry 'Linestring(0 0,4 0)'),
+  (9, geometry 'MultiPoint(1 1,5 5)'),
+  (10, geometry 'Polygon((2 2,6 2,6 6,2 6,2 2))'),
+  (11, geometry 'Point empty')),
+pairs AS (SELECT a.geom AS a, b.geom AS b FROM g a, g b)
+SELECT
+  (SELECT count(*) FROM g WHERE round(area(geom)::numeric, 9) IS DISTINCT FROM round(ST_Area(geom)::numeric, 9)) AS area,
+  (SELECT count(*) FROM g WHERE round(perimeter(geom)::numeric, 9) IS DISTINCT FROM round(ST_Perimeter(geom)::numeric, 9)) AS perimeter,
+  (SELECT count(*) FROM g WHERE ST_AsText(round(centroid(geom), 9)) IS DISTINCT FROM ST_AsText(round(ST_Centroid(geom), 9))) AS centroid,
+  (SELECT count(*) FROM pairs WHERE round(distance(a, b)::numeric, 9) IS DISTINCT FROM round(ST_Distance(a, b)::numeric, 9)) AS distance,
+  (SELECT count(*) FROM pairs WHERE round(maxDistance(a, b)::numeric, 9) IS DISTINCT FROM round(ST_MaxDistance(a, b)::numeric, 9)) AS maxdistance,
+  (SELECT count(*) FROM pairs WHERE round(ST_Length(shortestLine(a, b))::numeric, 9) IS DISTINCT FROM round(ST_Length(ST_ShortestLine(a, b))::numeric, 9)) AS shortestline;
+
+-- The area, the length and the perimeter are read on the serialized form of
+-- every geometry but one holding a curve, and are exactly the PostGIS ones on
+-- these coordinates, whose shoelace terms sum exactly in doubles, the area
+-- being the double nearest its exact value, the
+-- length of a geometry with Z being in 3D and the one of a surface 0; the
+-- geometry of a 3D box is a solid, whose serialized form carries extended flags
+WITH g(geom) AS (VALUES
+  (geometry 'Polygon((0 0,4 0,4 4,0 4,0 0),(1 1,2 1,2 2,1 2,1 1))'),
+  (geometry 'MultiPolygon(((0 0,4 0,4 4,0 4,0 0),(1 1,2 1,2 2,1 2,1 1)),((5 5,6 5,6 6,5 5)))'),
+  (geometry 'GeometryCollection(Point(1 1),Linestring(0 0,1 1),Polygon((0 0,1 0,1 1,0 0)))'),
+  (geometry 'Triangle((0 0,1 0,0 1,0 0))'),
+  (geometry 'TIN(((0 0 0,0 0 1,0 1 0,0 0 0)),((0 0 0,0 1 0,1 1 0,0 0 0)))'),
+  (geometry 'PolyhedralSurface(((0 0 0,0 0 1,0 1 1,0 1 0,0 0 0)),((0 0 0,0 1 0,1 1 0,1 0 0,0 0 0)))'),
+  (stbox 'STBOX Z((1,2,3),(4,5,6))'::geometry),
+  (geometry 'CurvePolygon(CircularString(0 0,1 1,2 0,1 -1,0 0))'),
+  (geometry 'MultiSurface(CurvePolygon(CircularString(0 0,1 1,2 0,1 -1,0 0)),((5 5,6 5,6 6,5 5)))'),
+  (geometry 'Polygon((0 0,1 0,1 1,0 0),(0 0,0 0,0 0,0 0))'),
+  (geometry 'Polygon M((0 0 1,4 0 2,4 4 3,0 0 4))'),
+  (geometry 'Polygon ZM((0 0 1 2,4 0 2 3,4 4 3 4,0 0 4 5))'),
+  (geometry 'Polygon empty'), (geometry 'MultiPolygon empty'),
+  (geometry 'Linestring Z(0 0 0,3 4 12)'), (geometry 'MultiLinestring((0 0,3 4),(1 1,1 2))'),
+  (geometry 'MultiCurve(CircularString(0 0,1 1,2 0),(2 0,3 0))'))
+SELECT count(*) FILTER (WHERE NOT ST_HasArc(geom) AND area(geom) IS DISTINCT FROM ST_Area(geom)) AS area,
+  count(*) FILTER (WHERE perimeter(geom) IS DISTINCT FROM ST_Perimeter(geom)) AS perimeter,
+  count(*) FILTER (WHERE length(geom) IS DISTINCT FROM CASE WHEN ST_Zmflag(geom) IN (2, 3)
+    THEN ST_3DLength(geom) ELSE ST_Length(geom) END) AS length,
+  count(*) FILTER (WHERE area(geom) > 0) AS area_positive,
+  count(*) FILTER (WHERE perimeter(geom) > 0) AS perimeter_positive,
+  count(*) FILTER (WHERE length(geom) > 0) AS length_positive
+FROM g;
+/* A curve polygon is a surface and has no length, as a polygon */
+SELECT length(geometry 'CurvePolygon(CircularString(0 0,1 1,2 0,1 -1,0 0))'),
+  ST_Length(geometry 'CurvePolygon(CircularString(0 0,1 1,2 0,1 -1,0 0))');
+-- The area of a geometry of straight edges is the double nearest its exact
+-- value: a square at projected coordinates less a hole within 1e-9 of it, which
+-- a sum of its terms in doubles reads as 3.9272163121495396e-07
+SELECT area(geometry 'Polygon((500000.1 6000000.3,500100.8 6000000.3,500100.8 6000101.0,500000.1 6000101.0,500000.1 6000000.3),(500000.10000000097 6000000.300000001,500100.79999999894 6000000.300000001,500100.79999999894 6000100.999999999,500000.10000000097 6000100.999999999,500000.10000000097 6000000.300000001))')
+  = 3.927212674136797e-07 AS nearest;
+
+-- A surface bounded by circular arcs is measured on its arcs, against the
+-- closed form of each area: a disc, a disc less its concentric half, a half
+-- disc and a quarter disc closed by straight sides, a square whose bottom side
+-- bulges in and top side out by the same half disc, a disc beside a triangle,
+-- and a disc at projected coordinates. ST_Area replaces each quarter circle by
+-- 32 segments, and reads less on all but the square, whose two half discs lose
+-- the same area
+WITH g(name, geom, exact) AS (VALUES
+  ('disc', geometry 'CurvePolygon(CircularString(0 0,1 1,2 0,1 -1,0 0))', pi()),
+  ('annulus', geometry 'CurvePolygon(CircularString(0 0,1 1,2 0,1 -1,0 0),'
+    'CircularString(0.5 0,1 0.5,1.5 0,1 -0.5,0.5 0))', 0.75 * pi()),
+  ('half disc', geometry 'CurvePolygon(CompoundCurve(CircularString(-1 0,0 1,1 0),(1 0,-1 0)))',
+    pi() / 2),
+  ('quarter disc', geometry 'CurvePolygon(CompoundCurve((0 0,2 0),'
+    'CircularString(2 0,1.4142135623730951 1.4142135623730951,0 2),(0 2,0 0)))', pi()),
+  ('square', geometry 'CurvePolygon(CompoundCurve(CircularString(-1 -1,0 0,1 -1),'
+    '(1 -1,1 1),CircularString(1 1,0 2,-1 1),(-1 1,-1 -1)))', 4.0),
+  ('multisurface', geometry 'MultiSurface(CurvePolygon(CircularString(0 0,1 1,2 0,1 -1,0 0)),'
+    '((3 0,4 0,3 1,3 0)))', pi() + 0.5),
+  ('projected disc', geometry 'CurvePolygon(CircularString(627900 6355000,628000 6355100,'
+    '628100 6355000,628000 6354900,627900 6355000))', 10000 * pi()))
+SELECT name, abs(area(geom) - exact) <= 1e-12 * exact AS area_exact,
+  ST_Area(geom) < exact AS st_area_less
+FROM g;
+
+-- The measures above are not all zero: the total of each over the same values
+WITH g(id, geom) AS (VALUES
+  (1, geometry 'Polygon((0 0,4 0,4 4,0 4,0 0))'),
+  (2, geometry 'Point(2 2)'),
+  (3, geometry 'Point(4 2)'),
+  (4, geometry 'Point(5 5)'),
+  (5, geometry 'Linestring(2 2,6 2)'),
+  (6, geometry 'Polygon((1 1,2 1,2 2,1 2,1 1))'),
+  (7, geometry 'Polygon((4 0,6 0,6 4,4 4,4 0))'),
+  (8, geometry 'Linestring(0 0,4 0)'),
+  (9, geometry 'MultiPoint(1 1,5 5)'),
+  (10, geometry 'Polygon((2 2,6 2,6 6,2 6,2 2))'),
+  (11, geometry 'Point empty')),
+pairs AS (SELECT a.geom AS a, b.geom AS b FROM g a, g b)
+SELECT
+  (SELECT round(sum(area(geom))::numeric, 6) FROM g) AS area,
+  (SELECT round(sum(perimeter(geom))::numeric, 6) FROM g) AS perimeter,
+  (SELECT round(sum(distance(a, b))::numeric, 6) FROM pairs) AS distance,
+  (SELECT round(sum(maxDistance(a, b))::numeric, 6) FROM pairs) AS maxdistance;
+
+-- Two geometries with Z are measured in 3D, as the PostGIS functions with the
+-- prefix ST_3D, and a geometry with Z and one without are refused
+SELECT distance(geometry 'Point(0 0 0)', geometry 'Point(3 4 12)'),
+  ST_3DDistance(geometry 'Point(0 0 0)', geometry 'Point(3 4 12)');
+SELECT round(maxDistance(geometry 'Linestring(0 0 0,1 0 0)', geometry 'Point(0 0 2)')::numeric, 6),
+  round(ST_3DMaxDistance(geometry 'Linestring(0 0 0,1 0 0)', geometry 'Point(0 0 2)')::numeric, 6);
+SELECT ST_AsText(shortestLine(geometry 'Point(0 0 0)', geometry 'Linestring(1 -1 1,1 1 1)'));
+SELECT distance(geometry 'Point(0 0 0)', geometry 'Point(3 4)');
+SELECT maxDistance(geometry 'Point(0 0 0)', geometry 'Point(3 4)');
+-- A triangle, a TIN and a polyhedral surface are the polygons their faces
+-- draw: the triangle on the axes is sqrt(2) from the square [3,5]^2
+SELECT distance(geometry 'Triangle((0 0,4 0,0 4,0 0))',
+    geometry 'Polygon((3 3,5 3,5 5,3 5,3 3))') = sqrt(2),
+  distance(geometry 'Tin(((0 0,4 0,0 4,0 0)))',
+    geometry 'Polygon((3 3,5 3,5 5,3 5,3 3))') = sqrt(2),
+  distance(geometry 'PolyhedralSurface(((0 0,4 0,0 4,0 0)))',
+    geometry 'Polygon((3 3,5 3,5 5,3 5,3 3))') = sqrt(2);
+
+-- A geometry collection of points, lines and polygons, nested ones included,
+-- is at the distance of the same members written as a multi-geometry, the
+-- double nearest the exact distance
+SELECT distance(geometry 'Linestring(-2.083 0.759,-0.097 4.264)',
+    geometry 'GeometryCollection(Point(2.579 -3.924),Point(1.665 -1.556))') =
+    float8 '4.4053069132581442',
+  distance(geometry 'Linestring(-2.083 0.759,-0.097 4.264)',
+    geometry 'GeometryCollection(Point(2.579 -3.924),Point(1.665 -1.556))') =
+  distance(geometry 'Linestring(-2.083 0.759,-0.097 4.264)',
+    geometry 'MultiPoint(2.579 -3.924,1.665 -1.556)');
+SELECT distance(geometry 'Point(2.853 -4.856)',
+    geometry 'GeometryCollection(MultiPoint((0.718 1.927),(3.782 3.818),(4.257 4.039)),Point(-0.907 4.516))') =
+  distance(geometry 'Point(2.853 -4.856)',
+    geometry 'MultiPoint(0.718 1.927,3.782 3.818,4.257 4.039,-0.907 4.516)');
+SELECT distance(geometry 'Linestring(2.468 1.602,3.627 -0.441)',
+    geometry 'GeometryCollection(GeometryCollection(Linestring(-0.313 -3.032,1.431 0.067)),Point(0.561 2.667))') =
+  least(distance(geometry 'Linestring(2.468 1.602,3.627 -0.441)',
+      geometry 'Linestring(-0.313 -3.032,1.431 0.067)'),
+    distance(geometry 'Linestring(2.468 1.602,3.627 -0.441)',
+      geometry 'Point(0.561 2.667)'));
+
+-- A geography is measured on the spheroid by default and on the sphere when
+-- the last argument is false, as the PostGIS functions over geographies
+SELECT round(area(geography 'Polygon((0 0,1 0,1 1,0 1,0 0))')::numeric),
+  round(ST_Area(geography 'Polygon((0 0,1 0,1 1,0 1,0 0))')::numeric);
+-- On the sphere the area is the one the great circles bound, R^2 times the sum
+-- of the angles less (n - 2) pi, 12364031798 square meters for this square
+-- and 872084782500 for the one between 40 and 50 degrees north, on the sphere
+-- of radius R = (2a + b) / 3 = 6371008.7714 m. ST_Area over a geography on the
+-- sphere keeps the flattening of WGS 84 while setting both of its radii to R,
+-- so it answers the area on WGS 84 scaled to R: (R / a)^2 times its area on
+-- the spheroid, 0.67 percent below the sphere at the equator and 0.004
+-- percent at 45 degrees north
+SELECT round(area(geography 'Polygon((0 0,1 0,1 1,0 1,0 0))', false)::numeric),
+  round(ST_Area(geography 'Polygon((0 0,1 0,1 1,0 1,0 0))', false)::numeric);
+SELECT round(area(geography 'Polygon((0 40,10 40,10 50,0 50,0 40))', false)::numeric),
+  round(ST_Area(geography 'Polygon((0 40,10 40,10 50,0 50,0 40))', false)::numeric);
+SELECT round((ST_Area(g, false) / (ST_Area(g, true) *
+  ((2 * 6378137.0 + 6378137.0 * (1 - 1 / 298.257223563)) / 3 / 6378137.0) ^ 2))::numeric, 6)
+FROM (VALUES (geography 'Polygon((0 0,1 0,1 1,0 1,0 0))'),
+  (geography 'Polygon((0 40,10 40,10 50,0 50,0 40))')) t(g);
+SELECT round(perimeter(geography 'Polygon((0 0,1 0,1 1,0 1,0 0))')::numeric, 3),
+  round(ST_Perimeter(geography 'Polygon((0 0,1 0,1 1,0 1,0 0))')::numeric, 3);
+SELECT round(perimeter(geography 'Polygon((0 0,1 0,1 1,0 1,0 0))', false)::numeric, 3),
+  round(ST_Perimeter(geography 'Polygon((0 0,1 0,1 1,0 1,0 0))', false)::numeric, 3);
+SELECT ST_AsText(round(centroid(geography 'Linestring(0 0,0 10,10 10)')::geometry, 6)),
+  ST_AsText(round(ST_Centroid(geography 'Linestring(0 0,0 10,10 10)')::geometry, 6));
+SELECT ST_AsText(round(centroid(geography 'Linestring(0 0,0 10,10 10)', false)::geometry, 6)),
+  ST_AsText(round(ST_Centroid(geography 'Linestring(0 0,0 10,10 10)', false)::geometry, 6));
+SELECT round(distance(geography 'Point(0 0)', geography 'Point(0 1)')::numeric, 3),
+  round(ST_Distance(geography 'Point(0 0)', geography 'Point(0 1)')::numeric, 3);
+SELECT round(distance(geography 'Point(0 0)', geography 'Point(0 1)', false)::numeric, 3),
+  round(ST_Distance(geography 'Point(0 0)', geography 'Point(0 1)', false)::numeric, 3);
+SELECT ST_AsText(round(shortestLine(geography 'Point(0 0)', geography 'Linestring(1 -1,1 1)')::geometry, 6)),
+  ST_AsText(round(ST_ShortestLine(geography 'Point(0 0)', geography 'Linestring(1 -1,1 1)')::geometry, 6));
+
+-------------------------------------------------------------------------------
+
+-------------------------------------------------------------------------------
+-- Accessors and lines
+-- Each answers as the PostGIS function of the same name with the prefix ST_ on
+-- the same geometries as above, the number of points as ST_NPoints, and the
+-- line functions on an open line, a closed line and a line repeating a vertex
+-------------------------------------------------------------------------------
+
+WITH g(id, geom) AS (VALUES
+  (1, geometry 'Polygon((0 0,4 0,4 4,0 4,0 0))'),
+  (2, geometry 'Point(2 2)'),
+  (3, geometry 'Point(4 2)'),
+  (4, geometry 'Point(5 5)'),
+  (5, geometry 'Linestring(2 2,6 2)'),
+  (6, geometry 'Polygon((1 1,2 1,2 2,1 2,1 1))'),
+  (7, geometry 'Polygon((4 0,6 0,6 4,4 4,4 0))'),
+  (8, geometry 'Linestring(0 0,4 0)'),
+  (9, geometry 'MultiPoint(1 1,5 5)'),
+  (10, geometry 'Polygon((2 2,6 2,6 6,2 6,2 2))'),
+  (11, geometry 'Point empty'))
+SELECT
+  count(*) FILTER (WHERE ST_AsEWKT(boundary(geom)) IS DISTINCT FROM ST_AsEWKT(ST_Boundary(geom))) AS boundary,
+  count(*) FILTER (WHERE ST_AsEWKT(reverse(geom)) IS DISTINCT FROM ST_AsEWKT(ST_Reverse(geom))) AS reverse,
+  count(*) FILTER (WHERE numGeometries(geom) IS DISTINCT FROM ST_NumGeometries(geom)) AS numgeometries,
+  count(*) FILTER (WHERE ST_AsEWKT(geometryN(geom, 1)) IS DISTINCT FROM ST_AsEWKT(ST_GeometryN(geom, 1))) AS geometryn1,
+  count(*) FILTER (WHERE ST_AsEWKT(geometryN(geom, 2)) IS DISTINCT FROM ST_AsEWKT(ST_GeometryN(geom, 2))) AS geometryn2,
+  count(*) FILTER (WHERE numPoints(geom) IS DISTINCT FROM ST_NPoints(geom)) AS numpoints
+FROM g;
+
+WITH l(line) AS (VALUES
+  (geometry 'Linestring(0 0,4 0,4 3)'),
+  (geometry 'Linestring(0 0,2 0,2 2,0 2,0 0)'),
+  (geometry 'Linestring(0 0,1 1,1 1,3 3)')),
+f(x) AS (VALUES (0.0), (0.25), (0.5), (0.8), (1.0)),
+p(pt) AS (VALUES (geometry 'Point(1 1)'), (geometry 'Point(4 4)'), (geometry 'Point(-1 0)'))
+SELECT
+  (SELECT count(*) FROM l, f WHERE ST_AsText(round(lineInterpolatePoint(line, x), 9)) IS DISTINCT FROM
+     ST_AsText(round(ST_LineInterpolatePoint(line, x), 9))) AS interpolate,
+  (SELECT count(*) FROM l, f a, f b WHERE a.x <= b.x AND ST_AsText(round(lineSubstring(line, a.x, b.x), 9)) IS DISTINCT FROM
+     ST_AsText(round(ST_LineSubstring(line, a.x, b.x), 9))) AS substring,
+  (SELECT count(*) FROM l, p WHERE round(lineLocatePoint(line, pt)::numeric, 9) IS DISTINCT FROM
+     round(ST_LineLocatePoint(line, pt)::numeric, 9)) AS locate;
+
+-- The boundary of an empty geometry is the empty geometry of the dimension of
+-- a boundary, as ST_Boundary answers it; ST_Boundary refuses a compound curve
+-- and a multisurface, whose boundaries are answered here alone
+WITH e(geom) AS (VALUES (geometry 'Point empty'), (geometry 'Linestring empty'),
+  (geometry 'Polygon empty'), (geometry 'MultiPolygon empty'))
+SELECT ST_AsText(geom), ST_AsText(boundary(geom)), ST_AsText(ST_Boundary(geom)) FROM e;
+SELECT ST_AsText(boundary(geometry 'CompoundCurve empty'));
+SELECT ST_AsText(boundary(geometry 'MultiSurface empty'));
+
+-- The answers above are not empty: the boundary of the square, the second
+-- point of the multipoint, a point at a quarter of the open line and the part
+-- of it between a quarter and four fifths of its length
+SELECT ST_AsText(boundary(geometry 'Polygon((0 0,4 0,4 4,0 4,0 0))'));
+SELECT ST_AsText(geometryN(geometry 'MultiPoint(1 1,5 5)', 2));
+SELECT numPoints(geometry 'Polygon((0 0,4 0,4 4,0 4,0 0))');
+SELECT ST_AsText(lineInterpolatePoint(geometry 'Linestring(0 0,4 0,4 3)', 0.25));
+SELECT ST_AsText(lineSubstring(geometry 'Linestring(0 0,4 0,4 3)', 0.25, 0.8));
+SELECT lineLocatePoint(geometry 'Linestring(0 0,4 0,4 3)', geometry 'Point(4 4)');
+-- An empty line or point has no position to locate
+SELECT lineLocatePoint(geometry 'Linestring empty', geometry 'Point(4 4)');
+SELECT lineLocatePoint(geometry 'Linestring(0 0,4 0,4 3)', geometry 'Point empty');
+
+-------------------------------------------------------------------------------
+-- SRID, size, emptiness, points, azimuth, unions and vertex equality
+-- Each answers as the PostGIS function of the same name with the prefix ST_ on
+-- the geometries of the accessors, and ST_Union for the union of an array
+-------------------------------------------------------------------------------
+
+WITH g(id, geom) AS (VALUES
+  (1, geometry 'SRID=3812;Polygon((0 0,4 0,4 4,0 4,0 0))'),
+  (2, geometry 'Point(2 2)'),
+  (3, geometry 'SRID=4326;Point(4 2)'),
+  (4, geometry 'Linestring(2 2,6 2,6 5)'),
+  (5, geometry 'MultiPoint(1 1,5 5)'),
+  (6, geometry 'MultiPolygon(((0 0,2 0,2 2,0 2,0 0)),((1 1,3 1,3 3,1 3,1 1)))'),
+  (7, geometry 'Linestring Z(0 0 1,1 1 2)'),
+  (8, geometry 'Point empty'),
+  (9, geometry 'Polygon empty'))
+SELECT count(*) AS geoms,
+  count(*) FILTER (WHERE SRID(geom) IS DISTINCT FROM ST_SRID(geom)) AS srid,
+  count(*) FILTER (WHERE memSize(geom) IS DISTINCT FROM ST_MemSize(geom)) AS memsize,
+  count(*) FILTER (WHERE isEmpty(geom) IS DISTINCT FROM ST_IsEmpty(geom)) AS isempty,
+  count(*) FILTER (WHERE ST_AsEWKT(points(geom)) IS DISTINCT FROM ST_AsEWKT(ST_Points(geom))) AS points,
+  count(*) FILTER (WHERE ST_AsEWKT(setSRID(geom, 3857)) IS DISTINCT FROM ST_AsEWKT(ST_SetSRID(geom, 3857))) AS setsrid,
+  count(*) FILTER (WHERE NOT ST_Equals(unaryUnion(geom), ST_UnaryUnion(geom))) AS unaryunion,
+  count(*) FILTER (WHERE ST_AsEWKT(pointN(geom, 2)) IS DISTINCT FROM ST_AsEWKT(ST_PointN(geom, 2))) AS pointn2,
+  count(*) FILTER (WHERE ST_AsEWKT(pointN(geom, -1)) IS DISTINCT FROM ST_AsEWKT(ST_PointN(geom, -1))) AS pointnlast
+FROM g;
+
+WITH g(id, geom) AS (VALUES
+  (1, geometry 'Point(0 0)'), (2, geometry 'Point(0 1)'), (3, geometry 'Point(1 1)'),
+  (4, geometry 'Point(1 0)'), (5, geometry 'Point(-1 -1)'), (6, geometry 'Point(0 0)')),
+pairs AS (SELECT a.geom AS a, b.geom AS b FROM g a, g b)
+SELECT count(*) AS pairs,
+  count(*) FILTER (WHERE round(azimuth(a, b)::numeric, 12) IS DISTINCT FROM
+    round(ST_Azimuth(a, b)::numeric, 12)) AS azimuth,
+  count(*) FILTER (WHERE azimuth(a, b) IS NULL) AS equalpoints
+FROM pairs;
+
+WITH g(id, geom) AS (VALUES
+  (1, geometry 'Linestring(0 0,1 1)'), (2, geometry 'Linestring(1 1,0 0)'),
+  (3, geometry 'Linestring(0 0,0.5 0.5,1 1)'), (4, geometry 'Point(0 0)'),
+  (5, geometry 'SRID=3812;Linestring(0 0,1 1)'), (6, geometry 'Linestring(0 0,1 1)')),
+pairs AS (SELECT a.geom AS a, b.geom AS b FROM g a, g b WHERE ST_SRID(a.geom) = ST_SRID(b.geom))
+SELECT count(*) AS pairs,
+  count(*) FILTER (WHERE orderingEquals(a, b) IS DISTINCT FROM ST_OrderingEquals(a, b)) AS orderingequals,
+  count(*) FILTER (WHERE orderingEquals(a, b)) AS holds
+FROM pairs;
+
+WITH a(arr) AS (VALUES
+  (ARRAY[geometry 'Polygon((0 0,2 0,2 2,0 2,0 0))', 'Polygon((1 1,3 1,3 3,1 3,1 1))']),
+  (ARRAY[geometry 'Linestring(0 0,2 0)', 'Linestring(1 0,3 0)', 'Point(5 5)']),
+  (ARRAY[geometry 'Point(1 1)', 'Point(1 1)', 'Point(2 2)']))
+SELECT count(*) FILTER (WHERE NOT ST_Equals(geoUnion(arr), ST_Union(arr))) AS geounion
+FROM a;
+
+-- The answers above are not empty: the SRID and the size of a polygon, the
+-- points of a line, its second point, the azimuth of a diagonal, the union of
+-- two squares and of the parts of a multipolygon
+SELECT SRID(geometry 'SRID=3812;Polygon((0 0,4 0,4 4,0 4,0 0))');
+SELECT memSize(geometry 'Point(1 2)');
+SELECT isEmpty(geometry 'Point empty'), isEmpty(geometry 'Point(1 2)');
+SELECT ST_AsText(points(geometry 'Linestring(2 2,6 2,6 5)'));
+SELECT ST_AsText(pointN(geometry 'Linestring(2 2,6 2,6 5)', 2));
+SELECT round(azimuth(geometry 'Point(0 0)', geometry 'Point(1 1)')::numeric, 6);
+SELECT ST_AsText(geoUnion(ARRAY[geometry 'Polygon((0 0,2 0,2 2,0 2,0 0))',
+  'Polygon((1 1,3 1,3 3,1 3,1 1))']));
+SELECT ST_AsText(unaryUnion(geometry
+  'MultiPolygon(((0 0,2 0,2 2,0 2,0 0)),((1 1,3 1,3 3,1 3,1 1)))'));
+SELECT orderingEquals(geometry 'Linestring(0 0,1 1)', geometry 'Linestring(1 1,0 0)');
+
+-- A geography answers its SRID, size and emptiness, and the union of an array
+-- of geographies is a geography
+SELECT SRID(geography 'Point(4.35 50.85)'), memSize(geography 'Point(4.35 50.85)'),
+  isEmpty(geography 'Point(4.35 50.85)');
+SELECT SRID(setSRID(geography 'Point(4.35 50.85)', 4258));
+SELECT ST_AsText(geoUnion(ARRAY[geography 'Point(1 1)', 'Point(2 2)']));
+
+-- The SRID is set as PostGIS sets it, clamping a negative one to 0, and the
+-- invalid SRID is refused
+SELECT SRID(setSRID(geometry 'Point(1 1)', -1));
+SELECT setSRID(geometry 'Point(1 1)', 1000001);
+-- The union of an empty array is NULL
+SELECT geoUnion(ARRAY[]::geometry[]);
+-- The union of an empty geometry is that geometry, as ST_UnaryUnion answers it
+WITH e(geom) AS (VALUES (geometry 'Point empty'), (geometry 'SRID=3812;Linestring empty'),
+  (geometry 'Polygon empty'), (geometry 'MultiPolygon empty'), (geometry 'GeometryCollection empty'))
+SELECT ST_AsEWKT(geom), ST_AsEWKT(unaryUnion(geom)), ST_AsEWKT(ST_UnaryUnion(geom)) FROM e;
+
+-------------------------------------------------------------------------------
+
+-------------------------------------------------------------------------------
+-- Constructors
+-- A collection takes its type from the types of the geometries alone, as
+-- ST_Collect gives it, a single point included, and a line joins the points
+-- and lines of an array, as ST_MakeLine joins them; an empty array answers NULL
+-------------------------------------------------------------------------------
+
+WITH a(arr) AS (VALUES
+  (ARRAY[geometry 'Point(1 1)']),
+  (ARRAY[geometry 'Linestring(0 0,1 1)']),
+  (ARRAY[geometry 'Point(1 1)', geometry 'Point(2 2)']),
+  (ARRAY[geometry 'Point(1 1)', geometry 'Linestring(0 0,1 1)']),
+  (ARRAY[geometry 'MultiPoint(1 1,2 2)']),
+  (ARRAY[geometry 'Polygon((0 0,1 0,1 1,0 0))', geometry 'Polygon((2 2,3 2,3 3,2 2))']),
+  (ARRAY[geometry 'Point(1 1)', geometry 'Point(2 2)', geometry 'Linestring(2 2,3 0)']))
+SELECT ST_AsText(collect(arr)), ST_AsText(ST_Collect(arr)) = ST_AsText(collect(arr)) AS collect_agrees,
+  ST_AsText(makeLine(arr)) IS NOT DISTINCT FROM ST_AsText(ST_MakeLine(arr)) AS makeline_agrees
+FROM a;
+SELECT collect(ARRAY[]::geometry[]) IS NULL, makeLine(ARRAY[]::geometry[]) IS NULL;
+SELECT ST_AsEWKT(makePoint(4.35, 50.85, 4326)),
+  ST_AsEWKT(makePoint(4.35, 50.85, 4326)) = ST_AsEWKT(ST_Point(4.35, 50.85, 4326)) AS point_agrees,
+  ST_AsEWKT(makePoint(1, 2, 3, 3812)),
+  ST_AsEWKT(makePoint(1, 2, 3, 3812)) = ST_AsEWKT(ST_PointZ(1, 2, 3, 3812)) AS pointz_agrees,
+  ST_AsEWKT(makePoint(1, 2, 0));
+SELECT ST_AsEWKT(makePoint(1, 2, 1000000000)) = ST_AsEWKT(ST_Point(1, 2, 1000000000)) AS clamped_srid_agrees;
+/* Errors */
+SELECT makeLine(ARRAY[geometry 'SRID=4326;Point(1 1)', geometry 'SRID=4326;Point(2 2)', geometry 'SRID=3812;Point(3 3)']);
+SELECT collect(ARRAY[geometry 'SRID=4326;Point(1 1)', geometry 'SRID=3812;Point(3 3)']);
+SELECT makePoint('NaN', 1, 4326);
+SELECT makePoint(1, 2, 'Infinity', 4326);
+
+-------------------------------------------------------------------------------
+
+-------------------------------------------------------------------------------
+-- Output and transformation
+-- Each answers as the PostGIS function of the same name with the prefix ST_,
+-- the GeoJSON naming the reference system its options ask for, and a
+-- geography is transformed only into a lon/lat coordinate system
+-------------------------------------------------------------------------------
+
+WITH g(id, geom) AS (VALUES
+  (1, geometry 'Polygon((0 0,4 0,4 4,0 4,0 0))'),
+  (2, geometry 'Point(2 2)'),
+  (3, geometry 'Point(4 2)'),
+  (4, geometry 'Point(5 5)'),
+  (5, geometry 'Linestring(2 2,6 2)'),
+  (6, geometry 'Polygon((1 1,2 1,2 2,1 2,1 1))'),
+  (7, geometry 'Polygon((4 0,6 0,6 4,4 4,4 0))'),
+  (8, geometry 'Linestring(0 0,4 0)'),
+  (9, geometry 'MultiPoint(1 1,5 5)'),
+  (10, geometry 'Polygon((2 2,6 2,6 6,2 6,2 2))'),
+  (11, geometry 'Point empty'),
+  (12, geometry 'Linestring Z(1.123456789 2.5 3,4 5.25 6)'),
+  (13, geometry 'CircularString(0 0,1 1,2 0)'),
+  (14, geometry 'SRID=3857;Point(1.123456789 2)'),
+  (15, geometry 'SRID=4326;Linestring(1 1,2 2)'))
+SELECT
+  count(*) FILTER (WHERE asText(geom) IS DISTINCT FROM ST_AsText(geom)) AS astext,
+  count(*) FILTER (WHERE asText(geom, 3) IS DISTINCT FROM ST_AsText(geom, 3)) AS astext3,
+  count(*) FILTER (WHERE asEWKT(geom) IS DISTINCT FROM ST_AsEWKT(geom)) AS asewkt,
+  count(*) FILTER (WHERE asEWKT(geom, 3) IS DISTINCT FROM ST_AsEWKT(geom, 3)) AS asewkt3,
+  count(*) FILTER (WHERE asEWKB(geom) IS DISTINCT FROM ST_AsEWKB(geom)) AS asewkb,
+  count(*) FILTER (WHERE asEWKB(geom, 'XDR') IS DISTINCT FROM ST_AsEWKB(geom, 'XDR')) AS asewkbxdr,
+  count(*) FILTER (WHERE asEWKB(geom, 'NDR') IS DISTINCT FROM ST_AsEWKB(geom, 'NDR')) AS asewkbndr
+FROM g;
+/* The byte order is read from the whole text, in either case; any other text is refused */
+SELECT asEWKB(geometry 'Point(1 2)', 'xdr') = ST_AsEWKB(geometry 'Point(1 2)', 'XDR'),
+  asEWKB(geography 'Point(1 2)', 'ndr') = ST_AsEWKB(geometry 'SRID=4326;Point(1 2)', 'NDR');
+SELECT asEWKB(geometry 'Point(1 2)', 'big');
+/* The GeoJSON of the same geometries but the arc, which GeoJSON cannot state */
+WITH g(id, geom) AS (VALUES
+  (1, geometry 'Polygon((0 0,4 0,4 4,0 4,0 0))'),
+  (2, geometry 'Point(2 2)'),
+  (5, geometry 'Linestring(2 2,6 2)'),
+  (9, geometry 'MultiPoint(1 1,5 5)'),
+  (11, geometry 'Point empty'),
+  (12, geometry 'Linestring Z(1.123456789 2.5 3,4 5.25 6)'),
+  (14, geometry 'SRID=3857;Point(1.123456789 2)'),
+  (15, geometry 'SRID=4326;Linestring(1 1,2 2)'))
+SELECT
+  count(*) FILTER (WHERE asGeoJSON(geom) IS DISTINCT FROM ST_AsGeoJSON(geom)) AS asgeojson,
+  count(*) FILTER (WHERE asGeoJSON(geom, 4, 0) IS DISTINCT FROM ST_AsGeoJSON(geom, 4, 0)) AS asgeojson0,
+  count(*) FILTER (WHERE asGeoJSON(geom, 9, 1) IS DISTINCT FROM ST_AsGeoJSON(geom, 9, 1)) AS asgeojson1,
+  count(*) FILTER (WHERE asGeoJSON(geom, 9, 2) IS DISTINCT FROM ST_AsGeoJSON(geom, 9, 2)) AS asgeojson2,
+  count(*) FILTER (WHERE asGeoJSON(geom, 9, 4) IS DISTINCT FROM ST_AsGeoJSON(geom, 9, 4)) AS asgeojson4,
+  count(*) FILTER (WHERE asGeoJSON(geom, 9, 7) IS DISTINCT FROM ST_AsGeoJSON(geom, 9, 7)) AS asgeojson7
+FROM g;
+
+/* The GeoJSON names the system the options ask for */
+SELECT asGeoJSON(geometry 'SRID=3857;Point(1 2)');
+SELECT asGeoJSON(geometry 'SRID=3857;Point(1 2)', 9, 4);
+SELECT asGeoJSON(geometry 'SRID=4326;Point(1 2)');
+SELECT asGeoJSON(geometry 'SRID=4326;Point(1 2)', 9, 2);
+
+/* Geographies */
+WITH g(geog) AS (VALUES
+  (geography 'Point(4.35 50.85)'),
+  (geography 'Linestring(4.35 50.85,2.35 48.85)'),
+  (geography 'SRID=4269;Polygon((0 0,1 0,1 1,0 1,0 0))'),
+  (geography 'Point empty'))
+SELECT
+  count(*) FILTER (WHERE asText(geog) IS DISTINCT FROM ST_AsText(geog)) AS astext,
+  count(*) FILTER (WHERE asEWKT(geog) IS DISTINCT FROM ST_AsEWKT(geog)) AS asewkt,
+  count(*) FILTER (WHERE asEWKB(geog) IS DISTINCT FROM ST_AsEWKB(geog::geometry)) AS asewkb,
+  count(*) FILTER (WHERE asGeoJSON(geog) IS DISTINCT FROM ST_AsGeoJSON(geog)) AS asgeojson,
+  count(*) FILTER (WHERE asGeoJSON(geog, 9, 1) IS DISTINCT FROM ST_AsGeoJSON(geog, 9, 1)) AS asgeojson1
+FROM g;
+
+/* The transformation of a geometry and of a geography, byte for byte */
+WITH g(geom, srid) AS (VALUES
+  (geometry 'SRID=4326;Point(4.35 50.85)', 3857),
+  (geometry 'SRID=4326;Point(4.35 50.85)', 3812),
+  (geometry 'SRID=4326;Linestring(4.35 50.85,2.35 48.85)', 2154),
+  (geometry 'SRID=4326;Polygon((4 50,5 50,5 51,4 51,4 50))', 32631),
+  (geometry 'SRID=3857;Point(484245.3 6594434.7)', 4326),
+  (geometry 'SRID=4326;Point Z(4.35 50.85 100)', 4978),
+  (geometry 'SRID=4326;Point(4.35 50.85)', 4326),
+  (geometry 'SRID=4326;Point empty', 3857),
+  (ST_Segmentize(geometry 'SRID=4326;Polygon((-35.58 24.60,44.83 24.60,44.83 84.73,
+    -35.58 84.73,-35.58 24.60))', 1), 3035))
+SELECT count(*) FILTER (WHERE ST_AsEWKB(transform(geom, srid)) IS DISTINCT FROM
+  ST_AsEWKB(ST_Transform(geom, srid))) AS transform
+FROM g;
+SELECT asEWKB(transform(geography 'Point(4.35 50.85)', 4269)) =
+  ST_AsEWKB(ST_Transform(geometry 'SRID=4326;Point(4.35 50.85)', 4269));
+SELECT asEWKT(transform(geometry 'SRID=4326;Point(4.35 50.85)', 3857), 2);
+
+/* The densification of a geometry and of a geography, byte for byte */
+WITH g(geom, len) AS (VALUES
+  (geometry 'Point(1 1)', 0.5),
+  (geometry 'MultiPoint(1 1,5 5)', 0.5),
+  (geometry 'Linestring(0 0,3 0)', 1),
+  (geometry 'Linestring(0 0,4 0)', 1.5),
+  (geometry 'SRID=3857;Linestring Z(0 0 0,10 10 10)', 3),
+  (geometry 'Linestring M(0 0 0,10 0 5)', 4),
+  (geometry 'Polygon((0 0,4 0,4 4,0 4,0 0),(1 1,2 1,2 2,1 1))', 1),
+  (geometry 'MultiPolygon(((0 0,2 0,2 2,0 0)),((5 5,7 5,7 7,5 5)))', 0.7),
+  (geometry 'GeometryCollection(Point(1 1),Linestring(0 0,3 3))', 1),
+  (geometry 'CircularString(0 0,1 1,2 0)', 0.1),
+  (geometry 'Triangle((0 0,4 0,0 4,0 0))', 1),
+  (geometry 'Linestring empty', 1),
+  (geometry 'SRID=4326;Polygon((-35.58 24.60,44.83 24.60,44.83 84.73,
+    -35.58 84.73,-35.58 24.60))', 1))
+SELECT count(*) AS rows,
+  count(*) FILTER (WHERE ST_AsEWKB(segmentize(geom, len)) IS DISTINCT FROM
+    ST_AsEWKB(ST_Segmentize(geom, len))) AS segmentize
+FROM g;
+WITH g(geog, len) AS (VALUES
+  (geography 'Point(4.35 50.85)', 1000),
+  (geography 'MultiPoint(4.35 50.85,2.35 48.85)', -1),
+  (geography 'Linestring(4.35 50.85,2.35 48.85)', 50000),
+  (geography 'Linestring Z(0 0 0,0 1 100)', 20000),
+  (geography 'Polygon((0 0,1 0,1 1,0 1,0 0))', 30000),
+  (geography 'GeometryCollection(Point(1 1),Linestring(0 0,1 1))', 40000),
+  (geography 'Linestring empty', 1000))
+SELECT count(*) AS rows,
+  count(*) FILTER (WHERE ST_AsEWKB(segmentize(geog, len)::geometry) IS DISTINCT FROM
+    ST_AsEWKB(ST_Segmentize(geog, len)::geometry)) AS segmentize
+FROM g;
+SELECT ST_AsText(segmentize(geometry 'Linestring(0 0,3 0)', 1));
+SELECT ST_NPoints(segmentize(geometry 'SRID=4326;Polygon((-35.58 24.60,44.83 24.60,
+  44.83 84.73,-35.58 84.73,-35.58 24.60))', 1));
+/* Errors */
+SELECT transform(geography 'Point(4.35 50.85)', 3857);
+SELECT transform(geogset '{"Point(4.35 50.85)"}', 3857);
+SELECT transform(geometry 'Point(1 1)', 3857);
+SELECT segmentize(geometry 'Linestring(0 0,3 0)', 0);
+SELECT segmentize(geography 'Linestring(0 0,0 1)', 0);
+SELECT asGeoJSON(geometry 'CircularString(0 0,1 1,2 0)');
+
+-------------------------------------------------------------------------------
+
+-------------------------------------------------------------------------------
+-- A point is located on the serialized form of a (multi)polygon, as the
+-- interval tree of PostGIS locates it: inside, on the boundary of a ring, in a
+-- hole, in a polygon lying in the hole of another, on a repeated vertex, and an
+-- empty point, against every relationship that asks for the location
+-------------------------------------------------------------------------------
+
+WITH g(a, b) AS (VALUES
+  (geometry 'Polygon((0 0,4 0,4 4,0 4,0 0),(1 1,2 1,2 2,1 2,1 1))', geometry 'Point(1.5 1.5)'),
+  (geometry 'Polygon((0 0,4 0,4 4,0 4,0 0),(1 1,2 1,2 2,1 2,1 1))', geometry 'Point(1 1.5)'),
+  (geometry 'Polygon((0 0,4 0,4 4,0 4,0 0),(1 1,2 1,2 2,1 2,1 1))', geometry 'Point(3 3)'),
+  (geometry 'Polygon((0 0,4 0,4 4,0 4,0 0),(1 1,2 1,2 2,1 2,1 1))', geometry 'Point(4 2)'),
+  (geometry 'Polygon((0 0,4 0,4 4,0 4,0 0),(1 1,2 1,2 2,1 2,1 1))', geometry 'Point(5 5)'),
+  (geometry 'MultiPolygon(((0 0,4 0,4 4,0 4,0 0),(1 1,3 1,3 3,1 3,1 1)),((1.5 1.5,2.5 1.5,2.5 2.5,1.5 1.5)))', geometry 'Point(2.4 1.6)'),
+  (geometry 'MultiPolygon(((0 0,4 0,4 4,0 4,0 0),(1 1,3 1,3 3,1 3,1 1)),((1.5 1.5,2.5 1.5,2.5 2.5,1.5 1.5)))', geometry 'Point(1.2 2.8)'),
+  (geometry 'Polygon((0 0,4 0,4 0,4 4,0 4,0 0))', geometry 'Point(4 0)'),
+  (geometry 'Polygon((0 0,4 0,4 0,4 4,0 4,0 0))', geometry 'Point(2 0)'),
+  (geometry 'MultiPolygon(EMPTY,((0 0,4 0,4 4,0 0)))', geometry 'Point(3 1)'),
+  (geometry 'Polygon((0 0,4 0,4 4,0 0))', geometry 'Point empty'))
+SELECT
+  count(*) FILTER (WHERE contains(a, b) IS DISTINCT FROM ST_Contains(a, b)) AS contains,
+  count(*) FILTER (WHERE covers(a, b) IS DISTINCT FROM ST_Covers(a, b)) AS covers,
+  count(*) FILTER (WHERE intersects(a, b) IS DISTINCT FROM ST_Intersects(a, b)) AS intersects,
+  count(*) FILTER (WHERE intersects(b, a) IS DISTINCT FROM ST_Intersects(b, a)) AS intersects_ba,
+  count(*) FILTER (WHERE touches(a, b) IS DISTINCT FROM ST_Touches(a, b)) AS touches,
+  count(*) FILTER (WHERE touches(b, a) IS DISTINCT FROM ST_Touches(b, a)) AS touches_ba,
+  count(*) FILTER (WHERE ST_Contains(a, b)) AS n_contains,
+  count(*) FILTER (WHERE ST_Touches(a, b)) AS n_touches
+FROM g;
+
+-- The distance of a point and a line or a polygon is read on the serialized
+-- form of the line or the polygon, and is exactly the PostGIS one in both orders
+WITH g(a, b) AS (VALUES
+  (geometry 'Polygon((0 0,4 0,4 4,0 4,0 0),(1 1,2 1,2 2,1 2,1 1))', geometry 'Point(1.5 1.5)'),
+  (geometry 'Polygon((0 0,4 0,4 4,0 4,0 0),(1 1,2 1,2 2,1 2,1 1))', geometry 'Point(1.2 1.7)'),
+  (geometry 'Polygon((0 0,4 0,4 4,0 4,0 0),(1 1,2 1,2 2,1 2,1 1))', geometry 'Point(1 1.5)'),
+  (geometry 'Polygon((0 0,4 0,4 4,0 4,0 0),(1 1,2 1,2 2,1 2,1 1))', geometry 'Point(3 3)'),
+  (geometry 'Polygon((0 0,4 0,4 4,0 4,0 0),(1 1,2 1,2 2,1 2,1 1))', geometry 'Point(7 9)'),
+  (geometry 'Linestring(0 0,4 0,4 4)', geometry 'Point(2 2)'),
+  (geometry 'Linestring(0 0,4 0,4 4)', geometry 'Point(5 -1)'),
+  (geometry 'Linestring(0 0,0 0)', geometry 'Point(2 2)'))
+SELECT
+  count(*) FILTER (WHERE distance(a, b) IS DISTINCT FROM ST_Distance(a, b)) AS ab,
+  count(*) FILTER (WHERE distance(b, a) IS DISTINCT FROM ST_Distance(b, a)) AS ba,
+  count(*) FILTER (WHERE ST_Distance(a, b) = 0) AS zero,
+  count(*) FILTER (WHERE ST_Distance(a, b) > 0) AS positive
+FROM g;
+
+-- A polygon or a triangle with no ring adds no face: a collection, a
+-- multipolygon or a polyhedral surface holding one, first, last, in the
+-- middle or nested, answers as the same geometry without it (c), in 3D and in
+-- 2D, in both orders
+WITH g(id, a, b, c) AS (VALUES
+  (1, geometry 'Point Z(0 0 0)',
+    geometry 'GeometryCollection Z(Point Z(0 0 0),Polygon Z EMPTY)',
+    geometry 'GeometryCollection Z(Point Z(0 0 0))'),
+  (2, geometry 'Point Z(0 0 1)',
+    geometry 'GeometryCollection Z(Polygon Z EMPTY,Polygon Z((-1 -1 0,1 -1 0,1 1 0,-1 1 0,-1 -1 0)))',
+    geometry 'GeometryCollection Z(Polygon Z((-1 -1 0,1 -1 0,1 1 0,-1 1 0,-1 -1 0)))'),
+  (3, geometry 'Linestring Z(-2 0 0,2 0 0)',
+    geometry 'GeometryCollection Z(Triangle Z EMPTY,Polygon Z((-1 -1 0,1 -1 0,1 1 0,-1 1 0,-1 -1 0)))',
+    geometry 'GeometryCollection Z(Polygon Z((-1 -1 0,1 -1 0,1 1 0,-1 1 0,-1 -1 0)))'),
+  (4, geometry 'Linestring Z(-2 0 1,2 0 1)',
+    geometry 'GeometryCollection Z(Polygon Z EMPTY,Triangle Z((0 0 0,1 0 0,0 1 0,0 0 0)))',
+    geometry 'GeometryCollection Z(Triangle Z((0 0 0,1 0 0,0 1 0,0 0 0)))'),
+  (5, geometry 'Point(0 0)',
+    geometry 'GeometryCollection(Point(0 0),Polygon EMPTY)',
+    geometry 'GeometryCollection(Point(0 0))'),
+  (6, geometry 'Point(3 0)',
+    geometry 'GeometryCollection(Polygon EMPTY,Polygon((-1 -1,1 -1,1 1,-1 1,-1 -1)))',
+    geometry 'GeometryCollection(Polygon((-1 -1,1 -1,1 1,-1 1,-1 -1)))'),
+  (7, geometry 'Linestring(-2 3,2 3)',
+    geometry 'GeometryCollection(Triangle EMPTY,Polygon((-1 -1,1 -1,1 1,-1 1,-1 -1)))',
+    geometry 'GeometryCollection(Polygon((-1 -1,1 -1,1 1,-1 1,-1 -1)))'),
+  (8, geometry 'Linestring Z(0 0 -1,0 0 1)',
+    geometry 'GeometryCollection Z(Polygon Z((-1 -1 0,1 -1 0,1 1 0,-1 1 0,-1 -1 0)),Polygon Z EMPTY)',
+    geometry 'GeometryCollection Z(Polygon Z((-1 -1 0,1 -1 0,1 1 0,-1 1 0,-1 -1 0)))'),
+  (9, geometry 'Point Z(0 0 5)',
+    geometry 'GeometryCollection Z(Point Z(0 0 0),Polygon Z EMPTY)',
+    geometry 'GeometryCollection Z(Point Z(0 0 0))'),
+  (11, geometry 'Point Z(0 0 0)',
+    geometry 'GeometryCollection Z(Polygon Z((-1 -1 0,1 -1 0,1 1 0,-1 1 0,-1 -1 0)),Polygon Z EMPTY,Point Z(5 5 5))',
+    geometry 'GeometryCollection Z(Polygon Z((-1 -1 0,1 -1 0,1 1 0,-1 1 0,-1 -1 0)),Point Z(5 5 5))'),
+  (12, geometry 'Point Z(0 0 1)',
+    geometry 'GeometryCollection Z(Point Z(0 0 0),GeometryCollection Z(Polygon Z EMPTY))',
+    geometry 'GeometryCollection Z(Point Z(0 0 0))'),
+  (13, geometry 'Point Z(0 0 1)',
+    geometry 'MultiPolygon Z(((-1 -1 0,1 -1 0,1 1 0,-1 1 0,-1 -1 0)),EMPTY)',
+    geometry 'MultiPolygon Z(((-1 -1 0,1 -1 0,1 1 0,-1 1 0,-1 -1 0)))'),
+  -- The WKB of PolyhedralSurface Z(((-1 -1 0,1 -1 0,1 1 0,-1 1 0,-1 -1 0)),EMPTY),
+  -- whose empty patch the text input does not read
+  (14, geometry 'Point Z(0 0 1)',
+    ('01F70300000200000001EB0300000100000005000000000000000000F0BF000000000000F0BF'
+     '0000000000000000000000000000F03F000000000000F0BF0000000000000000000000000000'
+     'F03F000000000000F03F0000000000000000000000000000F0BF000000000000F03F00000000'
+     '00000000000000000000F0BF000000000000F0BF000000000000000001EB03000000000000')::geometry,
+    geometry 'PolyhedralSurface Z(((-1 -1 0,1 -1 0,1 1 0,-1 1 0,-1 -1 0)))'),
+  (16, geometry 'Linestring(-2 3,2 3)',
+    geometry 'MultiPolygon(((-1 -1,1 -1,1 1,-1 1,-1 -1)),EMPTY)',
+    geometry 'MultiPolygon(((-1 -1,1 -1,1 1,-1 1,-1 -1)))')),
+-- A TIN of 17 triangles, more point arrays than the stack holds, and one of
+-- exactly 16, the polygon with no ring last: its rings would start one past
+-- the array allocated for the point arrays, and one past the rings on the
+-- stack
+tin(id, t) AS (
+  SELECT n, ('Tin Z(' || string_agg(format('((%s 0 0,%s 0 0,%s 1 0,%s 0 0))',
+    i, i + 1, i, i), ',' ORDER BY i) || ')')::geometry
+  FROM (VALUES (10, 17), (15, 16)) AS v(n, k), generate_series(0, k - 1) i
+  GROUP BY n),
+h(id, a, b, c) AS (
+  SELECT * FROM g UNION ALL
+  SELECT id, geometry 'Point Z(0.25 0.25 0)',
+    ST_Collect(t, geometry 'Polygon Z EMPTY'), ST_ForceCollection(t)
+  FROM tin)
+SELECT id, intersects(a, b) AS intersects_ab, intersects(b, a) AS intersects_ba,
+  dwithin(a, b, 1.5) AS dwithin_ab, dwithin(b, a, 1.5) AS dwithin_ba,
+  distance(a, b) AS distance_ab, distance(b, a) AS distance_ba,
+  (intersects(a, b), intersects(b, a), dwithin(a, b, 1.5), dwithin(b, a, 1.5),
+    distance(a, b), distance(b, a)) IS NOT DISTINCT FROM
+  (intersects(a, c), intersects(c, a), dwithin(a, c, 1.5), dwithin(c, a, 1.5),
+    distance(a, c), distance(c, a)) AS as_without
+FROM h ORDER BY id;
+
+-------------------------------------------------------------------------------
+-- Clustering
+-- The array forms answer as the PostGIS window functions ST_ClusterKMeans and
+-- ST_ClusterDBSCAN over the rows in the order of the array, and as the
+-- aggregates ST_ClusterIntersecting and ST_ClusterWithin, an empty geometry
+-- answering -1 in k-means and a noise point NULL in DBSCAN
+-------------------------------------------------------------------------------
+
+WITH g(id, geom) AS (VALUES
+  (1, geometry 'Point(0 0)'), (2, geometry 'Point(1 0)'), (3, geometry 'Point(0 1)'),
+  (4, geometry 'Point(10 10)'), (5, geometry 'Point(11 10)'), (6, geometry 'Point(10 11)'),
+  (7, geometry 'Point(20 0)'), (8, geometry 'Linestring(21 0,22 1)'),
+  (9, geometry 'Polygon((30 30,31 30,31 31,30 31,30 30))'), (10, geometry 'Point empty'))
+SELECT
+  (SELECT clusterKMeans(array_agg(geom ORDER BY id), 3) FROM g) AS kmeans,
+  (SELECT array_agg(c ORDER BY id) FROM (SELECT id, ST_ClusterKMeans(geom, 3) OVER (ORDER BY id) AS c FROM g) t) AS st_kmeans,
+  (SELECT clusterDBSCAN(array_agg(geom ORDER BY id), 1.5, 2) FROM g) AS dbscan,
+  (SELECT array_agg(c ORDER BY id) FROM (SELECT id, ST_ClusterDBSCAN(geom, 1.5, 2) OVER (ORDER BY id) AS c FROM g) t) AS st_dbscan;
+
+WITH g(id, geom) AS (VALUES
+  (1, geometry 'Linestring(0 0,1 1)'), (2, geometry 'Linestring(1 1,2 0)'),
+  (3, geometry 'Point(5 5)'), (4, geometry 'Polygon((4 4,6 4,6 6,4 6,4 4))'),
+  (5, geometry 'Point(10 10)'))
+SELECT
+  (SELECT array_agg(ST_AsText(c)) FROM unnest((SELECT clusterIntersecting(array_agg(geom ORDER BY id)) FROM g)) c) AS intersecting,
+  (SELECT array_agg(ST_AsText(c)) FROM unnest((SELECT ST_ClusterIntersecting(geom ORDER BY id) FROM g)) c) AS st_intersecting,
+  (SELECT array_agg(ST_AsText(c)) FROM unnest((SELECT clusterWithin(array_agg(geom ORDER BY id), 4) FROM g)) c) AS within,
+  (SELECT array_agg(ST_AsText(c)) FROM unnest((SELECT ST_ClusterWithin(geom, 4 ORDER BY id) FROM g)) c) AS st_within;
+
+SELECT clusterKMeans(ARRAY[]::geometry[], 1) IS NULL, clusterIntersecting(ARRAY[]::geometry[]) IS NULL;
+/* Errors */
+SELECT clusterKMeans(ARRAY[geometry 'Point(0 0)', geometry 'Point(1 1)'], 3);
+SELECT clusterDBSCAN(ARRAY[geometry 'Point(0 0)'], -1, 2);
+SELECT clusterWithin(ARRAY[geometry 'SRID=4326;Point(0 0)', geometry 'SRID=3812;Point(1 1)'], 1);
+
+-------------------------------------------------------------------------------

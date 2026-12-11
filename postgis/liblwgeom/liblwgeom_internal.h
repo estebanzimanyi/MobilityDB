@@ -276,17 +276,24 @@ double lwpoly_area(const LWPOLY *poly);
 double lwcurvepoly_area(const LWCURVEPOLY *curvepoly);
 double lwtriangle_area(const LWTRIANGLE *triangle);
 
-/**
-* Pull a #GBOX from the header of a #GSERIALIZED, if one is available. If
-* it is not, return LW_FAILURE.
-*/
-int gserialized_read_gbox_p(const GSERIALIZED *g, GBOX *gbox);
-
 /*
  * Populate a bounding box *without* allocating an LWGEOM. Useful for some performance
- * purposes. Use only if gserialized_read_gbox_p failed
+ * purposes. Use only where the header holds no box (MEOS)
  */
 int gserialized_peek_gbox_p(const GSERIALIZED *g, GBOX *gbox);
+
+/*
+ * Return LW_TRUE when a serialized type word names a type, and otherwise
+ * raise "Unknown geometry type: <word> - Invalid type" and return LW_FALSE
+ * (MEOS)
+ */
+int gserialized_type_known(uint32_t type);
+
+/*
+ * Return the name of the type a serialized type word states, "Invalid type"
+ * for a word above the type numbers (MEOS)
+ */
+const char *gserialized_type_word_name(uint32_t type);
 
 /**
 * Calculate required memory segment to contain a serialized form of the LWGEOM.

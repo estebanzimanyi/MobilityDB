@@ -1,0 +1,517 @@
+-- This test creates its indexes on copies of the tables of the setup scripts,
+-- which hide those tables in its session: every test reads them, and an
+-- index on them would change the plans of the other tests.
+CREATE TEMP TABLE tbl_intspanset AS TABLE tbl_intspanset;
+CREATE TEMP TABLE tbl_floatspanset AS TABLE tbl_floatspanset;
+ANALYZE tbl_intspanset, tbl_floatspanset;
+-------------------------------------------------------------------------------
+-- File span_ops.c
+-- Tests of operators for span types.
+-------------------------------------------------------------------------------
+DROP INDEX IF EXISTS tbl_intspanset_rtree_idx;
+NOTICE:  index "tbl_intspanset_rtree_idx" does not exist, skipping
+DROP INDEX IF EXISTS tbl_floatspanset_rtree_idx;
+NOTICE:  index "tbl_floatspanset_rtree_idx" does not exist, skipping
+DROP INDEX IF EXISTS tbl_intspanset_quadtree_idx;
+NOTICE:  index "tbl_intspanset_quadtree_idx" does not exist, skipping
+DROP INDEX IF EXISTS tbl_floatspanset_quadtree_idx;
+NOTICE:  index "tbl_floatspanset_quadtree_idx" does not exist, skipping
+-------------------------------------------------------------------------------
+CREATE INDEX tbl_intspanset_rtree_idx ON tbl_intspanset USING GIST(i);
+CREATE INDEX tbl_floatspanset_rtree_idx ON tbl_floatspanset USING GIST(f);
+SELECT COUNT(*) FROM tbl_intspanset WHERE i @> 50;
+ count 
+-------
+    26
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i -|- 96;
+ count 
+-------
+    13
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i << 15;
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i &< 15;
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i >> 85;
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i &> 85;
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i && intspan '[45, 55]';
+ count 
+-------
+    84
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i @> intspan '[45, 55]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i <@ intspan '[45, 55]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i -|- intspan '[96, 105]';
+ count 
+-------
+    13
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i << intspan '[15, 25]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i &< intspan '[15, 25]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i >> intspan '[85, 95]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i &> intspan '[85, 95]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT i <-> 101 FROM tbl_intspanset ORDER BY 1 LIMIT 3;
+ ?column? 
+----------
+        2
+        2
+        2
+(3 rows)
+
+SELECT i <-> intspan '[101,105]' FROM tbl_intspanset ORDER BY 1 LIMIT 3;
+ ?column? 
+----------
+        2
+        2
+        2
+(3 rows)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f @> 50.0;
+ count 
+-------
+    20
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f -|- 50.0;
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f << 15.0;
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f &< 15.0;
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f >> 85.0;
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f &> 85.0;
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f && floatspan '[45, 55]';
+ count 
+-------
+    74
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f @> floatspan '[45, 55]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f <@ floatspan '[45, 55]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f << floatspan '[15, 25]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f &< floatspan '[15, 25]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f >> floatspan '[85, 95]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f &> floatspan '[85, 95]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT round((f <-> 101.0), 6) FROM tbl_floatspanset ORDER BY 1 LIMIT 3;
+  round   
+----------
+        0
+ 0.148397
+ 0.963903
+(3 rows)
+
+SELECT round((f <-> floatspan '[101,105]'), 6) FROM tbl_floatspanset ORDER BY 1 LIMIT 3;
+  round   
+----------
+        0
+ 0.148397
+ 0.963903
+(3 rows)
+
+DROP INDEX IF EXISTS tbl_intspanset_rtree_idx;
+DROP INDEX IF EXISTS tbl_floatspanset_rtree_idx;
+-------------------------------------------------------------------------------
+CREATE INDEX tbl_intspanset_quadtree_idx ON tbl_intspanset USING SPGIST(i);
+CREATE INDEX tbl_floatspanset_quadtree_idx ON tbl_floatspanset USING SPGIST(f);
+SELECT COUNT(*) FROM tbl_intspanset WHERE i @> 50;
+ count 
+-------
+    26
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i -|- 96;
+ count 
+-------
+    13
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i << 15;
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i &< 15;
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i >> 85;
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i &> 85;
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i && intspan '[45, 55]';
+ count 
+-------
+    84
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i @> intspan '[45, 55]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i <@ intspan '[45, 55]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i -|- intspan '[96, 105]';
+ count 
+-------
+    13
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i << intspan '[15, 25]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i &< intspan '[15, 25]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i >> intspan '[85, 95]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_intspanset WHERE i &> intspan '[85, 95]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT i <-> 101 FROM tbl_intspanset ORDER BY 1 LIMIT 3;
+ ?column? 
+----------
+        2
+        2
+        2
+(3 rows)
+
+SELECT i <-> intspan '[101,105]' FROM tbl_intspanset ORDER BY 1 LIMIT 3;
+ ?column? 
+----------
+        2
+        2
+        2
+(3 rows)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f @> 50.0;
+ count 
+-------
+    20
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f -|- 50.0;
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f << 15.0;
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f &< 15.0;
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f >> 85.0;
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f &> 85.0;
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f && floatspan '[45, 55]';
+ count 
+-------
+    74
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f @> floatspan '[45, 55]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f <@ floatspan '[45, 55]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f << floatspan '[15, 25]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f &< floatspan '[15, 25]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f >> floatspan '[85, 95]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT COUNT(*) FROM tbl_floatspanset WHERE f &> floatspan '[85, 95]';
+ count 
+-------
+     0
+(1 row)
+
+SELECT round((f <-> 101.0), 6) FROM tbl_floatspanset ORDER BY 1 LIMIT 3;
+  round   
+----------
+        0
+ 0.148397
+ 0.963903
+(3 rows)
+
+SELECT round((f <-> floatspan '[101,105]'), 6) FROM tbl_floatspanset ORDER BY 1 LIMIT 3;
+  round   
+----------
+        0
+ 0.148397
+ 0.963903
+(3 rows)
+
+DROP INDEX IF EXISTS tbl_intspanset_quadtree_idx;
+DROP INDEX IF EXISTS tbl_floatspanset_quadtree_idx;
+-------------------------------------------------------------------------------
+-------------------------------------------------------------------------------
+-- Exclusion constraints
+-------------------------------------------------------------------------------
+CREATE TEMP TABLE tbl_datespanset_excl (k int, d datespanset,
+  EXCLUDE USING gist (d WITH &&));
+INSERT INTO tbl_datespanset_excl VALUES
+  (1, '{[2001-01-01, 2001-01-05), [2001-01-10, 2001-01-15)}'),
+  (2, '{[2001-01-05, 2001-01-10)}');
+/* Errors */
+INSERT INTO tbl_datespanset_excl VALUES (3, '{[2001-01-12, 2001-01-20)}');
+ERROR:  conflicting key value violates exclusion constraint "tbl_datespanset_excl_d_excl"
+DETAIL:  Key (d)=({[01-12-2001, 01-20-2001)}) conflicts with existing key (d)=({[01-01-2001, 01-05-2001), [01-10-2001, 01-15-2001)}).
+SELECT k, d FROM tbl_datespanset_excl ORDER BY k;
+ k |                          d                           
+---+------------------------------------------------------
+ 1 | {[01-01-2001, 01-05-2001), [01-10-2001, 01-15-2001)}
+ 2 | {[01-05-2001, 01-10-2001)}
+(2 rows)
+
+DROP TABLE tbl_datespanset_excl;
+CREATE TEMP TABLE tbl_tstzspanset_excl (k int, t tstzspanset,
+  EXCLUDE USING gist (t WITH &&));
+INSERT INTO tbl_tstzspanset_excl VALUES
+  (1, '{[2001-01-01, 2001-01-05), [2001-01-10, 2001-01-15)}'),
+  (2, '{[2001-01-05, 2001-01-10)}');
+/* Errors */
+INSERT INTO tbl_tstzspanset_excl VALUES (3, '{[2001-01-12, 2001-01-20)}');
+ERROR:  conflicting key value violates exclusion constraint "tbl_tstzspanset_excl_t_excl"
+DETAIL:  Key (t)=({[Fri Jan 12 00:00:00 2001 PST, Sat Jan 20 00:00:00 2001 PST)}) conflicts with existing key (t)=({[Mon Jan 01 00:00:00 2001 PST, Fri Jan 05 00:00:00 2001 PST), [Wed Jan 10 00:00:00 2001 PST, Mon Jan 15 00:00:00 2001 PST)}).
+SELECT COUNT(*) FROM tbl_tstzspanset_excl;
+ count 
+-------
+     2
+(1 row)
+
+DROP TABLE tbl_tstzspanset_excl;
+CREATE TEMP TABLE tbl_datespan_excl (k int, d datespan,
+  EXCLUDE USING gist (d WITH &&));
+INSERT INTO tbl_datespan_excl VALUES
+  (1, '[2001-01-01, 2001-01-05)'), (2, '[2001-01-05, 2001-01-10)');
+/* Errors */
+INSERT INTO tbl_datespan_excl VALUES (3, '[2001-01-06, 2001-01-08)');
+ERROR:  conflicting key value violates exclusion constraint "tbl_datespan_excl_d_excl"
+DETAIL:  Key (d)=([01-06-2001, 01-08-2001)) conflicts with existing key (d)=([01-05-2001, 01-10-2001)).
+SELECT COUNT(*) FROM tbl_datespan_excl;
+ count 
+-------
+     2
+(1 row)
+
+DROP TABLE tbl_datespan_excl;
+-------------------------------------------------------------------------------
+-------------------------------------------------------------------------------
+-- The nearest span sets of dates and of timestamps, read through the GiST index
+CREATE TEMP TABLE tbl_datespanset AS TABLE tbl_datespanset;
+CREATE TEMP TABLE tbl_tstzspanset AS TABLE tbl_tstzspanset;
+ANALYZE tbl_datespanset, tbl_tstzspanset;
+CREATE INDEX tbl_datespanset_rtree_idx ON tbl_datespanset USING GIST(d);
+CREATE INDEX tbl_tstzspanset_rtree_idx ON tbl_tstzspanset USING GIST(t);
+SET enable_seqscan = off;
+EXPLAIN (COSTS OFF) SELECT d <-> date '2001-06-01' FROM tbl_datespanset
+  ORDER BY d <-> date '2001-06-01' LIMIT 3;
+                             QUERY PLAN                              
+---------------------------------------------------------------------
+ Limit
+   ->  Index Scan using tbl_datespanset_rtree_idx on tbl_datespanset
+         Order By: (d <-> '06-01-2001'::date)
+(3 rows)
+
+SELECT d <-> date '2001-06-01' FROM tbl_datespanset
+  ORDER BY d <-> date '2001-06-01' LIMIT 3;
+ ?column? 
+----------
+        0
+        0
+        0
+(3 rows)
+
+EXPLAIN (COSTS OFF) SELECT t <-> timestamptz '2001-06-01' FROM tbl_tstzspanset
+  ORDER BY t <-> timestamptz '2001-06-01' LIMIT 3;
+                                     QUERY PLAN                                     
+------------------------------------------------------------------------------------
+ Limit
+   ->  Index Scan using tbl_tstzspanset_rtree_idx on tbl_tstzspanset
+         Order By: (t <-> 'Fri Jun 01 00:00:00 2001 PDT'::timestamp with time zone)
+(3 rows)
+
+SELECT t <-> timestamptz '2001-06-01' FROM tbl_tstzspanset
+  ORDER BY t <-> timestamptz '2001-06-01' LIMIT 3;
+         ?column?          
+---------------------------
+ @ 1 day 12 hours 50 mins
+ @ 2 days 14 hours 24 mins
+ @ 2 days 20 hours 19 mins
+(3 rows)
+
+RESET enable_seqscan;
+DROP INDEX tbl_datespanset_rtree_idx;
+DROP INDEX tbl_tstzspanset_rtree_idx;
+-------------------------------------------------------------------------------

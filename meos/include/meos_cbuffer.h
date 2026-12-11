@@ -43,6 +43,14 @@
 #include <meos.h>
 #include <meos_geo.h>
 
+/* The functions declared below are the MEOS API, which the MobilityDB
+ * extension exports as libmeos does, so that another extension loaded in the
+ * backend can call them; every other function of the extension stays hidden */
+#if defined(__GNUC__) && ! defined(_WIN32) && ! defined(__CYGWIN__)
+#pragma GCC visibility push(default)
+#endif
+
+
 /*****************************************************************************
  * Type definitions
  *****************************************************************************/
@@ -113,6 +121,8 @@ extern char *cbuffer_as_ewkt(const Cbuffer *cb, int maxdd, size_t *size_out);
 extern char *cbuffer_as_hexewkb(const Cbuffer *cb, uint8_t variant, size_t *size_out);
 extern char *cbuffer_as_hexwkb(const Cbuffer *cb, uint8_t variant, size_t *size_out);
 extern char *cbuffer_as_text(const Cbuffer *cb, int maxdd, size_t *size_out);
+extern char **cbufferarr_as_ewkt(const Cbuffer **cbarr, int count, int maxdd);
+extern char **cbufferarr_as_text(const Cbuffer **cbarr, int count, int maxdd);
 extern uint8_t *cbuffer_as_wkb(const Cbuffer *cb, uint8_t variant, size_t *size_out);
 extern Cbuffer *cbuffer_from_hexwkb(const char *hexwkb);
 extern Cbuffer *cbuffer_from_wkb(const uint8_t *wkb, size_t size);
@@ -170,8 +180,8 @@ extern STBox *cbuffer_timestamptz_to_stbox(const Cbuffer *cb, TimestampTz t);
 
 extern double distance_cbuffer_cbuffer(const Cbuffer *cb1, const Cbuffer *cb2);
 extern double distance_cbuffer_geo(const Cbuffer *cb, const GSERIALIZED *gs);
-extern double distance_cbuffer_stbox(const Cbuffer *cb, const STBox *box);
-extern double nad_cbuffer_stbox(const Cbuffer *cb, const STBox *box);
+extern double distance_cbuffer_stbox(const Cbuffer *cb, const STBox *bbox);
+extern double nad_cbuffer_stbox(const Cbuffer *cb, const STBox *bbox);
 
 /* Comparison functions */
 
@@ -251,6 +261,7 @@ extern TSequenceSet *tcbufferseqset_from_base_tstzspanset(const Cbuffer *cb, con
 extern Cbuffer *tcbuffer_end_value(const Temporal *temp);
 extern Set *tcbuffer_points(const Temporal *temp);
 extern Set *tcbuffer_radius(const Temporal *temp);
+extern double tcbuffer_space_time_volume(const Temporal *temp);
 extern GSERIALIZED *tcbuffer_traversed_area(const Temporal *temp, bool unary_union);
 extern GSERIALIZED *tcbuffer_convex_hull(const Temporal *temp);
 extern Cbuffer *tcbuffer_start_value(const Temporal *temp);
@@ -284,10 +295,10 @@ extern Temporal *tcbuffer_translate(const Temporal *temp, double deltax, double 
 
 extern Temporal *tcbuffer_at_cbuffer(const Temporal *temp, const Cbuffer *cb);
 extern Temporal *tcbuffer_at_geom(const Temporal *temp, const GSERIALIZED *gs);
-extern Temporal *tcbuffer_at_stbox(const Temporal *temp, const STBox *box, bool border_inc);
+extern Temporal *tcbuffer_at_stbox(const Temporal *temp, const STBox *bbox, bool border_inc);
 extern Temporal *tcbuffer_minus_cbuffer(const Temporal *temp, const Cbuffer *cb);
 extern Temporal *tcbuffer_minus_geom(const Temporal *temp, const GSERIALIZED *gs);
-extern Temporal *tcbuffer_minus_stbox(const Temporal *temp, const STBox *box, bool border_inc);
+extern Temporal *tcbuffer_minus_stbox(const Temporal *temp, const STBox *bbox, bool border_inc);
 
 /*****************************************************************************
  * Distance functions
@@ -298,7 +309,7 @@ extern Temporal *tdistance_tcbuffer_geo(const Temporal *temp, const GSERIALIZED 
 extern Temporal *tdistance_tcbuffer_tcbuffer(const Temporal *temp1, const Temporal *temp2);
 extern double nad_tcbuffer_cbuffer(const Temporal *temp, const Cbuffer *cb);
 extern double nad_tcbuffer_geo(const Temporal *temp, const GSERIALIZED *gs);
-extern double nad_tcbuffer_stbox(const Temporal *temp, const STBox *box);
+extern double nad_tcbuffer_stbox(const Temporal *temp, const STBox *bbox);
 extern double nad_tcbuffer_tcbuffer(const Temporal *temp1, const Temporal *temp2);
 extern double mindistance_tcbuffer_tcbuffer(const Temporal *temp1, const Temporal *temp2, double threshold);
 extern double mindistance_tcbufferarr_tcbufferarr(const Temporal **arr1, int count1, const Temporal **arr2, int count2);
@@ -321,12 +332,18 @@ extern int always_eq_tcbuffer_tcbuffer(const Temporal *temp1, const Temporal *te
 extern int always_ne_cbuffer_tcbuffer(const Cbuffer *cb, const Temporal *temp);
 extern int always_ne_tcbuffer_cbuffer(const Temporal *temp, const Cbuffer *cb);
 extern int always_ne_tcbuffer_tcbuffer(const Temporal *temp1, const Temporal *temp2);
+extern int always_overlaps_stbox_tcbuffer(const STBox *bbox, const Temporal *temp);
+extern int always_overlaps_tcbuffer_stbox(const Temporal *temp, const STBox *bbox);
+extern int always_overlaps_tcbuffer_tcbuffer(const Temporal *temp1, const Temporal *temp2);
 extern int ever_eq_cbuffer_tcbuffer(const Cbuffer *cb, const Temporal *temp);
 extern int ever_eq_tcbuffer_cbuffer(const Temporal *temp, const Cbuffer *cb);
 extern int ever_eq_tcbuffer_tcbuffer(const Temporal *temp1, const Temporal *temp2);
 extern int ever_ne_cbuffer_tcbuffer(const Cbuffer *cb, const Temporal *temp);
 extern int ever_ne_tcbuffer_cbuffer(const Temporal *temp, const Cbuffer *cb);
 extern int ever_ne_tcbuffer_tcbuffer(const Temporal *temp1, const Temporal *temp2);
+extern int ever_overlaps_stbox_tcbuffer(const STBox *bbox, const Temporal *temp);
+extern int ever_overlaps_tcbuffer_stbox(const Temporal *temp, const STBox *bbox);
+extern int ever_overlaps_tcbuffer_tcbuffer(const Temporal *temp1, const Temporal *temp2);
 
 /* Temporal comparison functions */
 
@@ -438,5 +455,9 @@ extern Temporal *ttouches_tcbuffer_cbuffer(const Temporal *temp, const Cbuffer *
 extern Temporal *ttouches_tcbuffer_tcbuffer(const Temporal *temp1, const Temporal *temp2);
 
 /*****************************************************************************/
+
+#if defined(__GNUC__) && ! defined(_WIN32) && ! defined(__CYGWIN__)
+#pragma GCC visibility pop
+#endif
 
 #endif /* __MEOS_CBUFFER_H__ */

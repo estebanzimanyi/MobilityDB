@@ -33,7 +33,7 @@ SELECT trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
   [Pose(Point(0 0), 0.0)@2001-01-04, Pose(Point(2 0), 0.0)@2001-01-05]}';
 </programlisting>
 
-		<para>The reference geometry can be any polygon or polyhedral surface, with the dimension of the pose: a pose with a quaternion needs a reference geometry in three dimensions, and <varname>ST_Force3D</varname> gives a flat one, in the plane z = 0 of the body. Other values give an error. The pose interpolation is linear in translation and angular-shortest-path in rotation. SRIDs are inherited from the reference geometry and the pose; they must agree.</para>
+		<para>The reference geometry can be any polygon or polyhedral surface, with the dimension of the pose: a pose with a quaternion needs a reference geometry in three dimensions, and <varname>ST_Force3D</varname> gives a flat one, in the plane z = 0 of the body. A closed polyhedral surface bounds a solid, and the body is that solid: a point inside it meets the body, as PostGIS reads a geometry of <varname>ST_MakeSolid</varname>, whereas <varname>ST_3DIntersects</varname> reads the same text as its faces alone. An open polyhedral surface is its faces. Other values give an error. The pose interpolation is linear in translation and angular-shortest-path in rotation. SRIDs are inherited from the reference geometry and the pose; they must agree.</para>
 
 		<para>An SRID can be specified for a trgeometry at the beginning of the literal as shown below, or before its first pose, and it is then the SRID of the reference geometry and of every pose.</para>
 		<programlisting language="sql" xml:space="preserve" format="linespecific">
@@ -90,7 +90,7 @@ asMFJSON(trgeometry [, options integer=0 [, flags integer=0
 SELECT asMFJSON(trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
   Pose(Point(0 0),0)@2001-01-01');
 </programlisting>
-				<para><varname>asMFJSON</varname> does not yet support a polyhedral surface.</para>
+				<para>GeoJSON has no polyhedral surface, so a reference geometry that is a polyhedral surface is written as the <varname>MultiPolygon</varname> of its faces, which <varname>trgeometryFromMFJSON</varname> reads back as the polyhedral surface.</para>
 			</listitem>
 
 			<listitem xml:id="trgeometry_asEWKB">
@@ -191,13 +191,13 @@ SELECT asText(tpose(trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
 
 			<listitem xml:id="trgeometry_to_tgeompoint">
 				<indexterm significance="normal"><primary><varname>tgeompoint</varname></primary></indexterm>
-				<para>Return the centroid (antenna) trajectory as a temporal point</para>
+				<para>Return the trajectory of the position of the pose as a temporal point</para>
 				<programlisting role="syntax" xml:space="preserve" format="linespecific">
 tgeompoint(trgeometry) → tgeompoint
 tgeogpoint(trgeometry) → tgeogpoint
 tgeography(trgeometry) → tgeography
 </programlisting>
-				<para>The conversions follow the rule of <xref linkend="geo_geog_convert"/>.</para>
+				<para>The conversions follow the rule of <link linkend="geo_geog_convert"><varname>geomset::geogset</varname></link>.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT asText(tgeompoint(trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
   [Pose(Point(0 0), 0.0)@2001-01-01, Pose(Point(10 0), 0.0)@2001-01-02]'));
@@ -278,7 +278,7 @@ SELECT array_length( instants(trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
 
 			<listitem xml:id="trgeometry_points">
 				<indexterm significance="normal"><primary><varname>points</varname></primary></indexterm>
-				<para>Return the set of distinct centroid (antenna) points seen along the trgeometry</para>
+				<para>Return the set of distinct positions of the pose along the temporal rigid geometry</para>
 				<programlisting role="syntax" xml:space="preserve" format="linespecific">
 points(trgeometry) → geomset
 </programlisting>
@@ -346,9 +346,23 @@ SELECT ST_AsText(traversedArea( trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
   [Pose(Point(0 0), 0.0)@2001-01-01, Pose(Point(10 0), 0.0)@2001-01-02]', true));
 -- POLYGON((0 0,0 1,11 1,11 0,0 0))
 </programlisting>
-				<para>The argument is false unless it is given, and the function then answers the placements themselves gathered into one geometry, a multipolygon for a body that is a polygon, which is what a caller that does its own post-processing wants. With <varname>unary_union = true</varname> they are dissolved into the region they cover.</para>
+				<para>The argument is false unless it is given, and the function then answers the placements themselves gathered into one geometry, a multipolygon for a body that is a polygon, which is what a caller that does its own post-processing wants. With <varname>unary_union = true</varname> they are dissolved into the region they cover, which a sequence set covers within each of its sequences and nowhere in the gaps between them.</para>
 				<para><emphasis>Sampling note:</emphasis> the merged form of a convex body that translates is exact. Where the body turns, it is read at placements no more than 0.05 radians of turn apart, and nearer where it travels far while it turns, each vertex moving along the chord of its arc between two of them. The region then holds only ground the body covers and leaves out the bulge of the arcs past their chords: over a corpus of turning bodies, at most 5.8e-4 of the diameter of the body.</para>
-				<para>The merged form of a value in three dimensions is the region on the ground, with no Z. Where the body turns, its area is not yet the one the same value has in two dimensions.</para>
+				<para>The merged form of a value in three dimensions is the ground the body covers, with no Z: what each face sweeps on the ground between two placements the body translates between, or what each face covers at each placement of a value in step or discrete interpolation. The merged form of such a value that turns in linear interpolation is not yet supported.</para>
+				<para>The merged form of a body that is a polygon not convex, concave or with holes, that translates in linear interpolation is exact: the ground its placements cover and what the edges of its rings sweep between two of them, a point of a hole being covered where a wall of the body crosses it. Such a body that turns in linear interpolation is not yet supported: it sweeps more ground than its placements cover and less than their hull.</para>
+			</listitem>
+			<listitem xml:id="trgeometry_spaceTimeVolume">
+				<indexterm significance="normal"><primary><varname>spaceTimeVolume</varname></primary></indexterm>
+				<para>Return the space-time volume of the temporal rigid geometry, the integral of the area of its body over the time</para>
+				<programlisting role="syntax" xml:space="preserve" format="linespecific">
+spaceTimeVolume(trgeometry) → float
+</programlisting>
+				<para>A rigid motion keeps the area of the body, so the volume is the area of the reference geometry times the time the value holds, whatever the motion. The time is read in microseconds, as <link linkend="tnumber_integral"><varname>integral</varname></link> reads it, so the result is in the square units of the body times microseconds. A value of instants has a volume of zero; a value with Z coordinates is refused.</para>
+				<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT spaceTimeVolume(trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
+  [Pose(Point(0 0),0)@2026-01-01, Pose(Point(2 0),1)@2026-01-02]') / (24 * 3600 * 1e6);
+-- 1
+</programlisting>
 			</listitem>
 		</itemizedlist>
 	</sect1>
@@ -409,13 +423,13 @@ SELECT asText(round(bodyPointTrajectory( trgeometry 'Polygon((0 0, 1 0, 1 1, 0 1
 	<sect1 xml:id="trgeometry_motion_metrics">
 		<title>Motion Metrics</title>
 
-		<para>These functions report the motion of a temporal rigid geometry along its centroid trajectory.</para>
+		<para>These functions report the motion of a temporal rigid geometry along the trajectory of the position of its pose.</para>
 
 		<itemizedlist>
 			<listitem xml:id="trgeometry_length">
 				<indexterm significance="normal"><primary><varname>length</varname></primary></indexterm>
 				<indexterm significance="normal"><primary><varname>cumulativeLength</varname></primary></indexterm>
-				<para>Return the total length traversed by the centroid, or its cumulative length over time</para>
+				<para>Return the total length traversed by the position of the pose, or its cumulative length over time</para>
 				<programlisting role="syntax" xml:space="preserve" format="linespecific">
 length(trgeometry) → float
 cumulativeLength(trgeometry) → tfloat
@@ -429,7 +443,7 @@ SELECT length(trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
 
 			<listitem xml:id="trgeometry_speed">
 				<indexterm significance="normal"><primary><varname>speed</varname></primary></indexterm>
-				<para>Return the speed of the centroid as a temporal float</para>
+				<para>Return the speed of the position of the pose as a temporal float</para>
 				<programlisting role="syntax" xml:space="preserve" format="linespecific">
 speed(trgeometry) → tfloat
 </programlisting>
@@ -456,7 +470,7 @@ SELECT asText(angularSpeed(trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
 
 			<listitem xml:id="trgeometry_twcentroid">
 				<indexterm significance="normal"><primary><varname>twCentroid</varname></primary></indexterm>
-				<para>Return the time-weighted centroid of the centroid trajectory as a geometry</para>
+				<para>Return the time-weighted centroid of the trajectory of the position of the pose as a geometry</para>
 				<programlisting role="syntax" xml:space="preserve" format="linespecific">
 twCentroid(trgeometry) → geometry
 </programlisting>
@@ -472,7 +486,7 @@ SELECT ST_AsText(twCentroid(trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
 	<sect1 xml:id="trgeometry_transformations">
 		<title>Transformations</title>
 
-		<para>The standard sequence-modifying functions apply: <varname>round</varname>, <varname>setInterp</varname>, <varname>shiftTime</varname>, <varname>scaleTime</varname>, <varname>shiftScaleTime</varname>, <varname>deleteTimestamp</varname>, etc. <varname>round</varname> does not yet support a polyhedral surface, and the transformation to another SRID, <varname>transform</varname> and <varname>transformPipeline</varname>, is not yet supported for a temporal rigid geometry.</para>
+		<para>The standard sequence-modifying functions apply: <varname>round</varname>, <varname>setInterp</varname>, <varname>shiftTime</varname>, <varname>scaleTime</varname>, <varname>shiftScaleTime</varname>, <varname>deleteTimestamp</varname>, etc.</para>
 
 		<itemizedlist>
 			<listitem xml:id="trgeometry_round">
@@ -481,6 +495,7 @@ SELECT ST_AsText(twCentroid(trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
 				<programlisting role="syntax" xml:space="preserve" format="linespecific">
 round(trgeometry,integer) → trgeometry
 </programlisting>
+				<para>The coordinates of the reference geometry, a polygon or a polyhedral surface, are rounded as those of the poses are.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT asText(round( trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
   Pose(Point(1.123456789 1.123456789), 0.123456)@2001-01-01', 3));
@@ -730,6 +745,7 @@ SELECT asText(merge( trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
   trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
   [Pose(Point(0 0), 0.0)@2001-01-04, Pose(Point(5 0), 0.0)@2001-01-05]'));
 </programlisting>
+				<para>Two reference geometries are the same where they have the same rings and faces and the same points in the same order, each coordinate equal; any other pair gives an error.</para>
 			</listitem>
 		</itemizedlist>
 	</sect1>
@@ -737,7 +753,10 @@ SELECT asText(merge( trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
 	<sect1 xml:id="trgeometry_restrictions">
 		<title>Restrictions</title>
 
-		<para>The <varname>atGeometry</varname>, <varname>minusGeometry</varname>, <varname>atStbox</varname>, and <varname>minusStbox</varname> functions restrict a trgeometry to (the complement of) a geometry or a spatiotemporal box. The semantic mirrors <varname>tpose</varname>: a temporal rigid geometry is "in" a region at time <varname>t</varname> iff its body, the reference geometry placed by the pose at <varname>t</varname>, meets that region. <varname>atGeometry</varname> and <varname>minusGeometry</varname> are not yet supported for a value in three dimensions, nor for a geometry with Z or with holes, and <varname>atStbox</varname> and <varname>minusStbox</varname> do not yet read the Z dimension of a box.</para>
+		<para>The <varname>atGeometry</varname>, <varname>minusGeometry</varname>, <varname>atStbox</varname>, and <varname>minusStbox</varname> functions restrict a trgeometry to (the complement of) a geometry or a spatiotemporal box. The semantic mirrors <varname>tpose</varname>: a temporal rigid geometry is "in" a region at time <varname>t</varname> iff its body, the reference geometry placed by the pose at <varname>t</varname>, meets that region. <varname>atGeometry</varname> and <varname>minusGeometry</varname> restrict a value in three dimensions in step or discrete interpolation to a geometry with Z by each placement of its body, read in 3D as the ever and temporal relationships read it, a closed body as the solid it bounds; a value in two dimensions reads a geometry with Z in 2D. A value in three dimensions reads a geometry without Z by the footprint of its body on the ground, as it reads a box without Z, a segment that turns in three dimensions being not yet supported; a value in three dimensions in linear interpolation against a geometry with Z is not yet supported. <varname>atStbox</varname> and <varname>minusStbox</varname> read a box on the dimensions it shares with the value: in three dimensions where both have Z, and on the plane otherwise, where a value with Z in linear interpolation whose body lies in a plane of constant z is read as its projection to the ground. A value with Z in linear interpolation is not yet supported against a box with Z, nor where it turns in three dimensions.</para>
+		<para>A body with holes in linear interpolation is restricted where it meets the region, a region that a hole of the body holds at an instant not meeting it.</para>
+		<para>A geometry with holes is supported for a value in step or discrete interpolation, which holds each placement of its body and is restricted where the placement meets the geometry, holes read as outside it; for a value in linear interpolation it is not yet supported.</para>
+		<para>A value in linear interpolation whose body is a convex polygon without holes, against a point, a line or a convex polygon without holes, or a box, is in the region exactly when its distance to it is zero, as <varname>tIntersects</varname> answers it, so a contact at a single instant and a box flat in one dimension are read; the upper borders a tile leaves out, and the other bodies and regions, are read by the clip of the edges of the body, those of its holes included, against the vertices and segments of the region, so that a contact at a single instant is read there too.</para>
 
 		<itemizedlist>
 			<listitem xml:id="trgeometry_atValue">
@@ -808,18 +827,17 @@ SELECT getTime(atStbox( trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
 
 	<sect1 xml:id="trgeometry_distance">
 		<title>Distance Operations</title>
-		<para>Operands of different dimensions read the dimensions both of them have, see <xref linkend="tgeo_different_dimensions"/>.</para>
+		<para>Operands of different dimensions are read on the dimensions both have, see <xref linkend="tgeo_different_dimensions"/>: a temporal rigid geometry in two dimensions reads a geometry or a temporal point with Z in two dimensions, and a temporal rigid geometry in three dimensions facing an operand in two dimensions is read by its shadow on the ground, the exact projection of the body at every instant. The shadow of a flat body whose every pose turns only about the vertical is that body seen from above, in any interpolation. Any other body in step or discrete interpolation casts at each instant the projection of the body placed at its pose. The shadow of a body that tilts while it moves in linear interpolation changes its shape between its instants, so it is no rigid body, and a body with a height moving in linear interpolation has no reference polygon on the ground: both raise an error.</para>
 
 		<para>The distance functions compute the distance between the body of a temporal rigid geometry and a geometry, a temporal point, or the body of another temporal rigid geometry. The body at an instant is the reference geometry moved and turned by the pose at that instant.</para>
 
 		<para>The values of a temporal distance are exact. When a body turns, the distance between two instants does not change linearly, so the temporal distance also has an instant at each minimum and maximum of the distance. Thus the nearest approach distance and the nearest approach instant are exact.</para>
 
-		<para>The distance functions need a reference geometry that is a convex polygon without holes. A polygon of the other argument must also be convex and without holes. Other values give an error. The distance of a temporal rigid geometry in three dimensions is not yet supported, and neither is the distance to a geometry collection or a curve. The temporal distance between two concave geometries is thus not yet supported either.</para>
+		<para>The reference geometry may be a polygon of any shape, holes included. It is read as an exact cover of convex pieces whose vertices are its own and whose union is its area, so the distance of the body is the least distance of a piece, and it is 0 exactly where a piece meets the other argument. A polygon of the other argument may also have any shape and holes: the distance to it is 0 while the body has a point in it, and otherwise the distance to its rings. A geometry collection, nested ones included, is read as its members, as a multi-geometry is. Two temporal rigid geometries may both turn in the same segment, whatever the shape of their bodies. The distance of a temporal rigid geometry in three dimensions is not yet supported, and neither is the distance to a curve.</para>
 		<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT tDistance(trgeometry 'Polygon((0 0,4 0,4 4,2 1,0 4,0 0));
   Pose(Point(0 0),0)@2001-01-01', geometry 'Point(7 3)');
--- ERROR:  The distance of a temporal rigid geometry needs a reference geometry that is
--- a convex polygon without holes
+-- 3@2001-01-01
 </programlisting>
 
 		<itemizedlist>
@@ -830,7 +848,7 @@ SELECT tDistance(trgeometry 'Polygon((0 0,4 0,4 4,2 1,0 4,0 0));
 {geometry,tgeompoint,trgeometry} &lt;-&gt; {geometry,tgeompoint,trgeometry} → tfloat
 tDistance({geometry,tgeompoint,trgeometry},{geometry,tgeompoint,trgeometry}) → tfloat
 </programlisting>
-				<para>In the first example, a square moves past a point. Its side stays at distance 2 from the point from 10:00 to 14:00. In the second example, the square turns a quarter turn next to the point. A corner of the square comes nearest to the point at 12:00, and the result has an instant there.</para>
+				<para>In the first example, a square moves past a point. Its side stays at distance 2 from the point from 10:00 to 14:00. In the second example, the square turns a quarter turn next to the point. A corner of the square comes nearest to the point at 12:00, and the result has an instant there. In the third example, a square passes two squares. The distance to a geometry of several parts is the least of the distances to its parts, and the closest part changes where the square is at the same distance from both, at 13:12. The distance has a maximum there, and the result has an instant at it.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT trgeometry 'Polygon((-1 -1,1 -1,1 1,-1 1,-1 -1));
   [Pose(Point(-6 0),0)@2001-01-01, Pose(Point(6 0),0)@2001-01-02]' &lt;-&gt;
@@ -842,6 +860,10 @@ SELECT round(trgeometry 'Polygon((-1 -1,1 -1,1 1,-1 1,-1 -1));
   geometry 'Point(3 0)', 6);
 -- [2@2001-01-01, 1.828427@2001-01-01 05:11:32.371809, 1.585786@2001-01-01 12:00:00,
 --  1.828427@2001-01-01 18:48:27.628191, 2@2001-01-02]
+SELECT round(trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
+  [Pose(Point(0 0),0)@2001-01-01, Pose(Point(10 0),0)@2001-01-02]' &lt;-&gt;
+  geometry 'MultiPolygon(((0 5,1 5,1 6,0 6,0 5)),((11 5,12 5,12 6,11 6,11 5)))', 6);
+-- [4@2001-01-01, 4@2001-01-01 02:24:00, 6.020797@2001-01-01 13:12:00, 4@2001-01-02]
 SELECT trgeometry 'Polygon((-1 -1,1 -1,1 1,-1 1,-1 -1));
   [Pose(Point(0 0),0)@2001-01-01, Pose(Point(0 0),0)@2001-01-02]' &lt;-&gt;
   tgeompoint '[Point(3 -4)@2001-01-01, Point(3 4)@2001-01-02]';
@@ -1016,7 +1038,7 @@ aIntersects({geometry,trgeometry},{geometry,trgeometry}) → boolean
 eTouches({geometry,trgeometry},{geometry,trgeometry}) → boolean
 aTouches({geometry,trgeometry},{geometry,trgeometry}) → boolean
 </programlisting>
-				<para>The <emphasis>ever</emphasis> relationships determine whether the relationship holds at some instant, and the <emphasis>always</emphasis> ones whether it holds at every instant. A temporal rigid geometry answers them at the body its reference geometry places at each instant, so the relationship read is the one of the placed body rather than of the reference geometry at the origin. With linear interpolation the body moves and turns between its instants, and <varname>eIntersects</varname>, <varname>aIntersects</varname>, <varname>eDisjoint</varname> and <varname>aDisjoint</varname> read that motion through the temporal distance, so they need what the distance needs: a convex body in two dimensions, against a geometry whose polygons are convex and without holes. The other relationships raise an error for it. These relationships do not yet follow <xref linkend="tgeo_different_dimensions"/>: an operand of another dimension gives an error. For a value in three dimensions, <varname>eIntersects</varname>, <varname>eDisjoint</varname>, <varname>aDisjoint</varname>, <varname>eContains</varname>, <varname>eCovers</varname> and <varname>eTouches</varname> do not yet read Z, so a geometry above the body can answer as if it met the body, and <varname>aContains</varname> and <varname>aCovers</varname> do not yet support a geometry with Z in every form.</para>
+				<para>The <emphasis>ever</emphasis> relationships determine whether the relationship holds at some instant, and the <emphasis>always</emphasis> ones whether it holds at every instant. A temporal rigid geometry answers them at the body its reference geometry places at each instant, so the relationship read is the one of the placed body rather than of the reference geometry at the origin. With linear interpolation the body moves and turns between its instants, and <varname>eIntersects</varname>, <varname>aIntersects</varname>, <varname>eDisjoint</varname> and <varname>aDisjoint</varname> read that motion through the temporal distance, so they answer what the distance answers: a body in two dimensions of any shape, holes included, against a geometry whose polygons may have any shape and holes. The other relationships raise an error for it. A value in two dimensions reads a geometry with Z in two dimensions, as <xref linkend="tgeo_different_dimensions"/> states, in these relationships and in the temporal ones; a value in three dimensions against a geometry in two, and two values of different dimensions, give an error. For a value in three dimensions, <varname>eIntersects</varname>, <varname>eDisjoint</varname> and <varname>aDisjoint</varname> read Z, a body whose reference geometry is a closed polyhedral surface being the solid it encloses, while <varname>eContains</varname>, <varname>eCovers</varname> and <varname>eTouches</varname> do not yet read Z, so a geometry above the body can answer as if it met the body, and <varname>aContains</varname> and <varname>aCovers</varname> do not yet support a geometry with Z in every form.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT eIntersects(trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
   [Pose(Point(0 0),0)@2001-01-01, Pose(Point(3 3),0)@2001-01-03]',
@@ -1061,7 +1083,7 @@ tDwithin({geometry,trgeometry},{geometry,trgeometry},float) → tbool
 tIntersects({geometry,trgeometry},{geometry,trgeometry}) → tbool
 tTouches({geometry,trgeometry},{geometry,trgeometry}) → tbool
 </programlisting>
-				<para>The <emphasis>temporal</emphasis> relationships compute the topological or distance relationship at each instant and result in a <varname>tbool</varname>. A rigid geometry covers an area, so every relationship is declared in both directions and between two temporal rigid geometries. Except <varname>tDwithin</varname>, they compute the relationship of the temporal geometry that places the reference geometry at the pose of each instant and keeps it until the next one. A temporal rigid geometry with linear interpolation moves and turns between its instants, which no temporal geometry states: <varname>tIntersects</varname> and <varname>tDisjoint</varname> then answer as <varname>tDwithin</varname> at a distance of 0, so they need what the distance needs, and the other relationships, and the cast to <varname>tgeometry</varname>, raise an error for it. For a value in three dimensions, <varname>tIntersects</varname> and <varname>tDisjoint</varname> do not yet answer rightly, since a point inside the body at an instant is reported as not meeting it, and <varname>tContains</varname>, <varname>tCovers</varname> and <varname>tTouches</varname> are not yet supported.</para>
+				<para>The <emphasis>temporal</emphasis> relationships compute the topological or distance relationship at each instant and result in a <varname>tbool</varname>. A rigid geometry covers an area, so every relationship is declared in both directions and between two temporal rigid geometries. Except <varname>tDwithin</varname>, they compute the relationship of the temporal geometry that places the reference geometry at the pose of each instant and keeps it until the next one. A temporal rigid geometry with linear interpolation moves and turns between its instants, which no temporal geometry states: <varname>tIntersects</varname> and <varname>tDisjoint</varname> then answer as <varname>tDwithin</varname> at a distance of 0, so they need what the distance needs, and the other relationships, and the cast to <varname>tgeometry</varname>, raise an error for it. For a value in three dimensions, <varname>tIntersects</varname> and <varname>tDisjoint</varname> read Z, and <varname>tContains</varname>, <varname>tCovers</varname> and <varname>tTouches</varname> are not yet supported.</para>
 				<programlisting language="sql" xml:space="preserve" format="linespecific">
 SELECT tIntersects(trgeometry 'Interp=Step;Polygon((0 0,1 0,1 1,0 1,0 0));
   [Pose(Point(0 0),0)@2001-01-01, Pose(Point(3 3),0)@2001-01-03]',
@@ -1125,6 +1147,35 @@ SELECT trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));[Pose(Point(0 0), 0.0)@2001-01
 </programlisting>
 			</listitem>
 
+			<listitem xml:id="trgeometry_ever_always_overlaps">
+				<indexterm significance="normal"><primary><varname>?&amp;&amp;</varname></primary></indexterm>
+				<indexterm significance="normal"><primary><varname>%&amp;&amp;</varname></primary></indexterm>
+				<para>Ever and always overlaps</para>
+				<programlisting role="syntax" xml:space="preserve" format="linespecific">
+trgeometry {?&amp;&amp;, %&amp;&amp;} stbox → boolean
+stbox {?&amp;&amp;, %&amp;&amp;} trgeometry → boolean
+</programlisting>
+				<para>Whether the value lies in a spatiotemporal box at some instant, or at every instant at which it is defined, as <link linkend="ttype_ever_always_overlaps"><varname>?&amp;&amp;</varname> and <varname>%&amp;&amp;</varname></link> state it for the temporal geometries; a rigid geometry lies in a box when it intersects it, as the restriction of a temporal rigid geometry to a box reads it.</para>
+				<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT trgeometry 'Polygon((0 0,1 0,0 1,0 0));[Pose(Point(0 0), 0)@2001-01-01 00:00,
+  Pose(Point(10 10), 0)@2001-01-01 10:00]' ?&amp;&amp;
+  stbox 'STBOX XT(((8,0),(10,2)),[2001-01-01 00:00, 2001-01-01 10:00])';
+-- false
+SELECT trgeometry 'Polygon((0 0,1 0,0 1,0 0));[Pose(Point(0 0), 0)@2001-01-01 00:00,
+  Pose(Point(10 10), 0)@2001-01-01 10:00]' &amp;&amp;
+  stbox 'STBOX XT(((8,0),(10,2)),[2001-01-01 00:00, 2001-01-01 10:00])';
+-- true
+SELECT trgeometry 'Polygon((0 0,1 0,0 1,0 0));[Pose(Point(0 0), 0)@2001-01-01 00:00,
+  Pose(Point(10 10), 0)@2001-01-01 10:00]' ?&amp;&amp;
+  stbox 'STBOX XT(((4,4),(6,6)),[2001-01-01 04:00, 2001-01-01 06:00])';
+-- true
+SELECT trgeometry 'Polygon((0 0,1 0,0 1,0 0));[Pose(Point(0 0), 0)@2001-01-01 00:00,
+  Pose(Point(10 10), 0)@2001-01-01 10:00]' %&amp;&amp;
+  stbox 'STBOX X((0,0),(9,9))';
+-- false
+</programlisting>
+			</listitem>
+
 			<listitem xml:id="trgeometry_tcomp">
 				<indexterm significance="normal"><primary><varname>%=</varname></primary></indexterm>
 				<indexterm significance="normal"><primary><varname>%&lt;&gt;</varname></primary></indexterm>
@@ -1146,7 +1197,7 @@ SELECT trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
 	<sect1 xml:id="trgeometry_tile">
 		<title>Tiles</title>
 
-		<para>These functions return the spatiotemporal boxes of a multidimensional grid that the temporal rigid geometry intersects, computed on its centroid trajectory.</para>
+		<para>These functions return the spatiotemporal boxes of a multidimensional grid that the body of the temporal rigid geometry intersects at some instant.</para>
 
 		<itemizedlist>
 			<listitem xml:id="trgeometry_spaceBoxes">
@@ -1216,6 +1267,46 @@ SELECT splitNStboxes(trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
 SELECT splitNSpans(trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
   [Pose(Point(0 0), 0.0)@2001-01-01, Pose(Point(10 0), 0.0)@2001-01-02]', 2);
 -- {"[2001-01-01, 2001-01-02]"}
+</programlisting>
+			</listitem>
+
+			<listitem xml:id="trgeometry_merge_boxes">
+				<indexterm significance="normal"><primary><varname>mergeNStboxes</varname></primary></indexterm>
+				<indexterm significance="normal"><primary><varname>mergeEachNStboxes</varname></primary></indexterm>
+				<indexterm significance="normal"><primary><varname>mergeNSpans</varname></primary></indexterm>
+				<indexterm significance="normal"><primary><varname>mergeEachNSpans</varname></primary></indexterm>
+				<para>Return the spatiotemporal boxes or time spans of a temporal rigid geometry merged into a given number of boxes, or until a box holds on average a given number of segments, each time the consecutive pair whose union adds the least size to theirs</para>
+				<programlisting role="syntax" xml:space="preserve" format="linespecific">
+mergeNStboxes(trgeometry,integer) → stbox[]
+mergeEachNStboxes(trgeometry,integer) → stbox[]
+mergeNSpans(trgeometry,integer) → tstzspan[]
+mergeEachNSpans(trgeometry,integer) → tstzspan[]
+</programlisting>
+							<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT mergeNStboxes(trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
+  [Pose(Point(0 0), 0.0)@2001-01-01, Pose(Point(10 0), 0.0)@2001-01-02]', 2);
+-- {"STBOX XT(((0,0),(11,1)),[2001-01-01, 2001-01-02])"}
+SELECT mergeNSpans(trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
+  [Pose(Point(0 0), 0.0)@2001-01-01, Pose(Point(10 0), 0.0)@2001-01-02]', 2);
+-- {"[2001-01-01, 2001-01-02]"}
+</programlisting>
+			</listitem>
+
+			<listitem xml:id="trgeometry_merge_query_boxes">
+				<indexterm significance="normal"><primary><varname>mergeQueryStboxes</varname></primary></indexterm>
+				<indexterm significance="normal"><primary><varname>mergeQuerySpans</varname></primary></indexterm>
+				<para>Return the spatiotemporal boxes or time spans of a temporal rigid geometry merged into those a query of the extents of a query box is expected to read least: the widths of the query box are the extents of a query, its position is not read, and a dimension it lacks restricts no query</para>
+				<programlisting role="syntax" xml:space="preserve" format="linespecific">
+mergeQueryStboxes(trgeometry,stbox) → stbox[]
+mergeQuerySpans(trgeometry,tstzspan) → tstzspan[]
+</programlisting>
+				<programlisting language="sql" xml:space="preserve" format="linespecific">
+SELECT mergeQueryStboxes(trgeometry 'Polygon((0 0,1 0,1 1,0 1,0 0));
+  [Pose(Point(0 0), 0.0)@2001-01-01, Pose(Point(1 0), 0.0)@2001-01-02,
+  Pose(Point(10 0), 0.0)@2001-01-03]',
+  stbox 'STBOX XT(((0,0),(1,1)),[2001-01-01, 2001-01-01 06:00])');
+/* {"STBOX XT(((0,0),(2,1)),[2001-01-01, 2001-01-02])",
+   "STBOX XT(((1,0),(11,1)),[2001-01-02, 2001-01-03])"} */
 </programlisting>
 			</listitem>
 		</itemizedlist>

@@ -74,6 +74,8 @@ tspatial_gist_get_stbox(FunctionCallInfo fcinfo, STBox *result, MeosType type)
     Span *s = PG_GETARG_SPAN_P(1);
     tstzspan_set_stbox(s, result);
   }
+  else if (type == T_TSTZSPANSET)
+    tstzspanset_set_stbox(PG_GETARG_SPANSET_P(1), result);
   else if (type == T_STBOX)
   {
     STBox *box = PG_GETARG_STBOX_P(1);
@@ -208,7 +210,7 @@ Stbox_gist_consistent(PG_FUNCTION_ARGS)
 {
   GISTENTRY *entry = (GISTENTRY *) PG_GETARG_POINTER(0);
   StrategyNumber strategy = (StrategyNumber) PG_GETARG_UINT16(2);
-  Oid typid = PG_GETARG_OID(3);
+  Oid typid = gist_query_type(fcinfo);
   bool *recheck = (bool *) PG_GETARG_POINTER(4);
   STBox *key = DatumGetSTboxP(entry->key), query;
   if (! key)
@@ -411,15 +413,12 @@ stbox_gist_distance(FunctionCallInfo fcinfo, bool boxcolumn)
     PG_RETURN_FLOAT8(-get_float8_infinity());
   }
 
-  double distance = nad_stbox_stbox(key, &query, true);
-
   /* An inner entry, and a leaf entry the executor rechecks, carry a bounding
-   * box rather than the value, so what they report is lowered to stay under
-   * the distance the ordering operator computes. The exact leaf of a column of
-   * boxes reports the operator's own answer and keeps it */
-  if (! GIST_LEAF(entry) || *recheck)
-    distance = stbox_index_distance_bound(distance, key,
-      &query);
+   * box rather than the value, so what they report is a lower bound of the
+   * distance the ordering operator computes (#stbox_index_distance). The exact
+   * leaf of a column of boxes reports the operator's own answer */
+  double distance = (! GIST_LEAF(entry) || *recheck) ?
+    stbox_index_distance(key, &query) : nad_stbox_stbox(key, &query, true);
 
   PG_RETURN_FLOAT8(distance);
 }

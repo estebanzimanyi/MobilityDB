@@ -467,16 +467,22 @@ CREATE FUNCTION trgeometryInst(trgeometry)
   RETURNS trgeometry
   AS 'MODULE_PATHNAME', 'Trgeometry_as_tinstant'
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
--- The function is not strict
-CREATE FUNCTION trgeometrySeq(trgeometry, text DEFAULT NULL)
+CREATE FUNCTION trgeometrySeq(trgeometry)
   RETURNS trgeometry
   AS 'MODULE_PATHNAME', 'Trgeometry_as_tsequence'
-  LANGUAGE C IMMUTABLE PARALLEL SAFE;
--- The function is not strict
-CREATE FUNCTION trgeometrySeqSet(trgeometry, text DEFAULT NULL)
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION trgeometrySeq(trgeometry, text)
+  RETURNS trgeometry
+  AS 'MODULE_PATHNAME', 'Trgeometry_as_tsequence'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION trgeometrySeqSet(trgeometry)
   RETURNS trgeometry
   AS 'MODULE_PATHNAME', 'Trgeometry_as_tsequenceset'
-  LANGUAGE C IMMUTABLE PARALLEL SAFE;
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION trgeometrySeqSet(trgeometry, text)
+  RETURNS trgeometry
+  AS 'MODULE_PATHNAME', 'Trgeometry_as_tsequenceset'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE FUNCTION setInterp(trgeometry, text)
   RETURNS trgeometry
@@ -505,6 +511,24 @@ CREATE FUNCTION scaleTime(trgeometry, interval)
 CREATE FUNCTION shiftScaleTime(trgeometry, interval, interval)
   RETURNS trgeometry
   AS 'MODULE_PATHNAME', 'Temporal_shift_scale_time'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION occurrence(trgeometry, ref timestamptz, origin timestamptz)
+  RETURNS trgeometry
+  AS 'MODULE_PATHNAME', 'Temporal_occurrence'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION occurrenceOrigins(trgeometry, ref timestamptz, origins tstzset,
+  period tstzspan)
+  RETURNS tstzset
+  AS 'MODULE_PATHNAME', 'Temporal_occurrence_origins'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION occurrences(trgeometry, ref timestamptz, origins tstzset,
+  period tstzspan)
+  RETURNS TABLE(origin timestamptz, occurrence trgeometry)
+  AS 'MODULE_PATHNAME', 'Temporal_occurrences'
+  SUPPORT temporal_occurrences_supportfn
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 CREATE FUNCTION tprecision(trgeometry, duration interval,
   torigin timestamptz DEFAULT '2000-01-03')

@@ -401,7 +401,16 @@
 						<para><link linkend="setspan_splitNSpans"><varname>splitNSpans</varname></link>: Return an array of N spans obtained by merging the elements of a set or the spans of a spanset</para>
 					</listitem>
 					<listitem>
+						<para><link linkend="setspan_mergeNSpans"><varname>mergeNSpans</varname></link>: Return an array of N spans obtained by merging the spans of the elements of a set or the spans of a spanset, each time the consecutive pair whose union adds the least size to theirs</para>
+					</listitem>
+					<listitem>
 						<para><link linkend="setspan_splitEachNSpans"><varname>splitEachNSpans</varname></link>: Return an array of spans obtained by merging N consecutive elements of a set or N consecutive spans of a spanset</para>
+					</listitem>
+					<listitem>
+						<para><link linkend="setspan_mergeEachNSpans"><varname>mergeEachNSpans</varname></link>: Return an array of spans obtained by merging the spans of the elements of a set or the spans of a spanset, each time the consecutive pair whose union adds the least size to theirs, until a span holds on average a given number of them</para>
+					</listitem>
+					<listitem>
+						<para><link linkend="setspan_mergeQuerySpans"><varname>mergeQuerySpans</varname></link>: Return an array of spans obtained by merging the spans of the elements of a set or the spans of a spanset into those a query of the extents of a query box is expected to read least: the widths of the query box are the extents of a query, its position is not read, and a dimension it lacks restricts no query</para>
 					</listitem>
 				</itemizedlist>
 			</sect3>
@@ -756,6 +765,9 @@
 					<para><link linkend="ttype_shiftTime"><varname>shiftTime</varname>, <varname>scaleTime</varname>, <varname>shiftScaleTime</varname></link>: Shift and/or scale the time span of a temporal value by one or two intervals</para>
 				</listitem>
 				<listitem>
+					<para><link linkend="ttype_occurrences"><varname>weekdays</varname>, <varname>origins</varname>, <varname>occurrence</varname>, <varname>occurrenceOrigins</varname>, <varname>occurrences</varname></link>: Return the occurrences of a periodic temporal value &SRF;</para>
+				</listitem>
+				<listitem>
 					<para><link linkend="ttype_unnest"><varname>unnest</varname></link>: Transform a nonlinear temporal value into a set of rows, each one is a pair composed of a base value and a period set during which the temporal value has the base value &SRF;</para>
 				</listitem>
 			</itemizedlist>
@@ -798,6 +810,14 @@
 			</itemizedlist>
 		</sect2>
 		<sect2>
+			<title>Bounding Box Operators</title>
+			<itemizedlist>
+				<listitem>
+					<para><link linkend="ttype_time_distance"><varname>spanDistance</varname>, <varname>spansetDistance</varname></link>: Return the distance between a timestamptz span or span set and the time span of a temporal value or a box</para>
+				</listitem>
+			</itemizedlist>
+		</sect2>
+		<sect2>
 			<title>Comparisons</title>
 			<sect3>
 				<title>Traditional Comparisons</title>
@@ -815,6 +835,9 @@
 				<itemizedlist>
 					<listitem>
 						<para><link linkend="ttype_ever_always"><varname>?=</varname>, <varname>?&lt;&gt;</varname>, <varname>?&lt;</varname>, <varname>?&gt;</varname>, <varname>?&lt;=</varname>, <varname>?&gt;=</varname>, <varname>%=</varname>, <varname>%&lt;&gt;</varname>, <varname>%&lt;</varname>, <varname>%&gt;</varname>, <varname>%&lt;=</varname>, <varname>%&gt;=</varname></link>: Ever and always comparisons</para>
+					</listitem>
+					<listitem>
+						<para><link linkend="ttype_ever_always_overlaps"><varname>?&amp;&amp;</varname>, <varname>%&amp;&amp;</varname></link>: Ever and always overlaps</para>
 					</listitem>
 				</itemizedlist>
 			</sect3>
@@ -835,6 +858,12 @@
 				</listitem>
 				<listitem>
 					<para><link linkend="mobilitydb_full_version"><varname>mobilitydbFullVersion</varname></link>: Versions of the MobilityDB extension and its dependencies</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="meos_version"><varname>meosVersion</varname></link>: Version of the MEOS library</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="meos_full_version"><varname>meosFullVersion</varname></link>: Versions of the MEOS library and its dependencies</para>
 				</listitem>
 			</itemizedlist>
 		</sect2>
@@ -969,8 +998,26 @@
 	<sect1>
 		<title>Temporal Geometry Types</title>
 		<sect2>
-			<title>Functions on Geometries</title>
+			<title>Static Geometries</title>
 			<itemizedlist>
+				<listitem>
+					<para><link linkend="geo_asText"><varname>asText</varname>, <varname>asEWKT</varname></link>: Return the Well-Known Text (WKT) or the Extended Well-Known Text (EWKT) representation &Z_support; &geography_support;</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="geo_asGeoJSON"><varname>asGeoJSON</varname></link>: Return the GeoJSON representation &Z_support; &geography_support;</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="geo_asBinary"><varname>asBinary</varname>, <varname>asEWKB</varname>, <varname>asHexWKB</varname>, <varname>asHexEWKB</varname></link>: Return the Well-Known Binary (WKB), the Extended Well-Known Binary (EWKB), the Hexadecimal Well-Known Binary (HexWKB), or the Hexadecimal Extended Well-Known Binary (HexEWKB) representation &Z_support; &geography_support;</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="geo_geometryFromText"><varname>geometryFromText</varname>, <varname>geometryFromEWKT</varname>, <varname>geographyFromText</varname>, <varname>geographyFromEWKT</varname></link>: Input from the Well-Known Text (WKT) or from the Extended Well-Known Text (EWKT) representation &Z_support; &geography_support;</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="geo_geometryFromGeoJSON"><varname>geometryFromGeoJSON</varname>, <varname>geographyFromGeoJSON</varname></link>: Input from the GeoJSON representation &Z_support; &geography_support;</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="geo_geometryFromBinary"><varname>geometryFromBinary</varname>, <varname>geometryFromEWKB</varname>, <varname>geometryFromHexWKB</varname>, <varname>geometryFromHexEWKB</varname>, <varname>geographyFromBinary</varname>, <varname>geographyFromEWKB</varname>, <varname>geographyFromHexWKB</varname>, <varname>geographyFromHexEWKB</varname></link>: Input from the Well-Known Binary (WKB), from the Extended Well-Known Binary (EWKB), from the Hexadecimal Well-Known Binary (HexWKB), or from the Hexadecimal Extended Well-Known Binary (HexEWKB) representation &Z_support; &geography_support;</para>
+				</listitem>
 				<listitem>
 					<para><link linkend="geo_orientedenvelope"><varname>orientedEnvelope</varname></link>: Return the rectangle of minimum area enclosing a geometry</para>
 				</listitem>
@@ -990,6 +1037,9 @@
 					<para><link linkend="geo_spatialrels"><varname>contains</varname>, <varname>covers</varname>, <varname>disjoint</varname>, <varname>intersects</varname>, <varname>touches</varname>, <varname>geoEquals</varname></link>: Return true if two geometries satisfy a spatial relationship</para>
 				</listitem>
 				<listitem>
+					<para><link linkend="geo_orderingequals"><varname>orderingEquals</varname></link>: Return true if two geometries have the same vertices in the same order</para>
+				</listitem>
+				<listitem>
 					<para><link linkend="geo_dwithin"><varname>dwithin</varname></link>: Return true if two geometries are within a distance</para>
 				</listitem>
 				<listitem>
@@ -1002,13 +1052,28 @@
 					<para><link linkend="geo_accessors"><varname>boundary</varname>, <varname>reverse</varname>, <varname>numGeometries</varname>, <varname>geometryN</varname>, <varname>numPoints</varname></link>: Return the boundary, the reversal or the parts of a geometry</para>
 				</listitem>
 				<listitem>
+					<para><link linkend="geo_srid"><varname>SRID</varname>, <varname>setSRID</varname></link>: Return or set the spatial reference identifier of a geometry or a geography</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="geo_memsize"><varname>memSize</varname></link>: Return the size in bytes of a geometry or a geography</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="geo_isempty"><varname>isEmpty</varname></link>: Return true if a geometry or a geography is empty</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="geo_points"><varname>points</varname>, <varname>pointN</varname></link>: Return the vertices of a geometry or one of them</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="geo_azimuth"><varname>azimuth</varname></link>: Return the azimuth of the segment joining two points</para>
+				</listitem>
+				<listitem>
 					<para><link linkend="geo_lines"><varname>lineInterpolatePoint</varname>, <varname>lineSubstring</varname>, <varname>lineLocatePoint</varname></link>: Return the point at a fraction of a line, the part between two fractions, or the fraction closest to a point</para>
 				</listitem>
 				<listitem>
 					<para><link linkend="geo_constructors"><varname>collect</varname>, <varname>makeLine</varname></link>: Return the collection of an array of geometries or the line joining them</para>
 				</listitem>
 				<listitem>
-					<para><link linkend="geo_output"><varname>asText</varname>, <varname>asEWKT</varname>, <varname>asEWKB</varname>, <varname>asGeoJSON</varname></link>: Return the Well-Known Text, Extended Well-Known Text, Extended Well-Known Binary or GeoJSON representation of a geometry or a geography</para>
+					<para><link linkend="geo_makepoint"><varname>makePoint</varname></link>: Return a geometry point from its coordinates and SRID</para>
 				</listitem>
 				<listitem>
 					<para><link linkend="geo_transform"><varname>transform</varname></link>: Transform a geometry or a geography to a spatial reference identifier</para>
@@ -1023,7 +1088,10 @@
 					<para><link linkend="geo_intersection"><varname>intersection</varname></link>: Return the region two geometries share</para>
 				</listitem>
 				<listitem>
-					<para><link linkend="geo_geounion"><varname>geoUnion</varname></link>: Return the region two geometries cover together</para>
+					<para><link linkend="geo_geounion"><varname>geoUnion</varname></link>: Return the region two geometries, or an array of geometries or of geographies, cover together</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="geo_unaryunion"><varname>unaryUnion</varname></link>: Return the union of the parts of a geometry</para>
 				</listitem>
 				<listitem>
 					<para><link linkend="geo_difference"><varname>difference</varname></link>: Return the region of the first geometry that the second does not cover</para>
@@ -1052,7 +1120,7 @@
 					<para><link linkend="tspatialFromMFJSON"><varname>tspatialFromMFJSON</varname></link>: Input from the Moving Features JSON representation &Z_support; &geography_support;</para>
 				</listitem>
 				<listitem>
-					<para><link linkend="tspatialFromBinary"><varname>tspatialFromBinary</varname>, <varname>tspatialFromEWKB</varname>, <varname>tspatialFromHexWKB</varname>, <varname>tspatialFromHexEWKB</varname>, <varname>geometryFromHexEWKB</varname>, <varname>geographyFromHexEWKB</varname></link>: Input from the Well-Known Binary (WKB), from the Extended Well-Known Binary (EWKB), from the Hexadecimal Well-Known Binary (HexWKB), or from the Hexadecimal Extended Well-Known Binary (HexEWKB) representation &Z_support; &geography_support;</para>
+					<para><link linkend="tspatialFromBinary"><varname>tspatialFromBinary</varname>, <varname>tspatialFromEWKB</varname>, <varname>tspatialFromHexWKB</varname>, <varname>tspatialFromHexEWKB</varname></link>: Input from the Well-Known Binary (WKB), from the Extended Well-Known Binary (EWKB), from the Hexadecimal Well-Known Binary (HexWKB), or from the Hexadecimal Extended Well-Known Binary (HexEWKB) representation &Z_support; &geography_support;</para>
 				</listitem>
 			</itemizedlist>
 		</sect2>
@@ -1075,6 +1143,9 @@
 			<itemizedlist>
 				<listitem>
 					<para><link linkend="tgeo_trajectory"><varname>trajectory</varname>, <varname>traversedArea</varname></link>: Return the trajectory or the traversed area &Z_support; &geography_support;</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="tgeo_spaceTimeVolume"><varname>spaceTimeVolume</varname></link>: Return the space-time volume, the integral of the area over the time &geography_support;</para>
 				</listitem>
 				<listitem>
 					<para><link linkend="tgeo_centroid"><varname>centroid</varname></link>: Return the centroid as a temporal point &geography_support;</para>
@@ -1215,10 +1286,10 @@
 			<title>Ever and Always Relationships</title>
 			<itemizedlist>
 				<listitem>
-					<para><link linkend="tgeo_eContains"><varname>eContains</varname>, <varname>aContains</varname>, <varname>eContainsPairs</varname>, <varname>aContainsPairs</varname></link>: Ever or always contains</para>
+					<para><link linkend="tgeo_eContains"><varname>eContains</varname>, <varname>aContains</varname>, <varname>eContainsPairs</varname>, <varname>aContainsPairs</varname></link>: Ever or always contains &geography_support;</para>
 				</listitem>
 				<listitem>
-					<para><link linkend="tgeo_eCovers"><varname>eCovers</varname>, <varname>aCovers</varname>, <varname>eCoversPairs</varname>, <varname>aCoversPairs</varname></link>: Ever or always covers</para>
+					<para><link linkend="tgeo_eCovers"><varname>eCovers</varname>, <varname>aCovers</varname>, <varname>eCoversPairs</varname>, <varname>aCoversPairs</varname></link>: Ever or always covers &geography_support;</para>
 				</listitem>
 				<listitem>
 					<para><link linkend="tgeo_eDisjoint"><varname>eDisjoint</varname>, <varname>aDisjoint</varname>, <varname>eDisjointPairs</varname>, <varname>aDisjointPairs</varname></link>: Is ever or always disjoint &Z_support; &geography_support;</para>
@@ -1230,7 +1301,7 @@
 					<para><link linkend="tgeo_eIntersects"><varname>eIntersects</varname>, <varname>aIntersects</varname>, <varname>eIntersectsPairs</varname>, <varname>aIntersectsPairs</varname></link>: Ever or always intersects &Z_support; &geography_support;</para>
 				</listitem>
 				<listitem>
-					<para><link linkend="tgeo_eTouches"><varname>eTouches</varname>, <varname>aTouches</varname>, <varname>eTouchesPairs</varname>, <varname>aTouchesPairs</varname></link>: Ever or always touches</para>
+					<para><link linkend="tgeo_eTouches"><varname>eTouches</varname>, <varname>aTouches</varname>, <varname>eTouchesPairs</varname>, <varname>aTouchesPairs</varname></link>: Ever or always touches &geography_support;</para>
 				</listitem>
 			</itemizedlist>
 		</sect2>
@@ -1238,10 +1309,10 @@
 			<title>Spatiotemporal Relationships</title>
 			<itemizedlist>
 				<listitem>
-					<para><link linkend="tgeo_tContains"><varname>tContains</varname>, <varname>tContainsPairs</varname></link>: Temporal contains</para>
+					<para><link linkend="tgeo_tContains"><varname>tContains</varname>, <varname>tContainsPairs</varname></link>: Temporal contains &geography_support;</para>
 				</listitem>
 				<listitem>
-					<para><link linkend="tgeo_tCovers"><varname>tCovers</varname>, <varname>tCoversPairs</varname></link>: Temporal covers</para>
+					<para><link linkend="tgeo_tCovers"><varname>tCovers</varname>, <varname>tCoversPairs</varname></link>: Temporal covers &geography_support;</para>
 				</listitem>
 				<listitem>
 					<para><link linkend="tgeo_tDisjoint"><varname>tDisjoint</varname>, <varname>tDisjointPairs</varname></link>: Temporal disjoint &Z_support; &geography_support;</para>
@@ -1253,7 +1324,7 @@
 					<para><link linkend="tgeo_tIntersects"><varname>tIntersects</varname>, <varname>tIntersectsPairs</varname></link>: Temporal intersects &Z_support; &geography_support;</para>
 				</listitem>
 				<listitem>
-					<para><link linkend="tgeo_tTouches"><varname>tTouches</varname>, <varname>tTouchesPairs</varname></link>: Temporal touches</para>
+					<para><link linkend="tgeo_tTouches"><varname>tTouches</varname>, <varname>tTouchesPairs</varname></link>: Temporal touches &geography_support;</para>
 				</listitem>
 			</itemizedlist>
 		</sect2>
@@ -1320,19 +1391,46 @@
 					<para><link linkend="ttype_splitNSpans"><varname>splitNSpans</varname></link>: Return an array of N time spans obtained by merging the instants or segments of a temporal value &Z_support; &geography_support;</para>
 				</listitem>
 				<listitem>
+					<para><link linkend="ttype_mergeNSpans"><varname>mergeNSpans</varname></link>: Return an array of N time spans obtained by merging the time spans of the instants or segments of a temporal value, each time the consecutive pair whose union adds the least size to theirs</para>
+				</listitem>
+				<listitem>
 					<para><link linkend="ttype_splitEachNSpans"><varname>splitEachNSpans</varname></link>: Return an array of time spans obtained by merging N consecutive instants or segments of a temporal value &Z_support; &geography_support;</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="ttype_mergeEachNSpans"><varname>mergeEachNSpans</varname></link>: Return an array of time spans obtained by merging the time spans of the instants or segments of a temporal value, each time the consecutive pair whose union adds the least size to theirs, until a span holds on average a given number of them</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="ttype_mergeQuerySpans"><varname>mergeQuerySpans</varname></link>: Return an array of time spans obtained by merging the time spans of the instants or segments of a temporal value into those a query of the extents of a query box is expected to read least: the widths of the query box are the extents of a query, its position is not read, and a dimension it lacks restricts no query</para>
 				</listitem>
 				<listitem>
 					<para><link linkend="ttype_splitNTboxes"><varname>splitNTboxes</varname></link>: Return an array of N temporal boxes obtained by merging the instants or segments of a temporal number</para>
 				</listitem>
 				<listitem>
+					<para><link linkend="ttype_mergeNTboxes"><varname>mergeNTboxes</varname></link>: Return an array of N temporal boxes obtained by merging the boxes of the instants or segments of a temporal number, each time the consecutive pair whose union adds the least size to theirs</para>
+				</listitem>
+				<listitem>
 					<para><link linkend="ttype_splitEachNTboxes"><varname>splitEachNTboxes</varname></link>: Return an array of temporal boxes obtained by merging N consecutive instants or segments of a temporal number</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="ttype_mergeEachNTboxes"><varname>mergeEachNTboxes</varname></link>: Return an array of temporal boxes obtained by merging the boxes of the instants or segments of a temporal number, each time the consecutive pair whose union adds the least size to theirs, until a box holds on average a given number of them</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="ttype_mergeQueryTboxes"><varname>mergeQueryTboxes</varname></link>: Return an array of temporal boxes obtained by merging the boxes of the instants or segments of a temporal number into those a query of the extents of a query box is expected to read least: the widths of the query box are the extents of a query, its position is not read, and a dimension it lacks restricts no query</para>
 				</listitem>
 				<listitem>
 					<para><link linkend="ttype_splitNStboxes"><varname>splitNStboxes</varname></link>: Return either an array of N spatial boxes obtained by merging the segments of a (multi)line or an array of N spatiotemporal boxes obtained by merging the instants or segments of a temporal point &Z_support; &geography_support;</para>
 				</listitem>
 				<listitem>
+					<para><link linkend="ttype_mergeNStboxes"><varname>mergeNStboxes</varname></link>: Return an array of N spatial boxes obtained by merging the boxes of the segments of a (multi)line, or of N spatiotemporal boxes obtained by merging the boxes of the instants or segments of a temporal point, each time the consecutive pair whose union adds the least size to theirs</para>
+				</listitem>
+				<listitem>
 					<para><link linkend="ttype_splitEachNStboxes"><varname>splitEachNStboxes</varname></link>: Return either an array of spatial boxes obtained by merging N consecutive segments of a (multi)line or an array of spatiotemporal boxes obtained by merging N consecutive instants or segments of a temporal point &Z_support; &geography_support;</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="ttype_mergeEachNStboxes"><varname>mergeEachNStboxes</varname></link>: Return an array of spatial boxes obtained by merging the boxes of the segments of a (multi)line, or of spatiotemporal boxes obtained by merging the boxes of the instants or segments of a temporal point, each time the consecutive pair whose union adds the least size to theirs, until a box holds on average a given number of them</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="ttype_mergeQueryStboxes"><varname>mergeQueryStboxes</varname></link>: Return an array of spatial boxes obtained by merging the boxes of the segments of a (multi)line, or of spatiotemporal boxes obtained by merging the boxes of the instants or segments of a temporal point into those a query of the extents of a query box is expected to read least: the widths of the query box are the extents of a query, its position is not read, and a dimension it lacks restricts no query</para>
 				</listitem>
 			</itemizedlist>
 		</sect2>
@@ -1685,6 +1783,9 @@
 					<listitem>
 						<para><link linkend="tposechain_atTime"><varname>atTime</varname>, <varname>atValue</varname></link>: Restrict a temporal pose chain to a time or to a value</para>
 					</listitem>
+					<listitem>
+						<para><link linkend="tposechain_atStbox"><varname>atStbox</varname>, <varname>minusStbox</varname></link>: Restrict a temporal pose chain to (the complement of) a spatiotemporal box</para>
+					</listitem>
 				</itemizedlist>
 			</sect3>
 			<sect3>
@@ -1753,6 +1854,9 @@
 					</listitem>
 					<listitem>
 						<para><link linkend="tpose_ever_always"><varname>?=</varname>, <varname>%=</varname>, <varname>?&lt;&gt;</varname>, <varname>%&lt;&gt;</varname></link>: Ever and always comparisons</para>
+					</listitem>
+					<listitem>
+						<para><link linkend="tpose_ever_always_overlaps"><varname>?&amp;&amp;</varname>, <varname>%&amp;&amp;</varname></link>: Ever and always overlaps</para>
 					</listitem>
 					<listitem>
 						<para><link linkend="tpose_tcomp"><varname>::</varname></link>: Temporal comparisons</para>
@@ -2134,6 +2238,9 @@
 						<para><link linkend="tnpoint_ever_always"><varname>?=</varname>, <varname>?&lt;&gt;</varname>, <varname>%=</varname>, <varname>%&lt;&gt;</varname></link>: Ever and always comparisons</para>
 					</listitem>
 					<listitem>
+						<para><link linkend="tnpoint_ever_always_overlaps"><varname>?&amp;&amp;</varname>, <varname>%&amp;&amp;</varname></link>: Ever and always overlaps</para>
+					</listitem>
+					<listitem>
 						<para><link linkend="tnpoint_tcomp"><varname>#=</varname>, <varname>#&lt;&gt;</varname></link>: Temporal comparisons</para>
 					</listitem>
 				</itemizedlist>
@@ -2384,6 +2491,9 @@
 						<para><link linkend="tcbuffer_traversedArea"><varname>traversedArea</varname></link>: Return the area traversed by the temporal circular buffer</para>
 					</listitem>
 					<listitem>
+						<para><link linkend="tcbuffer_spaceTimeVolume"><varname>spaceTimeVolume</varname></link>: Return the space-time volume of the temporal circular buffer, the integral of the area of its disc over the time</para>
+					</listitem>
+					<listitem>
 						<para><link linkend="tcbuffer_centroid"><varname>centroid</varname></link>: Return the temporal geometric point given by the centers of a temporal circular buffer</para>
 					</listitem>
 					<listitem>
@@ -2449,6 +2559,9 @@
 					</listitem>
 					<listitem>
 						<para><link linkend="tcbuffer_ever_always"><varname>?=</varname>, <varname>?&lt;&gt;</varname>, <varname>%=</varname>, <varname>%&lt;&gt;</varname></link>: Ever and always comparisons</para>
+					</listitem>
+					<listitem>
+						<para><link linkend="tcbuffer_ever_always_overlaps"><varname>?&amp;&amp;</varname>, <varname>%&amp;&amp;</varname></link>: Ever and always overlaps</para>
 					</listitem>
 					<listitem>
 						<para><link linkend="tcbuffer_tcomp"><varname>#=</varname>, <varname>#&lt;&gt;</varname></link>: Temporal comparisons</para>
@@ -2523,7 +2636,7 @@
 					<para><link linkend="trgeometry_to_tpose"><varname>tpose</varname></link>: Return the underlying temporal pose</para>
 				</listitem>
 				<listitem>
-					<para><link linkend="trgeometry_to_tgeompoint"><varname>tgeompoint</varname></link>: Return the centroid (antenna) trajectory as a temporal point</para>
+					<para><link linkend="trgeometry_to_tgeompoint"><varname>tgeompoint</varname></link>: Return the trajectory of the position of the pose as a temporal point</para>
 				</listitem>
 			</itemizedlist>
 		</sect2>
@@ -2540,7 +2653,7 @@
 					<para><link linkend="trgeometry_instants"><varname>instants</varname>, <varname>sequences</varname>, <varname>segments</varname></link>: Return the array of constituent instants, sequences, or inter-instant segments</para>
 				</listitem>
 				<listitem>
-					<para><link linkend="trgeometry_points"><varname>points</varname></link>: Return the set of distinct centroid (antenna) points seen along the trgeometry</para>
+					<para><link linkend="trgeometry_points"><varname>points</varname></link>: Return the set of distinct positions of the pose along the temporal rigid geometry</para>
 				</listitem>
 				<listitem>
 					<para><link linkend="trgeometry_yaw_pitch_roll"><varname>yaw</varname>, <varname>pitch</varname>, <varname>roll</varname></link>: Return the yaw, pitch, or roll angle as a temporal float, in radians, under the ZYX intrinsic Tait-Bryan convention required by the OGC GeoPose Basic-YPR conformance class</para>
@@ -2555,6 +2668,9 @@
 			<itemizedlist>
 				<listitem>
 					<para><link linkend="trgeometry_traversedArea_func"><varname>traversedArea</varname></link>: Return the area traversed by the temporal rigid geometry</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="trgeometry_spaceTimeVolume"><varname>spaceTimeVolume</varname></link>: Return the space-time volume of the temporal rigid geometry, the integral of the area of its body over the time</para>
 				</listitem>
 			</itemizedlist>
 		</sect2>
@@ -2576,16 +2692,16 @@
 			<title>Motion Metrics</title>
 			<itemizedlist>
 				<listitem>
-					<para><link linkend="trgeometry_length"><varname>length</varname>, <varname>cumulativeLength</varname></link>: Return the total length traversed by the centroid, or its cumulative length over time</para>
+					<para><link linkend="trgeometry_length"><varname>length</varname>, <varname>cumulativeLength</varname></link>: Return the total length traversed by the position of the pose, or its cumulative length over time</para>
 				</listitem>
 				<listitem>
-					<para><link linkend="trgeometry_speed"><varname>speed</varname></link>: Return the speed of the centroid as a temporal float</para>
+					<para><link linkend="trgeometry_speed"><varname>speed</varname></link>: Return the speed of the position of the pose as a temporal float</para>
 				</listitem>
 				<listitem>
 					<para><link linkend="trgeometry_angular_speed"><varname>angularSpeed</varname></link>: Return the angular speed as a temporal float</para>
 				</listitem>
 				<listitem>
-					<para><link linkend="trgeometry_twcentroid"><varname>twCentroid</varname></link>: Return the time-weighted centroid of the centroid trajectory as a geometry</para>
+					<para><link linkend="trgeometry_twcentroid"><varname>twCentroid</varname></link>: Return the time-weighted centroid of the trajectory of the position of the pose as a geometry</para>
 				</listitem>
 			</itemizedlist>
 		</sect2>
@@ -2712,6 +2828,9 @@
 					<para><link linkend="trgeometry_ever_always"><varname>?=</varname>, <varname>%=</varname>, <varname>?&lt;&gt;</varname>, <varname>%&lt;&gt;</varname></link>: Ever and always comparisons</para>
 				</listitem>
 				<listitem>
+					<para><link linkend="trgeometry_ever_always_overlaps"><varname>?&amp;&amp;</varname>, <varname>%&amp;&amp;</varname></link>: Ever and always overlaps</para>
+				</listitem>
+				<listitem>
 					<para><link linkend="trgeometry_tcomp"><varname>%=</varname>, <varname>%&lt;&gt;</varname></link>: Temporal comparisons</para>
 				</listitem>
 			</itemizedlist>
@@ -2732,6 +2851,12 @@
 				</listitem>
 				<listitem>
 					<para><link linkend="trgeometry_split_boxes"><varname>splitNStboxes</varname>, <varname>splitEachNStboxes</varname>, <varname>splitNSpans</varname>, <varname>splitEachNSpans</varname></link>: Return the spatiotemporal boxes or time spans of a temporal rigid geometry split into a given number of bins, or with a given number of segments per bin</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="trgeometry_merge_boxes"><varname>mergeNStboxes</varname>, <varname>mergeEachNStboxes</varname>, <varname>mergeNSpans</varname>, <varname>mergeEachNSpans</varname></link>: Return the spatiotemporal boxes or time spans of a temporal rigid geometry merged into a given number of boxes, or until a box holds on average a given number of segments, each time the consecutive pair whose union adds the least size to theirs</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="trgeometry_merge_query_boxes"><varname>mergeQueryStboxes</varname>, <varname>mergeQuerySpans</varname></link>: Return the spatiotemporal boxes or time spans of a temporal rigid geometry merged into those a query of the extents of a query box is expected to read least: the widths of the query box are the extents of a query, its position is not read, and a dimension it lacks restricts no query</para>
 				</listitem>
 			</itemizedlist>
 		</sect2>
@@ -2855,7 +2980,7 @@
 					<para><link linkend="jsonbset_path_query_array"><varname>jsonbsetPathQueryArray</varname>, <varname>jsonbsetPathQueryArrayTz</varname></link>: Return all items returned by a JSON path from a JSONB set, as a JSON array</para>
 				</listitem>
 				<listitem>
-					<para><link linkend="jsonbset_path_query_first"><varname>jsonbsetPathQueryFirst</varname>, <varname>jsonbsetPathQueryFirstTz</varname></link>: Return the fist item returned by a JSON path from a JSONB set</para>
+					<para><link linkend="jsonbset_path_query_first"><varname>jsonbsetPathQueryFirst</varname>, <varname>jsonbsetPathQueryFirstTz</varname></link>: Return the first item returned by a JSON path from a JSONB set</para>
 				</listitem>
 			</itemizedlist>
 		</sect2>
@@ -2945,7 +3070,7 @@
 					<para><link linkend="tjson_array_element"><varname>tjsonArrayElement</varname>, <varname>tjsonbArrayElement</varname>, <varname>tjsonbArrayElementText</varname></link>: Extract an element from a temporal JSON array</para>
 				</listitem>
 				<listitem>
-					<para><link linkend="tjsonb_talphanum"><varname>tbool</varname>, <varname>tint</varname>, <varname>tfloat</varname>, <varname>ttext</varname></link>: Extract a temporal alphanumeric value from a temporal JSONB value given by a key</para>
+					<para><link linkend="tjsonb_talphanum"><varname>tbool</varname>, <varname>tint</varname>, <varname>tbigint</varname>, <varname>tfloat</varname>, <varname>ttext</varname></link>: Extract a temporal alphanumeric value from a temporal JSONB value given by a key</para>
 				</listitem>
 				<listitem>
 					<para><link linkend="tjsonb_tgeo"><varname>tgeompoint</varname>, <varname>tgeogpoint</varname>, <varname>tgeometry</varname>, <varname>tgeography</varname></link>: Extract a temporal geo value from a temporal JSONB value given by a key</para>
@@ -2981,7 +3106,7 @@
 					<para><link linkend="tjsonb_path_query_array"><varname>tjsonbPathQueryArray</varname>, <varname>tjsonbPathQueryArrayTz</varname></link>: Return all items returned by a JSON path from a temporal JSONB value, as a JSON array</para>
 				</listitem>
 				<listitem>
-					<para><link linkend="tjsonb_path_query_first"><varname>tjsonbPathQueryFirst</varname>, <varname>tjsonbPathQueryFirstTz</varname></link>: Return the fist item returned by a JSON path from a temporal JSONB value</para>
+					<para><link linkend="tjsonb_path_query_first"><varname>tjsonbPathQueryFirst</varname>, <varname>tjsonbPathQueryFirstTz</varname></link>: Return the first item returned by a JSON path from a temporal JSONB value</para>
 				</listitem>
 			</itemizedlist>
 		</sect2>
@@ -3069,6 +3194,15 @@
 				<listitem>
 					<para><link linkend="raquetFromHexWKB"><varname>rasterFromHexWKB</varname>, <varname>raquetFromHexWKB</varname></link>: Return a raster or a Raquet tile from its Hexadecimal Well-Known Binary (HexWKB) representation</para>
 				</listitem>
+				<listitem>
+					<para><link linkend="raster_asCoverageJSON"><varname>asCoverageJSON</varname></link>: Return a raster, a Raquet tile or the values a trajectory reads as a CoverageJSON coverage</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="raster_asGDALRaster"><varname>asGDALRaster</varname>, <varname>asTIFF</varname>, <varname>asPNG</varname>, <varname>asJPEG</varname></link>: Return a raster written in a format of GDAL</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="rasterFromGDALRaster"><varname>rasterFromGDALRaster</varname></link>: Return a raster read from the bytes of a file in a format of GDAL</para>
+				</listitem>
 			</itemizedlist>
 		</sect2>
 		<sect2>
@@ -3091,6 +3225,9 @@
 				</listitem>
 				<listitem>
 					<para><link linkend="raster_addBand"><varname>addBand</varname></link>: Add a band to a raster</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="raquetFromRow"><varname>raquetFromRow</varname></link>: Return the tile of one band of a row of a Raquet file</para>
 				</listitem>
 				<listitem>
 					<para><link linkend="raquetRead"><varname>raquetRead</varname></link>: Decode a raster file into a Raquet raster tile via GDAL</para>
@@ -3204,6 +3341,9 @@
 				<listitem>
 					<para><link linkend="tcell_at_time"><varname>atTime</varname>, <varname>minusTime</varname></link>: Restrict a temporal cell to (the complement of) a time value</para>
 				</listitem>
+				<listitem>
+					<para><link linkend="tcell_atStbox"><varname>atStbox</varname>, <varname>minusStbox</varname></link>: Restrict a temporal QUADBIN, H3 or S2 cell to (the complement of) a spatiotemporal box</para>
+				</listitem>
 			</itemizedlist>
 		</sect2>
 		<sect2>
@@ -3216,7 +3356,7 @@
 					<para><link linkend="tcell_geoToH3IndexSet"><varname>cellset</varname>, <varname>geoToH3IndexSet</varname>, <varname>geoToQuadbinSet</varname>, <varname>geoToS2CellSet</varname></link>: Return the set of cells of a grid covering a geometry at the given resolution</para>
 				</listitem>
 				<listitem>
-					<para><link linkend="tcell_ever_eq_set"><varname>eEqual</varname></link>: Return whether a temporal cell trajectory ever takes one of the cells in a cell set</para>
+					<para><link linkend="tcell_ever_always_set"><varname>eEqual</varname>, <varname>aEqual</varname></link>: Return whether a temporal cell trajectory ever (always) takes one of the cells in a cell set</para>
 				</listitem>
 			</itemizedlist>
 		</sect2>
@@ -3273,6 +3413,9 @@
 				</listitem>
 				<listitem>
 					<para><link linkend="tcell_overlaps"><varname>&amp;&amp;</varname>, <varname>@&gt;</varname>, <varname>&lt;@</varname>, <varname>~=</varname>, <varname>-|-</varname></link>: Topological operators</para>
+				</listitem>
+				<listitem>
+					<para><link linkend="tcell_ever_always_overlaps"><varname>?&amp;&amp;</varname>, <varname>%&amp;&amp;</varname></link>: Ever and always overlaps of a temporal QUADBIN, H3 or S2 cell and a spatiotemporal box</para>
 				</listitem>
 				<listitem>
 					<para><link linkend="tcell_position"><varname>&lt;&lt;</varname>, <varname>&amp;&lt;</varname>, <varname>&amp;&gt;</varname>, <varname>&gt;&gt;</varname>, <varname>&lt;&lt;|</varname>, <varname>&amp;&lt;|</varname>, <varname>|&amp;&gt;</varname>, <varname>|&gt;&gt;</varname>, <varname>&lt;&lt;#</varname>, <varname>&amp;&lt;#</varname>, <varname>#&gt;&gt;</varname>, <varname>#&amp;&gt;</varname></link>: Position operators</para>
@@ -3556,6 +3699,9 @@
 					<para><link linkend="raster_rasterTileValueArray"><varname>rasterTileValue</varname></link>: Sample an array of <varname>raquet</varname> raster tiles along a trajectory</para>
 				</listitem>
 				<listitem>
+					<para><link linkend="raster_rasterValueSeries"><varname>rasterValue</varname>, <varname>rasterTileValue</varname></link>: Sample a raster series along a trajectory</para>
+				</listitem>
+				<listitem>
 					<para><link linkend="raster_rasterTileValueQuadbin"><varname>rasterTileValueQuadbin</varname></link>: Sample a Raquet raster chip along a trajectory using a QUADBIN cell for georeferencing</para>
 				</listitem>
 				<listitem>
@@ -3596,10 +3742,10 @@
 				<title>Input and Output</title>
 				<itemizedlist>
 					<listitem>
-						<para><link linkend="pcpoint_asHexWKB"><varname>asHexWKB</varname></link>: Return the Hexadecimal Well-Known Binary (HexWKB) representation of a pcpoint or a pcpatch</para>
+						<para><link linkend="pcpoint_asHexWKB"><varname>asBinary</varname>, <varname>asHexWKB</varname></link>: Return the Well-Known Binary (WKB) or the Hexadecimal Well-Known Binary (HexWKB) representation of a pcpoint or a pcpatch</para>
 					</listitem>
 					<listitem>
-						<para><link linkend="pcpointFromHexWKB"><varname>pcpointFromHexWKB</varname>, <varname>pcpatchFromHexWKB</varname></link>: Input of a pcpoint or a pcpatch from its Hexadecimal Well-Known Binary (HexWKB) representation</para>
+						<para><link linkend="pcpointFromHexWKB"><varname>pcpointFromBinary</varname>, <varname>pcpatchFromBinary</varname>, <varname>pcpointFromHexWKB</varname>, <varname>pcpatchFromHexWKB</varname></link>: Input of a pcpoint or a pcpatch from its Well-Known Binary (WKB) or its Hexadecimal Well-Known Binary (HexWKB) representation</para>
 					</listitem>
 				</itemizedlist>
 			</sect3>
@@ -3630,10 +3776,13 @@
 						<para><link linkend="pcpoint_getX"><varname>getX</varname>, <varname>getY</varname>, <varname>getZ</varname></link>: Return a coordinate of a pcpoint, NULL if the dimension is absent from the schema</para>
 					</listitem>
 					<listitem>
-						<para><link linkend="pcpoint_getDim"><varname>getDim</varname></link>: Return any named dimension of a pcpoint, NULL if the name is unknown for the schema</para>
+						<para><link linkend="pcpoint_getDim"><varname>getDim</varname></link>: Return any named dimension of a pcpoint</para>
 					</listitem>
 					<listitem>
 						<para><link linkend="pcpoint_SRID"><varname>SRID</varname></link>: Return the spatial reference identifier (inherited from the schema)</para>
+					</listitem>
+					<listitem>
+						<para><link linkend="pcpoint_transform"><varname>transform</varname></link>: Transform to the schema of another pcid</para>
 					</listitem>
 					<listitem>
 						<para><link linkend="pcpatch_numPoints"><varname>numPoints</varname></link>: Return the number of points of a pcpatch</para>
@@ -3715,10 +3864,10 @@
 						<para><link linkend="tpcbox_hasX"><varname>hasX</varname>, <varname>hasZ</varname>, <varname>hasT</varname></link>: Return whether a tpcbox has the X/Y, Z, or T dimensions set</para>
 					</listitem>
 					<listitem>
-						<para><link linkend="tpcbox_xmin"><varname>xmin</varname>, <varname>xmax</varname>, <varname>ymin</varname>, <varname>ymax</varname>, <varname>zmin</varname>, <varname>zmax</varname></link>: Return a coordinate bound, NULL if the corresponding dimension is absent</para>
+						<para><link linkend="tpcbox_xmin"><varname>xMin</varname>, <varname>xMax</varname>, <varname>yMin</varname>, <varname>yMax</varname>, <varname>zMin</varname>, <varname>zMax</varname></link>: Return a coordinate bound, NULL if the corresponding dimension is absent</para>
 					</listitem>
 					<listitem>
-						<para><link linkend="tpcbox_tmin"><varname>tmin</varname>, <varname>tmax</varname></link>: Return a temporal bound, NULL if the box has no T dimension</para>
+						<para><link linkend="tpcbox_tmin"><varname>tMin</varname>, <varname>tMax</varname></link>: Return a temporal bound, NULL if the box has no T dimension</para>
 					</listitem>
 					<listitem>
 						<para><link linkend="tpcbox_pcid"><varname>pcid</varname>, <varname>SRID</varname></link>: Return the schema id and the SRID its schema states</para>
@@ -3732,7 +3881,7 @@
 						<para><link linkend="tpcbox_round"><varname>round</varname></link>: Return a tpcbox with coordinates rounded to a given number of decimal digits</para>
 					</listitem>
 					<listitem>
-						<para><link linkend="tpcbox_setSRID"><varname>setSRID</varname></link>: Return a tpcbox stating a reference system its schema does not state</para>
+						<para><link linkend="tpcbox_transform"><varname>transform</varname></link>: Transform to the schema of another pcid</para>
 					</listitem>
 				</itemizedlist>
 			</sect3>
@@ -3823,6 +3972,9 @@
 						<para><link linkend="tpcpoint_SRID"><varname>SRID</varname></link>: Return the SRID inherited from the schema</para>
 					</listitem>
 					<listitem>
+						<para><link linkend="tpcpoint_transform"><varname>transform</varname></link>: Transform to the schema of another pcid</para>
+					</listitem>
+					<listitem>
 						<para><link linkend="tpcpoint_getX"><varname>getX</varname>, <varname>getY</varname>, <varname>getZ</varname></link>: Project a tpcpoint onto a spatial dimension, yielding a tfloat</para>
 					</listitem>
 					<listitem>
@@ -3888,7 +4040,22 @@
 						<para><link linkend="tpcpoint_spans"><varname>spans</varname></link>: Return the array of time spans of a tpcpoint's segments</para>
 					</listitem>
 					<listitem>
+						<para><link linkend="tpcpoint_tpcboxes"><varname>tpcboxes</varname></link>: Return the array of point cloud boxes of the instants or segments of a tpcpoint</para>
+					</listitem>
+					<listitem>
 						<para><link linkend="tpcpoint_splitNSpans"><varname>splitNSpans</varname>, <varname>splitEachNSpans</varname></link>: Return the time spans of a tpcpoint split into a given number of bins, or with a given number of segments per bin</para>
+					</listitem>
+					<listitem>
+						<para><link linkend="tpcpoint_mergeNSpans"><varname>mergeNSpans</varname>, <varname>mergeEachNSpans</varname></link>: Return the time spans of a tpcpoint merged into a given number of spans, or until a span holds on average a given number of segments, each time the consecutive pair whose union adds the least size to theirs</para>
+					</listitem>
+					<listitem>
+						<para><link linkend="tpcpoint_splitNTpcboxes"><varname>splitNTpcboxes</varname>, <varname>splitEachNTpcboxes</varname></link>: Return the point cloud boxes of a tpcpoint split into a given number of bins, or with a given number of instants or segments per bin</para>
+					</listitem>
+					<listitem>
+						<para><link linkend="tpcpoint_mergeNTpcboxes"><varname>mergeNTpcboxes</varname>, <varname>mergeEachNTpcboxes</varname></link>: Return the point cloud boxes of a tpcpoint merged into a given number of boxes, or until a box holds on average a given number of instants or segments, each time the consecutive pair whose union adds the least size to theirs</para>
+					</listitem>
+					<listitem>
+						<para><link linkend="tpcpoint_mergeQueryTpcboxes"><varname>mergeQueryTpcboxes</varname>, <varname>mergeQuerySpans</varname></link>: Return the point cloud boxes or the time spans of a tpcpoint merged into those a query of the extents of a query box is expected to read least: the widths of the query box are the extents of a query, its position is not read, and a dimension it lacks restricts no query</para>
 					</listitem>
 				</itemizedlist>
 			</sect3>
@@ -3944,6 +4111,9 @@
 					</listitem>
 					<listitem>
 						<para><link linkend="tpcpoint_ever_eq"><varname>?=</varname>, <varname>%=</varname></link>: Ever and always comparisons</para>
+					</listitem>
+					<listitem>
+						<para><link linkend="tpcpoint_ever_always_overlaps"><varname>?&amp;&amp;</varname>, <varname>%&amp;&amp;</varname></link>: Ever and always overlaps</para>
 					</listitem>
 					<listitem>
 						<para><link linkend="tpcpoint_temporal_eq"><varname>#=</varname></link>: Temporal comparisons</para>
@@ -4078,7 +4248,22 @@
 						<para><link linkend="tpcpatch_spans"><varname>spans</varname></link>: Return the array of time spans of a tpcpatch's segments</para>
 					</listitem>
 					<listitem>
+						<para><link linkend="tpcpatch_tpcboxes"><varname>tpcboxes</varname></link>: Return the array of point cloud boxes of the instants or segments of a tpcpatch</para>
+					</listitem>
+					<listitem>
 						<para><link linkend="tpcpatch_splitNSpans"><varname>splitNSpans</varname>, <varname>splitEachNSpans</varname></link>: Return the time spans of a tpcpatch split into a given number of bins, or with a given number of segments per bin</para>
+					</listitem>
+					<listitem>
+						<para><link linkend="tpcpatch_mergeNSpans"><varname>mergeNSpans</varname>, <varname>mergeEachNSpans</varname></link>: Return the time spans of a tpcpatch merged into a given number of spans, or until a span holds on average a given number of segments, each time the consecutive pair whose union adds the least size to theirs</para>
+					</listitem>
+					<listitem>
+						<para><link linkend="tpcpatch_splitNTpcboxes"><varname>splitNTpcboxes</varname>, <varname>splitEachNTpcboxes</varname></link>: Return the point cloud boxes of a tpcpatch split into a given number of bins, or with a given number of instants or segments per bin</para>
+					</listitem>
+					<listitem>
+						<para><link linkend="tpcpatch_mergeNTpcboxes"><varname>mergeNTpcboxes</varname>, <varname>mergeEachNTpcboxes</varname></link>: Return the point cloud boxes of a tpcpatch merged into a given number of boxes, or until a box holds on average a given number of instants or segments, each time the consecutive pair whose union adds the least size to theirs</para>
+					</listitem>
+					<listitem>
+						<para><link linkend="tpcpatch_mergeQueryTpcboxes"><varname>mergeQueryTpcboxes</varname>, <varname>mergeQuerySpans</varname></link>: Return the point cloud boxes or the time spans of a tpcpatch merged into those a query of the extents of a query box is expected to read least: the widths of the query box are the extents of a query, its position is not read, and a dimension it lacks restricts no query</para>
 					</listitem>
 				</itemizedlist>
 			</sect3>
@@ -4132,6 +4317,9 @@
 						<para><link linkend="tpcpatch_ever_eq"><varname>?=</varname>, <varname>%=</varname></link>: Ever and always comparisons</para>
 					</listitem>
 					<listitem>
+						<para><link linkend="tpcpatch_ever_always_overlaps"><varname>?&amp;&amp;</varname>, <varname>%&amp;&amp;</varname></link>: Ever and always overlaps</para>
+					</listitem>
+					<listitem>
 						<para><link linkend="tpcpatch_temporal_eq"><varname>#=</varname></link>: Temporal comparisons</para>
 					</listitem>
 				</itemizedlist>
@@ -4147,10 +4335,10 @@
 					<para><link linkend="tpcpoint_tCount"><varname>tCount</varname>, <varname>wCount</varname></link>: Temporal count and window count of overlapping rows at each timestamp</para>
 				</listitem>
 				<listitem>
-					<para><link linkend="tpcpatch_tnpoints"><varname>tnpoints</varname></link>: Per-instant pcpatch point count, summed across rows</para>
+					<para><link linkend="tpcpatch_tNumPoints"><varname>tNumPoints</varname></link>: Per-instant pcpatch point count, summed across rows</para>
 				</listitem>
 				<listitem>
-					<para><link linkend="tpcpatch_tdensity"><varname>tdensity</varname></link>: Per-instant point density (<varname>numPoints / xy-bbox-area</varname>) summed across rows</para>
+					<para><link linkend="tpcpatch_tDensity"><varname>tDensity</varname></link>: Per-instant point density (<varname>numPoints / xy-bbox-area</varname>) summed across rows</para>
 				</listitem>
 				<listitem>
 					<para><link linkend="tpcpoint_mergeAgg"><varname>merge</varname></link>: Combine multiple temporal values into a single one with all input instants merged in temporal order</para>

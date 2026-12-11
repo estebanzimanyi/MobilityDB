@@ -61,6 +61,8 @@
 #include <liblwgeom.h>
 #include <meos.h>
 #include <meos_h3.h>  /* public h3 geometry-conversion declarations */
+#include "temporal/tcellindex.h"  /* DggsOutline, DggsEdgeCross */
+#include "h3/h3_vertex.h"  /* H3_BOUNDARY_MAX */
 
 /*****************************************************************************
  * Shared metrics enum
@@ -84,11 +86,11 @@ typedef enum
 
 /* Point / polygon conversions — bodies in th3index_latlng.c. */
 
-/* Shared helper: build an SRID 4326 polygon, geodetic or planar, from a
- * libh3 CellBoundary and serialise. Primary definition in
- * th3index_latlng.c; also called from th3index_edges.c and h3index.c. */
-extern GSERIALIZED *cell_boundary_to_gs(const CellBoundary *bnd,
-  bool geodetic);
+/* Shared helper: build an SRID 4326 polygon, geodetic or planar, from the
+ * points of a boundary in degrees and serialise. Primary definition in
+ * th3index_latlng.c; also called from th3index_edges.c. */
+extern GSERIALIZED *cell_boundary_to_gs(const double *lon, const double *lat,
+  int n, bool geodetic);
 
 /* Geodetic centroid and boundary of a cell, for the shared cell operations
  * whose temporal results are geodetic. Bodies in th3index_latlng.c. */
@@ -101,11 +103,52 @@ extern GSERIALIZED *h3index_cell_to_geog(H3Index cell);
  * latLngToCell wrapper that returns 0 on libh3 error. */
 extern double h3_segment_length_deg(double lon1, double lat1, double lon2,
   double lat2, bool geodetic);
+/* The crossings of the walk fill a DggsEdgeCross for a planar segment. */
 extern int h3_segment_cells(double lon1, double lat1, double lon2,
   double lat2, bool geodetic, int32 resolution, H3Index *cells, double *enter,
+  DggsEdgeCross *cross,
   int maxout);
 extern H3Index h3_latlng_deg_to_cell(double lat_deg, double lng_deg,
   int32 resolution);
+
+/* The canonical outline of a cell: the vertices of the vertex index in
+ * degrees, with the extra vertex of an edge crossing a face of the
+ * icosahedron read from the directed edge leaving the lower of its two
+ * cells, so that two neighbours state every vertex they share with the same
+ * doubles. Body in h3_geo.c. */
+extern bool h3_cell_outline(H3Index cell, DggsOutline *out);
+/* The points H3 states for a vertex, the boundary of a cell or of a directed
+ * edge and the center of a cell, each the doubles nearest the degrees of the
+ * value H3's formula gives it (decision D8 of the cell walks), the same on
+ * every machine. Bodies in h3_geo.c. */
+extern bool h3_vertex_point_lonlat(H3Index vertex, double *lon, double *lat);
+extern int h3_cell_boundary_lonlat(H3Index cell, double *lon, double *lat);
+extern int h3_edge_boundary_lonlat(H3Index edge, double *lon, double *lat);
+extern bool h3_cell_center_lonlat(H3Index cell, double *lon, double *lat);
+/* The owner of a boundary point: whether a cell holds an edge or a vertex of
+ * its outline, by the exact signs of the rule of the cell walks (it holds its
+ * north and west sides). Bodies in h3_geo.c. */
+extern bool h3_outline_edge_held(const DggsOutline *o, int k);
+extern bool h3_outline_edge_held_geodetic(const DggsOutline *o, int k);
+extern bool h3_outline_vertex_held_geodetic(const DggsOutline *o, int k);
+extern bool h3_outline_vertex_held(const DggsOutline *o, int k);
+/* The microsecond at which a segment crosses the line of an edge of an
+ * outline, truncated, exactly. Body in h3_geo.c. */
+extern int64 h3_geodetic_edge_offset(double x0, double y0, double x1,
+  double y1, int64 D, double ax, double ay, double bx, double by, double f,
+  bool *whole);
+/* Whether a cell holds a position of the plane of longitude and latitude, by
+ * the exact signs of its outline and the owner rule, and the planar cell of
+ * a position. Bodies in h3_geo.c. */
+extern bool h3_outline_holds_point(const DggsOutline *o, double x, double y);
+/* Whether a geodetic cell shares a position with a geodetic box, the cell
+ * read with the boundary points it owns. Body in h3_geo.c. */
+extern bool h3_cell_meets_box(H3Index cell, const STBox *box,
+  bool border_inc);
+extern H3Index h3_point_cell(double lon, double lat, bool geodetic,
+  int32 resolution);
+/* The cells around the poles at a resolution. Body in th3index_boxops.c. */
+extern void h3index_pole_cells(int32_t res, H3Index *north, H3Index *south);
 
 /* Hierarchy — next-resolution conveniences. Bodies in
  * th3index_hierarchy.c. */

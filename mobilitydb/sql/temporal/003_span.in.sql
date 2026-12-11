@@ -459,6 +459,69 @@ CREATE FUNCTION splitEachNSpans(tstzset, integer)
   AS 'MODULE_PATHNAME', 'Set_split_each_n_spans'
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
+CREATE FUNCTION mergeNSpans(intset, integer)
+  RETURNS intspan[]
+  AS 'MODULE_PATHNAME', 'Set_merge_n_spans'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION mergeNSpans(bigintset, integer)
+  RETURNS bigintspan[]
+  AS 'MODULE_PATHNAME', 'Set_merge_n_spans'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION mergeNSpans(floatset, integer)
+  RETURNS floatspan[]
+  AS 'MODULE_PATHNAME', 'Set_merge_n_spans'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION mergeNSpans(dateset, integer)
+  RETURNS datespan[]
+  AS 'MODULE_PATHNAME', 'Set_merge_n_spans'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION mergeNSpans(tstzset, integer)
+  RETURNS tstzspan[]
+  AS 'MODULE_PATHNAME', 'Set_merge_n_spans'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION mergeEachNSpans(intset, integer)
+  RETURNS intspan[]
+  AS 'MODULE_PATHNAME', 'Set_merge_each_n_spans'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION mergeEachNSpans(bigintset, integer)
+  RETURNS bigintspan[]
+  AS 'MODULE_PATHNAME', 'Set_merge_each_n_spans'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION mergeEachNSpans(floatset, integer)
+  RETURNS floatspan[]
+  AS 'MODULE_PATHNAME', 'Set_merge_each_n_spans'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION mergeEachNSpans(dateset, integer)
+  RETURNS datespan[]
+  AS 'MODULE_PATHNAME', 'Set_merge_each_n_spans'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION mergeEachNSpans(tstzset, integer)
+  RETURNS tstzspan[]
+  AS 'MODULE_PATHNAME', 'Set_merge_each_n_spans'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION mergeQuerySpans(intset, intspan)
+  RETURNS intspan[]
+  AS 'MODULE_PATHNAME', 'Set_merge_query_spans'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION mergeQuerySpans(bigintset, bigintspan)
+  RETURNS bigintspan[]
+  AS 'MODULE_PATHNAME', 'Set_merge_query_spans'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION mergeQuerySpans(floatset, floatspan)
+  RETURNS floatspan[]
+  AS 'MODULE_PATHNAME', 'Set_merge_query_spans'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION mergeQuerySpans(dateset, datespan)
+  RETURNS datespan[]
+  AS 'MODULE_PATHNAME', 'Set_merge_query_spans'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION mergeQuerySpans(tstzset, tstzspan)
+  RETURNS tstzspan[]
+  AS 'MODULE_PATHNAME', 'Set_merge_query_spans'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
 CREATE FUNCTION intspan(floatspan)
   RETURNS intspan
   AS 'MODULE_PATHNAME', 'Floatspan_to_intspan'
@@ -478,6 +541,10 @@ CREATE FUNCTION datespan(tstzspan)
 CREATE FUNCTION tstzspan(datespan)
   RETURNS tstzspan
   AS 'MODULE_PATHNAME', 'Datespan_to_tstzspan'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+CREATE FUNCTION weekdays(datespan, integer)
+  RETURNS dateset
+  AS 'MODULE_PATHNAME', 'Datespan_weekdays'
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE CAST (datespan AS tstzspan) WITH FUNCTION tstzspan(datespan);

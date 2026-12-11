@@ -129,24 +129,24 @@ int main(void)
     "Point(-1e300 -1e300)@2001-01-01 00:00:10, Point(1e300 1e300)@2001-01-01 00:00:20]");
   Temporal *kffar = tfloat_in("[1.7e308@2001-01-01 00:00:00, "
     "-1.7e308@2001-01-01 00:00:10, 1.7e308@2001-01-01 00:00:20]");
-  r = temporal_ext_kalman_filter(kfar, 0.5, 1.0, 1.0, false);
+  r = temporal_extended_kalman_filter(kfar, 0.5, 1.0, 1.0, false);
   check("Kalman filter of tgeompoint at +-1.7e308", NUM); free(r);
-  r = temporal_ext_kalman_filter(knear, 0.5, 1.0, 1.0, false);
+  r = temporal_extended_kalman_filter(knear, 0.5, 1.0, 1.0, false);
   check("Kalman filter of tgeompoint at +-1e300", 0); free(r);
-  r = temporal_ext_kalman_filter(kffar, 0.5, 1.0, 1.0, false);
+  r = temporal_extended_kalman_filter(kffar, 0.5, 1.0, 1.0, false);
   check("Kalman filter of tfloat at +-1.7e308", NUM); free(r);
   free(kfar); free(knear); free(kffar);
 
   /* Shift of spans */
   Span *ispan = intspan_make(1, INT_MAX - 1000, true, false);
-  Span *s = intspan_shift_scale(ispan, 2000, 0, true, false);
+  Span *s = intspan_shift(ispan, 2000);
   check("intspan [1, INT_MAX - 1000) shifted by 2000", NUM); free(s);
-  s = intspan_shift_scale(ispan, 10, 0, true, false);
+  s = intspan_shift(ispan, 10);
   check("intspan [1, INT_MAX - 1000) shifted by 10", 0); free(s);
   Span *dspan = datespan_make(0, 10, true, false);
-  s = datespan_shift_scale(dspan, INT_MAX - 5, 0, true, false);
+  s = datespan_shift(dspan, INT_MAX - 5);
   check("datespan shifted by INT_MAX - 5 days", DT); free(s);
-  s = datespan_shift_scale(dspan, 10, 0, true, false);
+  s = datespan_shift(dspan, 10);
   check("datespan shifted by 10 days", 0); free(s);
   Span *tspan = tstzspan_in("[2001-01-01, 2001-01-02]");
   Interval *ilong = interval_in("300000 years", -1);

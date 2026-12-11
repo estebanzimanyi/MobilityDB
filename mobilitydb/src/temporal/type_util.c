@@ -165,6 +165,27 @@ datumarr_extract(ArrayType *array, int *count)
   return result;
 }
 
+/**
+ * @brief Extract a C array from a one-dimensional PostgreSQL array of texts
+ * @details As #datumarr_extract for the texts MEOS takes as `text **` and a
+ * count, the keys and paths of the JSON functions and the creation options
+ * of the GDAL writers among them
+ * @note A NULL element of the array is a NULL pointer of the result; the
+ * elements are pointers into the array object
+ */
+text **
+textarr_extract(ArrayType *array, int *count)
+{
+  if (ARR_NDIM(array) > 1)
+    ereport(ERROR, (errcode(ERRCODE_ARRAY_SUBSCRIPT_ERROR),
+       errmsg("wrong number of array subscripts")));
+  Datum *elems;
+  bool *nulls;
+  deconstruct_array(array, TEXTOID, -1, false, 'i', &elems, &nulls, count);
+  pfree(nulls);
+  return (text **) elems;
+}
+
 #if CBUFFER
 /**
  * @brief Extract a C array from a PostgreSQL array containing circular buffers
@@ -217,6 +238,24 @@ raquetarr_extract(ArrayType *array, int *count)
   Raquet **result;
   deconstruct_array(array, array->elemtype, -1, false, 'd', (Datum **) &result,
     NULL, count);
+  return result;
+}
+
+/**
+ * @brief Extract a C array from a PostgreSQL array containing PostGIS rasters
+ * @details Each raster is detoasted, as #Raster_value() reads a single one,
+ * so that the raster core reads it whole
+ */
+Raster **
+rasterarr_extract(ArrayType *array, int *count)
+{
+  Datum *datums;
+  deconstruct_array(array, array->elemtype, -1, false, 'd', &datums, NULL,
+    count);
+  Raster **result = palloc(sizeof(Raster *) * *count);
+  for (int i = 0; i < *count; i++)
+    result[i] = (Raster *) PG_DETOAST_DATUM(datums[i]);
+  pfree(datums);
   return result;
 }
 #endif /* RASTER */
@@ -425,6 +464,25 @@ stboxarr_to_array(STBox *boxarr, int count)
   pfree(boxes);
   return result;
 }
+
+#if POINTCLOUD
+/**
+ * @brief Return a C array of temporal point cloud boxes converted into a
+ * PostgreSQL array
+ */
+ArrayType *
+tpcboxarr_to_array(TPCBox *boxarr, int count)
+{
+  assert(count > 0);
+  TPCBox **boxes = palloc(sizeof(TPCBox *) * count);
+  for (int i = 0; i < count; i++)
+    boxes[i] = &boxarr[i];
+  ArrayType *result = construct_array((Datum *) boxes, count,
+    meostype_oid(T_TPCBOX), sizeof(TPCBox), false, 'd');
+  pfree(boxes);
+  return result;
+}
+#endif /* POINTCLOUD */
 
 /**
  * @brief Return a C array of temporal values converted into a PostgreSQL array

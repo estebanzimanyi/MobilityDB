@@ -139,32 +139,21 @@ CREATE CAST (th3index AS tgeompoint)
   WITH FUNCTION tgeompoint(th3index);
 
 /******************************************************************************
- * h3indexset × th3index — ever-equal (sound cell-set prefilter)
+ * Restriction to a box
  *
- * True when the temporal H3 cell ever equals a cell in the set. Paired with
- * geoToH3IndexSet, this is the sound, conservative spatial prefilter for the
- * exact eIntersects(geometry, th3index): the cell-granularity test never drops
- * a real intersection, and the exact predicate confirms the survivors.
+ * `atStbox` keeps the times at which the cell shares a position with the
+ * geodetic box, with the boundary points the cell owns; `minusStbox` keeps
+ * the others.
  ******************************************************************************/
 
-CREATE FUNCTION eEqual(h3indexset, th3index)
-  RETURNS boolean
-  AS 'MODULE_PATHNAME', 'Ever_eq_h3indexset_th3index'
-  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
-CREATE FUNCTION eEqual(th3index, h3indexset)
-  RETURNS boolean
-  AS 'MODULE_PATHNAME', 'Ever_eq_th3index_h3indexset'
+CREATE FUNCTION atStbox(th3index, stbox, boolean DEFAULT TRUE)
+  RETURNS th3index
+  AS 'MODULE_PATHNAME', 'Th3index_at_stbox'
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
-CREATE OPERATOR ?= (
-  LEFTARG = h3indexset, RIGHTARG = th3index,
-  PROCEDURE = eEqual,
-  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
-);
-CREATE OPERATOR ?= (
-  LEFTARG = th3index, RIGHTARG = h3indexset,
-  PROCEDURE = eEqual,
-  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
-);
+CREATE FUNCTION minusStbox(th3index, stbox, boolean DEFAULT TRUE)
+  RETURNS th3index
+  AS 'MODULE_PATHNAME', 'Th3index_minus_stbox'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 /******************************************************************************/

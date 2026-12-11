@@ -130,6 +130,12 @@ CREATE OPERATOR CLASS tpcbox_quadtree_ops
   OPERATOR  35    /&> (tpcbox, tpcbox),
   OPERATOR  35    /&> (tpcbox, tpcpoint),
   OPERATOR  35    /&> (tpcbox, tpcpatch),
+  -- ever overlaps
+  OPERATOR  36    ?&& (tpcbox, tpcpoint),
+  OPERATOR  36    ?&& (tpcbox, tpcpatch),
+  -- always overlaps
+  OPERATOR  37    %&& (tpcbox, tpcpoint),
+  OPERATOR  37    %&& (tpcbox, tpcpatch),
   -- functions
   FUNCTION  1  stbox_spgist_config(internal, internal),
   FUNCTION  2  stbox_quadtree_choose(internal, internal),
@@ -231,6 +237,12 @@ CREATE OPERATOR CLASS tpcbox_kdtree_ops
   OPERATOR  35    /&> (tpcbox, tpcbox),
   OPERATOR  35    /&> (tpcbox, tpcpoint),
   OPERATOR  35    /&> (tpcbox, tpcpatch),
+  -- ever overlaps
+  OPERATOR  36    ?&& (tpcbox, tpcpoint),
+  OPERATOR  36    ?&& (tpcbox, tpcpatch),
+  -- always overlaps
+  OPERATOR  37    %&& (tpcbox, tpcpoint),
+  OPERATOR  37    %&& (tpcbox, tpcpatch),
   -- functions
   FUNCTION  1  stbox_spgist_config(internal, internal),
   FUNCTION  2  stbox_kdtree_choose(internal, internal),
@@ -263,6 +275,7 @@ CREATE OPERATOR CLASS tpcpoint_quadtree_ops
   OPERATOR  2    &< (tpcpoint, tpcpoint),
   -- overlaps
   OPERATOR  3    && (tpcpoint, tstzspan),
+  OPERATOR  3    && (tpcpoint, tstzspanset),
   OPERATOR  3    && (tpcpoint, tpcbox),
   OPERATOR  3    && (tpcpoint, tpcpoint),
   -- overlaps or right
@@ -273,14 +286,17 @@ CREATE OPERATOR CLASS tpcpoint_quadtree_ops
   OPERATOR  5    >> (tpcpoint, tpcpoint),
   -- same
   OPERATOR  6    ~= (tpcpoint, tstzspan),
+  OPERATOR  6    ~= (tpcpoint, tstzspanset),
   OPERATOR  6    ~= (tpcpoint, tpcbox),
   OPERATOR  6    ~= (tpcpoint, tpcpoint),
   -- contains
   OPERATOR  7    @> (tpcpoint, tstzspan),
+  OPERATOR  7    @> (tpcpoint, tstzspanset),
   OPERATOR  7    @> (tpcpoint, tpcbox),
   OPERATOR  7    @> (tpcpoint, tpcpoint),
   -- contained by
   OPERATOR  8    <@ (tpcpoint, tstzspan),
+  OPERATOR  8    <@ (tpcpoint, tstzspanset),
   OPERATOR  8    <@ (tpcpoint, tpcbox),
   OPERATOR  8    <@ (tpcpoint, tpcpoint),
   -- overlaps or below
@@ -297,6 +313,7 @@ CREATE OPERATOR CLASS tpcpoint_quadtree_ops
   OPERATOR  12    |&> (tpcpoint, tpcpoint),
   -- adjacent
   OPERATOR  17    -|- (tpcpoint, tstzspan),
+  OPERATOR  17    -|- (tpcpoint, tstzspanset),
   OPERATOR  17    -|- (tpcpoint, tpcbox),
   OPERATOR  17    -|- (tpcpoint, tpcpoint),
   -- nearest approach distance
@@ -304,18 +321,22 @@ CREATE OPERATOR CLASS tpcpoint_quadtree_ops
   OPERATOR  25    |=| (tpcpoint, tpcpoint) FOR ORDER BY pg_catalog.float_ops,
   -- overlaps or before
   OPERATOR  28    &<# (tpcpoint, tstzspan),
+  OPERATOR  28    &<# (tpcpoint, tstzspanset),
   OPERATOR  28    &<# (tpcpoint, tpcbox),
   OPERATOR  28    &<# (tpcpoint, tpcpoint),
   -- strictly before
   OPERATOR  29    <<# (tpcpoint, tstzspan),
+  OPERATOR  29    <<# (tpcpoint, tstzspanset),
   OPERATOR  29    <<# (tpcpoint, tpcbox),
   OPERATOR  29    <<# (tpcpoint, tpcpoint),
   -- strictly after
   OPERATOR  30    #>> (tpcpoint, tstzspan),
+  OPERATOR  30    #>> (tpcpoint, tstzspanset),
   OPERATOR  30    #>> (tpcpoint, tpcbox),
   OPERATOR  30    #>> (tpcpoint, tpcpoint),
   -- overlaps or after
   OPERATOR  31    #&> (tpcpoint, tstzspan),
+  OPERATOR  31    #&> (tpcpoint, tstzspanset),
   OPERATOR  31    #&> (tpcpoint, tpcbox),
   OPERATOR  31    #&> (tpcpoint, tpcpoint),
   -- overlaps or front
@@ -330,6 +351,10 @@ CREATE OPERATOR CLASS tpcpoint_quadtree_ops
   -- overlaps or back
   OPERATOR  35    /&> (tpcpoint, tpcbox),
   OPERATOR  35    /&> (tpcpoint, tpcpoint),
+  -- ever overlaps
+  OPERATOR  36    ?&& (tpcpoint, tpcbox),
+  -- always overlaps
+  OPERATOR  37    %&& (tpcpoint, tpcbox),
   -- functions
   FUNCTION  1 stbox_spgist_config(internal, internal),
   FUNCTION  2 stbox_quadtree_choose(internal, internal),
@@ -355,6 +380,7 @@ CREATE OPERATOR CLASS tpcpoint_kdtree_ops
   OPERATOR  2    &< (tpcpoint, tpcpoint),
   -- overlaps
   OPERATOR  3    && (tpcpoint, tstzspan),
+  OPERATOR  3    && (tpcpoint, tstzspanset),
   OPERATOR  3    && (tpcpoint, tpcbox),
   OPERATOR  3    && (tpcpoint, tpcpoint),
   -- overlaps or right
@@ -365,14 +391,17 @@ CREATE OPERATOR CLASS tpcpoint_kdtree_ops
   OPERATOR  5    >> (tpcpoint, tpcpoint),
   -- same
   OPERATOR  6    ~= (tpcpoint, tstzspan),
+  OPERATOR  6    ~= (tpcpoint, tstzspanset),
   OPERATOR  6    ~= (tpcpoint, tpcbox),
   OPERATOR  6    ~= (tpcpoint, tpcpoint),
   -- contains
   OPERATOR  7    @> (tpcpoint, tstzspan),
+  OPERATOR  7    @> (tpcpoint, tstzspanset),
   OPERATOR  7    @> (tpcpoint, tpcbox),
   OPERATOR  7    @> (tpcpoint, tpcpoint),
   -- contained by
   OPERATOR  8    <@ (tpcpoint, tstzspan),
+  OPERATOR  8    <@ (tpcpoint, tstzspanset),
   OPERATOR  8    <@ (tpcpoint, tpcbox),
   OPERATOR  8    <@ (tpcpoint, tpcpoint),
   -- overlaps or below
@@ -389,6 +418,7 @@ CREATE OPERATOR CLASS tpcpoint_kdtree_ops
   OPERATOR  12    |&> (tpcpoint, tpcpoint),
   -- adjacent
   OPERATOR  17    -|- (tpcpoint, tstzspan),
+  OPERATOR  17    -|- (tpcpoint, tstzspanset),
   OPERATOR  17    -|- (tpcpoint, tpcbox),
   OPERATOR  17    -|- (tpcpoint, tpcpoint),
   -- nearest approach distance
@@ -396,18 +426,22 @@ CREATE OPERATOR CLASS tpcpoint_kdtree_ops
   OPERATOR  25    |=| (tpcpoint, tpcpoint) FOR ORDER BY pg_catalog.float_ops,
   -- overlaps or before
   OPERATOR  28    &<# (tpcpoint, tstzspan),
+  OPERATOR  28    &<# (tpcpoint, tstzspanset),
   OPERATOR  28    &<# (tpcpoint, tpcbox),
   OPERATOR  28    &<# (tpcpoint, tpcpoint),
   -- strictly before
   OPERATOR  29    <<# (tpcpoint, tstzspan),
+  OPERATOR  29    <<# (tpcpoint, tstzspanset),
   OPERATOR  29    <<# (tpcpoint, tpcbox),
   OPERATOR  29    <<# (tpcpoint, tpcpoint),
   -- strictly after
   OPERATOR  30    #>> (tpcpoint, tstzspan),
+  OPERATOR  30    #>> (tpcpoint, tstzspanset),
   OPERATOR  30    #>> (tpcpoint, tpcbox),
   OPERATOR  30    #>> (tpcpoint, tpcpoint),
   -- overlaps or after
   OPERATOR  31    #&> (tpcpoint, tstzspan),
+  OPERATOR  31    #&> (tpcpoint, tstzspanset),
   OPERATOR  31    #&> (tpcpoint, tpcbox),
   OPERATOR  31    #&> (tpcpoint, tpcpoint),
   -- overlaps or front
@@ -422,6 +456,10 @@ CREATE OPERATOR CLASS tpcpoint_kdtree_ops
   -- overlaps or back
   OPERATOR  35    /&> (tpcpoint, tpcbox),
   OPERATOR  35    /&> (tpcpoint, tpcpoint),
+  -- ever overlaps
+  OPERATOR  36    ?&& (tpcpoint, tpcbox),
+  -- always overlaps
+  OPERATOR  37    %&& (tpcpoint, tpcbox),
   -- functions
   FUNCTION  1 stbox_spgist_config(internal, internal),
   FUNCTION  2 stbox_kdtree_choose(internal, internal),
@@ -447,6 +485,7 @@ CREATE OPERATOR CLASS tpcpatch_quadtree_ops
   OPERATOR  2    &< (tpcpatch, tpcpatch),
   -- overlaps
   OPERATOR  3    && (tpcpatch, tstzspan),
+  OPERATOR  3    && (tpcpatch, tstzspanset),
   OPERATOR  3    && (tpcpatch, tpcbox),
   OPERATOR  3    && (tpcpatch, tpcpatch),
   -- overlaps or right
@@ -457,14 +496,17 @@ CREATE OPERATOR CLASS tpcpatch_quadtree_ops
   OPERATOR  5    >> (tpcpatch, tpcpatch),
   -- same
   OPERATOR  6    ~= (tpcpatch, tstzspan),
+  OPERATOR  6    ~= (tpcpatch, tstzspanset),
   OPERATOR  6    ~= (tpcpatch, tpcbox),
   OPERATOR  6    ~= (tpcpatch, tpcpatch),
   -- contains
   OPERATOR  7    @> (tpcpatch, tstzspan),
+  OPERATOR  7    @> (tpcpatch, tstzspanset),
   OPERATOR  7    @> (tpcpatch, tpcbox),
   OPERATOR  7    @> (tpcpatch, tpcpatch),
   -- contained by
   OPERATOR  8    <@ (tpcpatch, tstzspan),
+  OPERATOR  8    <@ (tpcpatch, tstzspanset),
   OPERATOR  8    <@ (tpcpatch, tpcbox),
   OPERATOR  8    <@ (tpcpatch, tpcpatch),
   -- overlaps or below
@@ -481,6 +523,7 @@ CREATE OPERATOR CLASS tpcpatch_quadtree_ops
   OPERATOR  12    |&> (tpcpatch, tpcpatch),
   -- adjacent
   OPERATOR  17    -|- (tpcpatch, tstzspan),
+  OPERATOR  17    -|- (tpcpatch, tstzspanset),
   OPERATOR  17    -|- (tpcpatch, tpcbox),
   OPERATOR  17    -|- (tpcpatch, tpcpatch),
   -- nearest approach distance
@@ -488,18 +531,22 @@ CREATE OPERATOR CLASS tpcpatch_quadtree_ops
   OPERATOR  25    |=| (tpcpatch, tpcpatch) FOR ORDER BY pg_catalog.float_ops,
   -- overlaps or before
   OPERATOR  28    &<# (tpcpatch, tstzspan),
+  OPERATOR  28    &<# (tpcpatch, tstzspanset),
   OPERATOR  28    &<# (tpcpatch, tpcbox),
   OPERATOR  28    &<# (tpcpatch, tpcpatch),
   -- strictly before
   OPERATOR  29    <<# (tpcpatch, tstzspan),
+  OPERATOR  29    <<# (tpcpatch, tstzspanset),
   OPERATOR  29    <<# (tpcpatch, tpcbox),
   OPERATOR  29    <<# (tpcpatch, tpcpatch),
   -- strictly after
   OPERATOR  30    #>> (tpcpatch, tstzspan),
+  OPERATOR  30    #>> (tpcpatch, tstzspanset),
   OPERATOR  30    #>> (tpcpatch, tpcbox),
   OPERATOR  30    #>> (tpcpatch, tpcpatch),
   -- overlaps or after
   OPERATOR  31    #&> (tpcpatch, tstzspan),
+  OPERATOR  31    #&> (tpcpatch, tstzspanset),
   OPERATOR  31    #&> (tpcpatch, tpcbox),
   OPERATOR  31    #&> (tpcpatch, tpcpatch),
   -- overlaps or front
@@ -514,6 +561,10 @@ CREATE OPERATOR CLASS tpcpatch_quadtree_ops
   -- overlaps or back
   OPERATOR  35    /&> (tpcpatch, tpcbox),
   OPERATOR  35    /&> (tpcpatch, tpcpatch),
+  -- ever overlaps
+  OPERATOR  36    ?&& (tpcpatch, tpcbox),
+  -- always overlaps
+  OPERATOR  37    %&& (tpcpatch, tpcbox),
   -- functions
   FUNCTION  1 stbox_spgist_config(internal, internal),
   FUNCTION  2 stbox_quadtree_choose(internal, internal),
@@ -539,6 +590,7 @@ CREATE OPERATOR CLASS tpcpatch_kdtree_ops
   OPERATOR  2    &< (tpcpatch, tpcpatch),
   -- overlaps
   OPERATOR  3    && (tpcpatch, tstzspan),
+  OPERATOR  3    && (tpcpatch, tstzspanset),
   OPERATOR  3    && (tpcpatch, tpcbox),
   OPERATOR  3    && (tpcpatch, tpcpatch),
   -- overlaps or right
@@ -549,14 +601,17 @@ CREATE OPERATOR CLASS tpcpatch_kdtree_ops
   OPERATOR  5    >> (tpcpatch, tpcpatch),
   -- same
   OPERATOR  6    ~= (tpcpatch, tstzspan),
+  OPERATOR  6    ~= (tpcpatch, tstzspanset),
   OPERATOR  6    ~= (tpcpatch, tpcbox),
   OPERATOR  6    ~= (tpcpatch, tpcpatch),
   -- contains
   OPERATOR  7    @> (tpcpatch, tstzspan),
+  OPERATOR  7    @> (tpcpatch, tstzspanset),
   OPERATOR  7    @> (tpcpatch, tpcbox),
   OPERATOR  7    @> (tpcpatch, tpcpatch),
   -- contained by
   OPERATOR  8    <@ (tpcpatch, tstzspan),
+  OPERATOR  8    <@ (tpcpatch, tstzspanset),
   OPERATOR  8    <@ (tpcpatch, tpcbox),
   OPERATOR  8    <@ (tpcpatch, tpcpatch),
   -- overlaps or below
@@ -573,6 +628,7 @@ CREATE OPERATOR CLASS tpcpatch_kdtree_ops
   OPERATOR  12    |&> (tpcpatch, tpcpatch),
   -- adjacent
   OPERATOR  17    -|- (tpcpatch, tstzspan),
+  OPERATOR  17    -|- (tpcpatch, tstzspanset),
   OPERATOR  17    -|- (tpcpatch, tpcbox),
   OPERATOR  17    -|- (tpcpatch, tpcpatch),
   -- nearest approach distance
@@ -580,18 +636,22 @@ CREATE OPERATOR CLASS tpcpatch_kdtree_ops
   OPERATOR  25    |=| (tpcpatch, tpcpatch) FOR ORDER BY pg_catalog.float_ops,
   -- overlaps or before
   OPERATOR  28    &<# (tpcpatch, tstzspan),
+  OPERATOR  28    &<# (tpcpatch, tstzspanset),
   OPERATOR  28    &<# (tpcpatch, tpcbox),
   OPERATOR  28    &<# (tpcpatch, tpcpatch),
   -- strictly before
   OPERATOR  29    <<# (tpcpatch, tstzspan),
+  OPERATOR  29    <<# (tpcpatch, tstzspanset),
   OPERATOR  29    <<# (tpcpatch, tpcbox),
   OPERATOR  29    <<# (tpcpatch, tpcpatch),
   -- strictly after
   OPERATOR  30    #>> (tpcpatch, tstzspan),
+  OPERATOR  30    #>> (tpcpatch, tstzspanset),
   OPERATOR  30    #>> (tpcpatch, tpcbox),
   OPERATOR  30    #>> (tpcpatch, tpcpatch),
   -- overlaps or after
   OPERATOR  31    #&> (tpcpatch, tstzspan),
+  OPERATOR  31    #&> (tpcpatch, tstzspanset),
   OPERATOR  31    #&> (tpcpatch, tpcbox),
   OPERATOR  31    #&> (tpcpatch, tpcpatch),
   -- overlaps or front
@@ -606,6 +666,10 @@ CREATE OPERATOR CLASS tpcpatch_kdtree_ops
   -- overlaps or back
   OPERATOR  35    /&> (tpcpatch, tpcbox),
   OPERATOR  35    /&> (tpcpatch, tpcpatch),
+  -- ever overlaps
+  OPERATOR  36    ?&& (tpcpatch, tpcbox),
+  -- always overlaps
+  OPERATOR  37    %&& (tpcpatch, tpcbox),
   -- functions
   FUNCTION  1 stbox_spgist_config(internal, internal),
   FUNCTION  2 stbox_kdtree_choose(internal, internal),

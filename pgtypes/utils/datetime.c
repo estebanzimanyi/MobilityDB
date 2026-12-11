@@ -442,6 +442,7 @@ GetCurrentTimeUsec(struct pg_tm *tm, fsec_t *fsec, int *tzp)
 {
   TimestampTz cur_ts = GetCurrentTimestamp();
 
+  meos_ensure_timezone();
   if (cur_ts != cache_ts || session_timezone != cache_timezone)
   {
     /*
@@ -3094,6 +3095,7 @@ pg_DecodeTimezoneAbbrev(int field, const char *lowtoken, int *ftype, int *offset
    */
   bool isfixed;
   int isdst;
+  meos_ensure_timezone();
   if (session_timezone && TimeZoneAbbrevIsKnown(lowtoken, session_timezone,
         &isfixed, offset, &isdst))
   {
@@ -3208,6 +3210,7 @@ pg_DecodeSpecial(int field, const char *lowtoken, int *val)
  * with ISO sign convention: positive is east of Greenwich).
  * For the other two cases, *tz receives the timezone struct representing
  * the zone name or the abbreviation's underlying zone.
+ * An unknown zone raises an error and returns -1.
  */
 int
 pg_DecodeTimezoneName(const char *tzname, int *offset, pg_tz **tz)
@@ -3227,10 +3230,12 @@ pg_DecodeTimezoneName(const char *tzname, int *offset, pg_tz **tz)
   int type;
   DateTimeErrorExtra extra;
   int dterr = pg_DecodeTimezoneAbbrev(0, lowzone, &type, offset, tz, &extra);
-  if (dterr)
-    pg_DateTimeParseError(dterr, &extra, NULL, NULL, NULL);
-
   pfree(lowzone);
+  if (dterr)
+  {
+    pg_DateTimeParseError(dterr, &extra, NULL, NULL, NULL);
+    return -1;
+  }
   if (type == TZ || type == DTZ)
   {
     /* fixed-offset abbreviation, return the offset */
@@ -3267,7 +3272,10 @@ pg_DecodeTimezoneNameToTz(const char *tzname)
 {
   pg_tz *result;
   int offset;
-  if (pg_DecodeTimezoneName(tzname, &offset, &result) == TZNAME_FIXED_OFFSET)
+  int type = pg_DecodeTimezoneName(tzname, &offset, &result);
+  if (type < 0)
+    return NULL;
+  if (type == TZNAME_FIXED_OFFSET)
   {
     /* fixed-offset abbreviation, get a pg_tz descriptor for that */
     result = pg_tzset_offset(-offset);  /* flip to POSIX sign convention */
@@ -3321,6 +3329,7 @@ pg_DecodeTimezoneAbbrevPrefix(const char *str, int *offset, pg_tz **tz)
     const datetkn *tp;
 
     /* See if the current session_timezone recognizes it. */
+    meos_ensure_timezone();
     if (session_timezone && TimeZoneAbbrevIsKnown(lowtoken, session_timezone,
           &isfixed, offset, &isdst))
     {
@@ -5015,6 +5024,7 @@ pg_timezone_abbrevs_zone(PG_FUNCTION_ARGS)
 
   pindex = (int *) palloc(sizeof(int));
   *pindex = 0;
+  meos_ensure_timezone();
   while ((abbrev = 
           pg_get_next_timezone_abbrev(pindex, session_timezone)) != NULL)
   {

@@ -43,6 +43,14 @@
 #include <meos_geo.h>
 #include <meos_internal.h>
 
+/* The functions declared below are the MEOS API, which the MobilityDB
+ * extension exports as libmeos does, so that another extension loaded in the
+ * backend can call them; every other function of the extension stays hidden */
+#if defined(__GNUC__) && ! defined(_WIN32) && ! defined(__CYGWIN__)
+#pragma GCC visibility push(default)
+#endif
+
+
 /*****************************************************************************
  * Type definitions
  *****************************************************************************/
@@ -119,6 +127,8 @@ extern char *npoint_as_ewkt(const Npoint *np, int maxdd, size_t *size_out);
 extern char *npoint_as_hexewkb(const Npoint *np, uint8_t variant, size_t *size_out);
 extern char *npoint_as_hexwkb(const Npoint *np, uint8_t variant, size_t *size_out);
 extern char *npoint_as_text(const Npoint *np, int maxdd, size_t *size_out);
+extern char **npointarr_as_ewkt(const Npoint **nparr, int count, int maxdd);
+extern char **npointarr_as_text(const Npoint **nparr, int count, int maxdd);
 extern uint8_t *npoint_as_wkb(const Npoint *np, uint8_t variant, size_t *size_out);
 extern Npoint *npoint_from_hexwkb(const char *hexwkb);
 extern Npoint *npoint_from_wkb(const uint8_t *wkb, size_t size);
@@ -144,7 +154,8 @@ extern Nsegment *nsegment_make(int64 rid, double pos1, double pos2);
 
 /* Conversion functions */
 
-extern Npoint *geompoint_to_npoint(const GSERIALIZED *gs, double tolerance);
+extern Npoint *geompoint_to_npoint(const GSERIALIZED *gs);
+extern Npoint *geompoint_to_npoint_tolerance(const GSERIALIZED *gs, double tolerance);
 extern Nsegment *geom_to_nsegment(const GSERIALIZED *gs);
 extern GSERIALIZED *npoint_to_geompoint(const Npoint *np);
 extern GSERIALIZED *npoint_to_geog(const Npoint *np);
@@ -199,9 +210,12 @@ extern int nsegment_cmp(const Nsegment *ns1, const Nsegment *ns2);
 extern bool nsegment_eq(const Nsegment *ns1, const Nsegment *ns2);
 extern bool nsegment_ge(const Nsegment *ns1, const Nsegment *ns2);
 extern bool nsegment_gt(const Nsegment *ns1, const Nsegment *ns2);
+extern uint32 nsegment_hash(const Nsegment *ns);
+extern uint64 nsegment_hash_extended(const Nsegment *ns, uint64 seed);
 extern bool nsegment_le(const Nsegment *ns1, const Nsegment *ns2);
 extern bool nsegment_lt(const Nsegment *ns1, const Nsegment *ns2);
 extern bool nsegment_ne(const Nsegment *ns1, const Nsegment *ns2);
+extern uint8_t *nsegment_sortkey(const Nsegment *ns, size_t *size);
 
 /******************************************************************************
  * Functions for network point sets
@@ -299,11 +313,11 @@ extern GSERIALIZED *tnpoint_twcentroid(const Temporal *temp);
 extern Temporal *tnpoint_at_geom(const Temporal *temp, const GSERIALIZED *gs);
 extern Temporal *tnpoint_at_npoint(const Temporal *temp, const Npoint *np);
 extern Temporal *tnpoint_at_npointset(const Temporal *temp, const Set *s);
-extern Temporal *tnpoint_at_stbox(const Temporal *temp, const STBox *box, bool border_inc);
+extern Temporal *tnpoint_at_stbox(const Temporal *temp, const STBox *bbox, bool border_inc);
 extern Temporal *tnpoint_minus_geom(const Temporal *temp, const GSERIALIZED *gs);
 extern Temporal *tnpoint_minus_npoint(const Temporal *temp, const Npoint *np);
 extern Temporal *tnpoint_minus_npointset(const Temporal *temp, const Set *s);
-extern Temporal *tnpoint_minus_stbox(const Temporal *temp, const STBox *box, bool border_inc);
+extern Temporal *tnpoint_minus_stbox(const Temporal *temp, const STBox *bbox, bool border_inc);
 
 /*****************************************************************************
  * Distance functions
@@ -314,7 +328,7 @@ extern Temporal *tdistance_tnpoint_geo(const Temporal *temp, const GSERIALIZED *
 extern Temporal *tdistance_tnpoint_tnpoint(const Temporal *temp1, const Temporal *temp2);
 extern double nad_tnpoint_geo(const Temporal *temp, const GSERIALIZED *gs);
 extern double nad_tnpoint_npoint(const Temporal *temp, const Npoint *np);
-extern double nad_tnpoint_stbox(const Temporal *temp, const STBox *box);
+extern double nad_tnpoint_stbox(const Temporal *temp, const STBox *bbox);
 extern double nad_tnpoint_tnpoint(const Temporal *temp1, const Temporal *temp2);
 extern TInstant *nai_tnpoint_geo(const Temporal *temp, const GSERIALIZED *gs);
 extern TInstant *nai_tnpoint_npoint(const Temporal *temp, const Npoint *np);
@@ -341,12 +355,18 @@ extern int always_eq_tnpoint_tnpoint(const Temporal *temp1, const Temporal *temp
 extern int always_ne_npoint_tnpoint(const Npoint *np, const Temporal *temp);
 extern int always_ne_tnpoint_npoint(const Temporal *temp, const Npoint *np);
 extern int always_ne_tnpoint_tnpoint(const Temporal *temp1, const Temporal *temp2);
+extern int always_overlaps_stbox_tnpoint(const STBox *bbox, const Temporal *temp);
+extern int always_overlaps_tnpoint_stbox(const Temporal *temp, const STBox *bbox);
+extern int always_overlaps_tnpoint_tnpoint(const Temporal *temp1, const Temporal *temp2);
 extern int ever_eq_npoint_tnpoint(const Npoint *np, const Temporal *temp);
 extern int ever_eq_tnpoint_npoint(const Temporal *temp, const Npoint *np);
 extern int ever_eq_tnpoint_tnpoint(const Temporal *temp1, const Temporal *temp2);
 extern int ever_ne_npoint_tnpoint(const Npoint *np, const Temporal *temp);
 extern int ever_ne_tnpoint_npoint(const Temporal *temp, const Npoint *np);
 extern int ever_ne_tnpoint_tnpoint(const Temporal *temp1, const Temporal *temp2);
+extern int ever_overlaps_stbox_tnpoint(const STBox *bbox, const Temporal *temp);
+extern int ever_overlaps_tnpoint_stbox(const Temporal *temp, const STBox *bbox);
+extern int ever_overlaps_tnpoint_tnpoint(const Temporal *temp1, const Temporal *temp2);
 
 /* Temporal comparisons */
 
@@ -379,5 +399,9 @@ extern bool same_rid_tnpoint_npoint(const Temporal *temp, const Npoint *np);
 extern bool same_rid_tnpoint_tnpoint(const Temporal *temp1, const Temporal *temp2);
 
 /*****************************************************************************/
+
+#if defined(__GNUC__) && ! defined(_WIN32) && ! defined(__CYGWIN__)
+#pragma GCC visibility pop
+#endif
 
 #endif

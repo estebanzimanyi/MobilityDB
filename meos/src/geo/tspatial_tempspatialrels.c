@@ -65,6 +65,7 @@
 #include "temporal/tinstant.h"
 #include "temporal/tsequence.h"
 #include "temporal/type_util.h"
+#include "geo/geo_funcs.h"
 #include "geo/postgis_funcs.h"
 #include "geo/tgeo_restrict.h"
 #include "geo/tgeo_spatialfuncs.h"
@@ -565,31 +566,38 @@ tgeo_tgeo_moving_point(const Temporal *temp1, const Temporal *temp2)
 /**
  * @brief Return true if a geometry is one point, possibly repeated, which is
  * the only geometry a point contains or covers
+ * @details The relate engine reads it (#relate_is_one_point): a point, a
+ * multipoint, a curve whose vertices coincide, or a collection of these,
+ * nested or holding empty members, all of whose points are one. A polygon
+ * whose vertices coincide has no interior and is not one point. GEOS, which
+ * PostGIS's ST_Contains reads, answers the same
  * @param[in] gs Geometry
  */
 bool
 geo_is_one_point(const GSERIALIZED *gs)
 {
+  if (gserialized_is_empty(gs))
+    return false;
   LWGEOM *geom = lwgeom_from_gserialized(gs);
-  bool result = false;
-  if (! lwgeom_is_empty(geom))
-  {
-    if (geom->type == POINTTYPE)
-      result = true;
-    else if (geom->type == MULTIPOINTTYPE)
-    {
-      const LWMPOINT *mpoint = (LWMPOINT *) geom;
-      const POINT2D *p0 = getPoint2d_cp(mpoint->geoms[0]->point, 0);
-      result = true;
-      for (uint32_t i = 1; i < mpoint->ngeoms && result; i++)
-      {
-        const POINT2D *p = getPoint2d_cp(mpoint->geoms[i]->point, 0);
-        result = (p->x == p0->x && p->y == p0->y);
-      }
-    }
-  }
+  bool result = relate_is_one_point(geom);
   lwgeom_free(geom);
   return result;
+}
+
+/**
+ * @brief Return a temporal Boolean that states whether a temporal point
+ * contains, or covers, a geometry
+ * @details A point contains and covers a geometry exactly where the geometry
+ * is one point (#geo_is_one_point) and the point is at it, which is where the
+ * point intersects it, and any other geometry nowhere
+ * @param[in] tpoint Temporal point
+ * @param[in] gs Geometry
+ */
+static Temporal *
+tpoint_contains_geo(const Temporal *tpoint, const GSERIALIZED *gs)
+{
+  return geo_is_one_point(gs) ? tintersects_tgeo_geo(tpoint, gs) :
+    tbool_from_base_temp(false, tpoint);
 }
 
 /**
@@ -617,10 +625,7 @@ tpoint_geo_rel(const Temporal *tpoint, const GSERIALIZED *gs, tgeoRel rel,
       if (! pointfirst)
         return (rel == TGEOREL_CONTAINS) ? tcontains_geo_tgeo(gs, tpoint) :
           tcovers_geo_tgeo(gs, tpoint);
-      /* A point contains and covers a geometry exactly where the geometry is
-       * that point */
-      return geo_is_one_point(gs) ? tintersects_tgeo_geo(tpoint, gs) :
-        tbool_from_base_temp(false, tpoint);
+      return tpoint_contains_geo(tpoint, gs);
   }
 }
 
@@ -895,6 +900,8 @@ tspatialrel_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs,
   /* An empty geometry has no point, so it meets no value at any instant */
   if (gserialized_is_empty(gs))
     return temporal_from_base_temp(BoolGetDatum(false), T_TBOOL, temp);
+  if (! invert && tpoint_type(temp->temptype))
+    return tpoint_contains_geo(temp, gs);
   return tspatialrel_tspatial_base(temp, PointerGetDatum(gs),
     NULL, func, 0, invert);
 }
@@ -961,6 +968,59 @@ tspatialrel_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2,
  *****************************************************************************/
 
 /**
+ * @brief Return a temporal Boolean true on some periods of a temporal value
+ * and false on the rest of its time (#tbool_value_on_tstzspanset); a
+ * discrete value keeps its instants, true at those the periods hold
+ * @param[in] temp Temporal value
+ * @param[in] periods Periods, NULL where there is none
+ */
+static Temporal *
+tbool_on_periods_temp(const Temporal *temp, const SpanSet *periods)
+{
+  if (temp->subtype != TINSTANT && ! MEOS_FLAGS_DISCRETE_INTERP(temp->flags))
+    return tbool_value_on_tstzspanset(temp, periods, true);
+  Temporal *at = periods ? temporal_at_tstzspanset(temp, periods) : NULL;
+  Temporal *minus = periods ? temporal_minus_tstzspanset(temp, periods) :
+    temporal_copy(temp);
+  Temporal *t = at ? tbool_from_base_temp(true, at) : NULL;
+  Temporal *f = minus ? tbool_from_base_temp(false, minus) : NULL;
+  Temporal *result = (t && f) ? temporal_merge(t, f) :
+    (t ? temporal_copy(t) : temporal_copy(f));
+  if (t) pfree(t);
+  if (f) pfree(f);
+  if (at) pfree(at);
+  if (minus) pfree(minus);
+  return result;
+}
+
+/**
+ * @brief Return a temporal Boolean that states whether a polygonal geography
+ * covers, contains or touches a temporal geography point, exactly on the
+ * degrees
+ * @details True on the periods of the relationship, dated as the restriction
+ * of the point to the geography dates its crossings
+ * (#tgeogpoint_geog_periods), and false on the rest of its time
+ * (#tbool_on_periods_temp)
+ * @param[in] temp Temporal geography point
+ * @param[in] gs Geography, not empty
+ * @param[in] rel Relationship: #COVERS, #CONTAINS or #TOUCHES
+ * @pre The arguments are valid
+ */
+static Temporal *
+trelate_geog_tgeogpoint(const Temporal *temp, const GSERIALIZED *gs,
+  spatialRel rel)
+{
+  int last_errno = meos_errno_reset();
+  SpanSet *periods;
+  if (! tgeogpoint_geog_periods(temp, gs, rel, &periods))
+    return lifting_result(NULL, last_errno);
+  Temporal *result = tbool_on_periods_temp(temp, periods);
+  if (periods)
+    pfree(periods);
+  return lifting_result(result, last_errno);
+}
+
+/**
  * @ingroup meos_geo_rel_temp
  * @brief Return a temporal Boolean that states whether a geometry contains a
  * temporal geometry
@@ -983,13 +1043,19 @@ Temporal *
 tcontains_geo_tgeo(const GSERIALIZED *gs, const Temporal *temp)
 {
   /* Ensure the validity of the arguments */
-  if (! ensure_valid_tspatial_geo(temp, gs) ||
-      ! ensure_not_geodetic_geo(gs) || ! ensure_has_not_Z_geo(gs) ||
+  if (! ensure_valid_tspatial_geo(temp, gs) || ! ensure_has_not_Z_geo(gs) ||
       ! ensure_has_not_Z(temp->temptype, temp->flags))
+    return NULL;
+  /* A geography contains a temporal geography point exactly on the degrees */
+  bool geog_point = MEOS_FLAGS_GET_GEODETIC(temp->flags) &&
+    tpoint_type(temp->temptype);
+  if (! geog_point && ! ensure_not_geodetic_geo(gs))
     return NULL;
   /* An empty geometry has no point, so it meets no value at any instant */
   if (gserialized_is_empty(gs))
     return temporal_from_base_temp(BoolGetDatum(false), T_TBOOL, temp);
+  if (geog_point)
+    return trelate_geog_tgeogpoint(temp, gs, CONTAINS);
 
   Temporal *result;
   /* Temporal point case */
@@ -1040,8 +1106,8 @@ tcontains_geo_tgeo(const GSERIALIZED *gs, const Temporal *temp)
  * @param[in] temp Temporal geo
  * @param[in] gs Geometry
  * @csqlfn #Tcontains_tgeo_geo()
- * @note The function is not available for temporal points, the `tintersects`
- * function can be used instead.
+ * @note A temporal point contains a geometry exactly where the geometry is
+ * one point, possibly repeated, and the temporal point is at it
  */
 Temporal *
 tcontains_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs)
@@ -1072,6 +1138,7 @@ tcontains_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2)
  * Temporal covers
  *****************************************************************************/
 
+
 /**
  * @ingroup meos_geo_rel_temp
  * @brief Return a temporal Boolean that states whether a geometry covers a
@@ -1095,13 +1162,16 @@ Temporal *
 tcovers_geo_tgeo(const GSERIALIZED *gs, const Temporal *temp)
 {
   /* Ensure the validity of the arguments */
-  if (! ensure_valid_tspatial_geo(temp, gs) ||
-      ! ensure_not_geodetic_geo(gs) || ! ensure_has_not_Z_geo(gs) ||
+  if (! ensure_valid_tspatial_geo(temp, gs) || ! ensure_has_not_Z_geo(gs) ||
       ! ensure_has_not_Z(temp->temptype, temp->flags))
     return NULL;
   /* An empty geometry has no point, so it meets no value at any instant */
   if (gserialized_is_empty(gs))
     return temporal_from_base_temp(BoolGetDatum(false), T_TBOOL, temp);
+
+  /* A geography covers a temporal geography point exactly on the degrees */
+  if (MEOS_FLAGS_GET_GEODETIC(temp->flags))
+    return trelate_geog_tgeogpoint(temp, gs, COVERS);
 
   /* Temporal point case: a geometry covers a moving point when the point lies
    * in the closed geometry (interior together with boundary), which is exactly
@@ -1125,8 +1195,8 @@ tcovers_geo_tgeo(const GSERIALIZED *gs, const Temporal *temp)
  * @param[in] temp Temporal geo
  * @param[in] gs Geometry
  * @csqlfn #Tcovers_tgeo_geo()
- * @note The function is not available for temporal points, the `tintersects`
- * function can be used instead.
+ * @note A temporal point covers a geometry exactly where the geometry is
+ * one point, possibly repeated, and the temporal point is at it
  */
 Temporal *
 tcovers_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs)
@@ -1259,22 +1329,29 @@ tintersects_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2)
  * @param[in] temp Temporal geo
  * @param[in] gs Geometry
  * @csqlfn #Ttouches_tgeo_geo()
- * @note The function does not support 3D or geographies since the PostGIS
- * function `ST_Touches` only supports 2D geometries
+ * @note The function does not support 3D since the PostGIS function
+ * `ST_Touches` only supports 2D; a geography and a temporal geography point
+ * are answered exactly on the degrees
  */
 Temporal *
 ttouches_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs)
 {
   VALIDATE_TSPATIAL(temp, NULL); VALIDATE_NOT_NULL(gs, NULL);
   /* Ensure the validity of the arguments */
-  if (! ensure_valid_tspatial_geo(temp, gs) ||
-      /* The validity function ensures that both have the same geodetic flag */
-      ! ensure_not_geodetic_geo(gs) || ! ensure_has_not_Z_geo(gs) ||
+  if (! ensure_valid_tspatial_geo(temp, gs) || ! ensure_has_not_Z_geo(gs) ||
       ! ensure_has_not_Z(temp->temptype, temp->flags))
+    return NULL;
+  /* The validity function ensures that both have the same geodetic flag; a
+   * geography touches a temporal geography point exactly on the degrees */
+  bool geog_point = MEOS_FLAGS_GET_GEODETIC(temp->flags) &&
+    tpoint_type(temp->temptype);
+  if (! geog_point && ! ensure_not_geodetic_geo(gs))
     return NULL;
   /* An empty geometry has no point, so it meets no value at any instant */
   if (gserialized_is_empty(gs))
     return temporal_from_base_temp(BoolGetDatum(false), T_TBOOL, temp);
+  if (geog_point)
+    return trelate_geog_tgeogpoint(temp, gs, TOUCHES);
 
   Temporal *result;
   /* Temporal point case */
@@ -1315,8 +1392,9 @@ ttouches_tgeo_geo(const Temporal *temp, const GSERIALIZED *gs)
  * @param[in] temp Temporal geo
  * @param[in] gs Geometry
  * @csqlfn #Ttouches_geo_tgeo()
- * @note The function does not support 3D or geographies since the PostGIS
- * function `ST_Touches` only supports 2D geometries
+ * @note The function does not support 3D since the PostGIS function
+ * `ST_Touches` only supports 2D; a geography and a temporal geography point
+ * are answered exactly on the degrees
  */
 Temporal *
 ttouches_geo_tgeo(const GSERIALIZED *gs, const Temporal *temp)
@@ -1532,18 +1610,22 @@ tdwithin_bounds_in(const LiftedFunctionInfo *lfinfo, int solutions,
 /**
  * @brief Add to a walk the result of the tdwithin function of a segment from
  * the solutions of the quadratic equation found previously
- * @details @p in1 and @p in2 are the values at the bounds @p t1 and @p t2
- * where these lie strictly inside the segment, as the value function of the
- * turning point function states them (#tcbuffersegm_tdwithin_at); a bound at
- * which the values are not within the distance is excluded from the run of
- * true values and added to the neighbouring run of false ones, each run
- * extended as #tdwithin_run_add extends it
+ * @details The interval of the segment during which the values are within the
+ * distance is [@p t1, @p t2], its enter and exit instants, equal for a touch at
+ * one instant; @p solutions is 0 when there is none, 1 for a touch and 2
+ * otherwise. @p in1 and @p in2 are the values at its bounds where these lie
+ * strictly inside the segment, as the value function of the
+ * turning point function states them (#tcbuffersegm_tdwithin_at), true at an
+ * end of the segment; a bound at which the values are not within the distance
+ * is excluded from the run of true values and added to the neighbouring run
+ * of false ones, each run extended as #tdwithin_run_add extends it
  */
 static void
 tdwithin_add_solutions_run(int solutions, TimestampTz lower,
   TimestampTz upper, bool lower_inc, bool upper_inc, bool upper_inc1,
   TimestampTz t1, TimestampTz t2, bool in1, bool in2, TDwithinRun *run)
 {
+  assert(solutions >= 0 && solutions <= 2);
   const Datum datum_true = BoolGetDatum(true);
   const Datum datum_false = BoolGetDatum(false);
   /* <  F  > */
@@ -1674,19 +1756,23 @@ tdwithin_tlinearseq_tlinearseq_iter(const TSequence *seq1,
     /* General case */
     else
     {
-      /* Find the instants t1 and t2 (if any) during which the dwithin
-       * function is true */
-      TimestampTz t1, t2;
+      /* Find the interval of the segment (if any) during which the dwithin
+       * function is true, one at most, a touch at one instant being the
+       * interval of that instant */
+      TimestampTz tps[2] = {0, 0};
       Datum sev1 = linear1 ? ev1 : sv1;
       Datum sev2 = linear2 ? ev2 : sv2;
       int solutions = tpfn(sv1, sev1, sv2, sev2, lfinfo->param[0], lower,
-        upper, &t1, &t2);
+        upper, tps, NULL, 2);
+      assert(solutions <= 2);
+      if (solutions == 1)
+        tps[1] = tps[0];
       bool upper_inc1 = linear1 && linear2 && upper_inc;
       bool in1 = true, in2 = true;
       tdwithin_bounds_in(lfinfo, solutions, sv1, sev1, sv2, sev2, lower, upper,
-        t1, t2, &in1, &in2);
+        tps[0], tps[1], &in1, &in2);
       tdwithin_add_solutions_run(solutions, lower, upper, lower_inc,
-        upper_inc, upper_inc1, t1, t2, in1, in2, &run);
+        upper_inc, upper_inc1, tps[0], tps[1], in1, in2, &run);
       /* Add extra final point if only one segment is linear */
       if (upper_inc && (! linear1 || ! linear2))
       {
@@ -1810,18 +1896,21 @@ tdwithin_tlinearseq_base_iter(const TSequence *seq, Datum point,
     /* General case */
     else
     {
-      /* Find the instants t1 and t2 (if any) during which the dwithin
-       * function is true */
-      TimestampTz t1, t2;
+      /* Find the interval of the segment (if any) during which the dwithin
+       * function is true, one at most, a touch at one instant being the
+       * interval of that instant */
+      TimestampTz tps[2] = {0, 0};
       int solutions = tpfn(startvalue, endvalue, point, point,
-        lfinfo->param[0], lower,
-        upper, &t1, &t2);
+        lfinfo->param[0], lower, upper, tps, NULL, 2);
+      assert(solutions <= 2);
+      if (solutions == 1)
+        tps[1] = tps[0];
       bool upper_inc1 = linear && upper_inc;
       bool in1 = true, in2 = true;
       tdwithin_bounds_in(lfinfo, solutions, startvalue, endvalue, point, point,
-        lower, upper, t1, t2, &in1, &in2);
+        lower, upper, tps[0], tps[1], &in1, &in2);
       tdwithin_add_solutions_run(solutions, lower, upper, lower_inc,
-        upper_inc, upper_inc1, t1, t2, in1, in2, &run);
+        upper_inc, upper_inc1, tps[0], tps[1], in1, in2, &run);
     }
     startvalue = endvalue;
     lower = upper;
@@ -2221,45 +2310,159 @@ geogsegmpair_crossings(const GeogSegmPair *sp, double dist, double *cross)
   return ncross;
 }
 
+/* The operands of #geog_spheroid_within_sign */
+typedef struct
+{
+  const GeogSegmPair *sp;   /**< The two segments */
+  double dist;              /**< Distance */
+  double duration;          /**< Duration of the segment in microseconds */
+} GeogSpheroidWithin;
+
+/* The within sign of two geography point segments on the spheroid at a
+ * microsecond, as #grid_sign_within reads it: not positive where
+ * #geogsegmpair_dist states them within the distance */
+static int
+geog_spheroid_within_sign(const void *ctx, int64 n)
+{
+  const GeogSpheroidWithin *sw = (const GeogSpheroidWithin *) ctx;
+  return (geogsegmpair_dist(sw->sp, (double) n / sw->duration) <= sw->dist) ?
+    0 : 1;
+}
+
+/**
+ * @brief Add to a walk the values of the temporal dwithin of one segment of
+ * two geography points from @p prev up to a crossing dated at @p t, the
+ * dated microsecond being one at which the two are within
+ * @details Where the two are within before the crossing, @p t is the last
+ * microsecond within and the value before it holds through it; where they
+ * are not, @p t is the first microsecond within and the value before it
+ * holds up to it, excluded
+ */
+static void
+tdwithin_geogsegm_cross(TDwithinRun *run, bool value, TimestampTz t,
+  TimestampTz *prev, bool *previnc)
+{
+  if (value)
+  {
+    if (t > *prev || (t == *prev && *previnc))
+      tdwithin_run_add(run, BoolGetDatum(true), *prev, t, *previnc, true);
+    *previnc = false;
+  }
+  else
+  {
+    if (t > *prev)
+      tdwithin_run_add(run, BoolGetDatum(false), *prev, t, *previnc, false);
+    *previnc = true;
+  }
+  *prev = t;
+}
+
 /**
  * @brief Add to a walk the result of the temporal dwithin of one segment of
  * two geography points, from the crossings of the distance in the segment
- * @details Each crossing is an instant at which the two points are within the
- * distance, dated by truncation as #tpointsegm_tdwithin_turnpt dates one, and
- * the value between two consecutive instants is the one at their middle
+ * @details A within period holds exactly the whole microseconds at which the
+ * two are within, as #point_motion_dwithin_period_exact states a planar one:
+ * a crossing between two microseconds is dated by the one at which the two
+ * are within (#tdwithin_geogsegm_cross), and a touch between two
+ * microseconds states no instant. On the sphere the value at every
+ * microsecond is decided exactly (#geog_motion_dwithin_crossings_exact); on
+ * the spheroid it is the one #geogsegmpair_dist states at the microsecond,
+ * read about each crossing #geogsegmpair_crossings finds
+ * @param[in] inend Whether the two are within the distance at the values of
+ * the instants ending the segment, read where @p upper_inc
  */
 static bool
 tdwithin_geogsegm_run(const GeogSegmPair *sp, double dist,
   TimestampTz lower, TimestampTz upper, bool lower_inc, bool upper_inc,
-  double dend, TDwithinRun *run)
+  bool inend, TDwithinRun *run)
 {
-  const Datum datum_true = BoolGetDatum(true);
-  double cross[GEOG_DWITHIN_MAXCROSS];
-  int ncross = geogsegmpair_crossings(sp, dist, cross);
-  if (ncross < 0)
-    return false;
-  double duration = (double) (upper - lower);
-  if (lower_inc)
-    tdwithin_run_add(run, BoolGetDatum(geogsegmpair_dist(sp, 0.0) <= dist),
-      lower, lower, true, true);
   TimestampTz prev = lower;
-  for (int k = 0; k < ncross; k++)
+  bool previnc = false, value;
+  if (sp->sphere)
   {
-    TimestampTz t = lower + (TimestampTz) (duration * cross[k]);
-    if (t <= prev || t >= upper)
-      continue;
-    double fmid = (double) ((prev + (t - prev) / 2) - lower) / duration;
-    tdwithin_run_add(run, BoolGetDatum(geogsegmpair_dist(sp, fmid) <= dist),
-      prev, t, false, false);
-    tdwithin_run_add(run, datum_true, t, t, true, true);
-    prev = t;
+    int64 dated[GEOG_DWITHIN_MAXCROSS];
+    bool after[GEOG_DWITHIN_MAXCROSS];
+    int ncross = geog_motion_dwithin_crossings_exact(&sp->s1, &sp->e1,
+      &sp->s2, &sp->e2, dist, sp->s.radius, upper - lower, &value, dated,
+      after, GEOG_DWITHIN_MAXCROSS);
+    if (ncross < 0)
+      return false;
+    if (lower_inc)
+      tdwithin_run_add(run, BoolGetDatum(value), lower, lower, true, true);
+    for (int k = 0; k < ncross; k++)
+    {
+      tdwithin_geogsegm_cross(run, value, lower + dated[k], &prev, &previnc);
+      value = after[k];
+    }
   }
-  double fmid = (double) ((prev + (upper - prev) / 2) - lower) / duration;
-  tdwithin_run_add(run, BoolGetDatum(geogsegmpair_dist(sp, fmid) <= dist),
-    prev, upper, false, false);
+  else
+  {
+    double cross[GEOG_DWITHIN_MAXCROSS];
+    int ncross = geogsegmpair_crossings(sp, dist, cross);
+    if (ncross < 0)
+      return false;
+    int64 D = upper - lower;
+    double duration = (double) D;
+    value = geogsegmpair_dist(sp, 0.0) <= dist;
+    if (lower_inc)
+      tdwithin_run_add(run, BoolGetDatum(value), lower, lower, true, true);
+    /* The value is read at the ends of the segment and at the microseconds
+     * within two of each crossing the roots place, so that between two
+     * consecutive ones it changes at most once, there dated
+     * (#grid_sign_within) */
+    const GeogSpheroidWithin sw = {sp, dist, duration};
+    int64 at[2 + 5 * GEOG_DWITHIN_MAXCROSS];
+    int nat = 0;
+    at[nat++] = 0;
+    for (int k = 0; k < ncross; k++)
+    {
+      int64 e = (int64) floor(duration * cross[k]);
+      for (int64 n = e - 2; n <= e + 2; n++)
+        if (n > 0 && n < D)
+          at[nat++] = n;
+    }
+    at[nat++] = D;
+    /* Increasing and distinct, as microseconds are sorted
+     * (#tstzarr_sort) */
+    tstzarr_sort(at, nat);
+    int m = tstzarr_remove_duplicates(at, nat);
+    for (int i = 1; i < m; i++)
+    {
+      bool next = geog_spheroid_within_sign(&sw, at[i]) <= 0;
+      if (next == value)
+        continue;
+      int64 n;
+      (void) grid_sign_within(&sw, &geog_spheroid_within_sign, at[i - 1],
+        at[i], (double) (at[i - 1] + at[i]) / 2.0, ! value, &n);
+      tdwithin_geogsegm_cross(run, value, lower + n, &prev, &previnc);
+      value = next;
+    }
+  }
+  if (upper > prev)
+    tdwithin_run_add(run, BoolGetDatum(value), prev, upper, previnc, false);
   if (upper_inc)
-    tdwithin_run_add(run, BoolGetDatum(dend <= dist), upper, upper, true,
-      true);
+    tdwithin_run_add(run, BoolGetDatum(inend), upper, upper, true, true);
+  return true;
+}
+
+/**
+ * @brief Return true where two geography points at rest are within a
+ * distance, set in @p result, as the walk of #tdwithin_tgeogpoint_geogpoint
+ * measures it: exactly on the sphere (#geog_motion_dwithin_at_exact), as
+ * #geog_dwithin decides it on the spheroid
+ * @return False where the sphere does not decide it
+ */
+static bool
+tdwithin_geogpoints_at_rest(const GeogSegmPair *sp, const POINT2D *p1,
+  const POINT2D *p2, double dist, bool *result)
+{
+  if (sp->sphere)
+    return geog_motion_dwithin_at_exact(p1, p1, p2, p2, dist, sp->s.radius,
+      1, 0, result);
+  GeogSegmPair rest = *sp;
+  rest.s1 = rest.e1 = *p1;
+  rest.s2 = rest.e2 = *p2;
+  *result = geogsegmpair_dist(&rest, 0.0) <= dist;
   return true;
 }
 
@@ -2297,6 +2500,8 @@ tdwithin_tgeogpoint_geogpoint(const Temporal *temp1, const Temporal *temp2,
   spheroid_init_from_srid(tspatial_srid(temp1), &sp.s);
   if (! spheroid)
     sp.s.a = sp.s.b = sp.s.radius;
+  if (sp.s.a == sp.s.b)
+    sp.s.f = sp.s.e_sq = 0.0;
   sp.sphere = (sp.s.a == sp.s.b);
   int nseqs1 = (temp1->subtype == TSEQUENCE) ? 1 :
     ((const TSequenceSet *) temp1)->count;
@@ -2336,10 +2541,15 @@ tdwithin_tgeogpoint_geogpoint(const Temporal *temp1, const Temporal *temp2,
       const TInstant *inst2 = seq2 ? TSEQUENCE_INST_N(seq2, i) : NULL;
       if (seq1->count == 1)
       {
-        sp.s1 = sp.e1 = *tgeogpointinst_point2d(inst1);
-        sp.s2 = sp.e2 = inst2 ? *tgeogpointinst_point2d(inst2) : *pt;
-        tdwithin_run_add(&run, BoolGetDatum(geogsegmpair_dist(&sp, 0.0) <=
-          dist), inst1->t, inst1->t, true, true);
+        bool within;
+        ok = tdwithin_geogpoints_at_rest(&sp, tgeogpointinst_point2d(inst1),
+          inst2 ? tgeogpointinst_point2d(inst2) : pt, dist, &within);
+        if (ok)
+          tdwithin_run_add(&run, BoolGetDatum(within), inst1->t, inst1->t,
+            true, true);
+        else
+          meos_error(ERROR, MEOS_ERR_INTERNAL_ERROR,
+            "The distance of two geography points could not be decided");
         break;
       }
       if (i == seq1->count - 1)
@@ -2353,13 +2563,15 @@ tdwithin_tgeogpoint_geogpoint(const Temporal *temp1, const Temporal *temp2,
       bool upper_inc = (i == seq1->count - 2) ? seq1->period.upper_inc : false;
       /* The distance at the end of the last segment is the one of the values
        * of the two instants, which a step segment reaches only there */
-      double dend = 0.0;
-      if (upper_inc)
+      bool inend = false;
+      if (upper_inc && ! tdwithin_geogpoints_at_rest(&sp,
+          tgeogpointinst_point2d(end1),
+          end2 ? tgeogpointinst_point2d(end2) : pt, dist, &inend))
       {
-        GeogSegmPair last = sp;
-        last.s1 = last.e1 = *tgeogpointinst_point2d(end1);
-        last.s2 = last.e2 = end2 ? *tgeogpointinst_point2d(end2) : *pt;
-        dend = geogsegmpair_dist(&last, 0.0);
+        meos_error(ERROR, MEOS_ERR_INTERNAL_ERROR,
+          "The distance of two geography points could not be decided");
+        ok = false;
+        break;
       }
       if (! geogsegm_circle(&sp.s1, &sp.e1, &sp.A1, &sp.C1, &sp.om1) ||
           ! geogsegm_circle(&sp.s2, &sp.e2, &sp.A2, &sp.C2, &sp.om2))
@@ -2371,7 +2583,7 @@ tdwithin_tgeogpoint_geogpoint(const Temporal *temp1, const Temporal *temp2,
       }
       bool lower_inc = (i == 0) ? seq1->period.lower_inc : true;
       if (! tdwithin_geogsegm_run(&sp, dist, inst1->t, end1->t, lower_inc,
-          upper_inc, dend, &run))
+          upper_inc, inend, &run))
       {
         meos_error(ERROR, MEOS_ERR_INTERNAL_ERROR,
           "The crossings of the distance of two geography points could not "
@@ -2985,6 +3197,8 @@ tdwithin_tgeogpoint_geog(const Temporal *temp, const GSERIALIZED *gs,
   spheroid_init_from_srid(tspatial_srid(temp), &sg.sph);
   if (! spheroid)
     sg.sph.a = sg.sph.b = sg.sph.radius;
+  if (sg.sph.a == sg.sph.b)
+    sg.sph.f = sg.sph.e_sq = 0.0;
   sg.geom = lwgeom_from_gserialized(gs);
   int npoints = (int) lwgeom_count_vertices(sg.geom);
   sg.vert = palloc(sizeof(POINT3D) * npoints);

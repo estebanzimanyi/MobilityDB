@@ -156,6 +156,23 @@ CREATE FUNCTION cellArea(tquadbin)
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 /******************************************************************************
+ * Restriction to a box
+ *
+ * `atStbox` keeps the times at which the tile shares a point with the box,
+ * with the boundary points the tile owns; `minusStbox` keeps the others.
+ ******************************************************************************/
+
+CREATE FUNCTION atStbox(tquadbin, stbox, boolean DEFAULT TRUE)
+  RETURNS tquadbin
+  AS 'MODULE_PATHNAME', 'Tquadbin_at_stbox'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+CREATE FUNCTION minusStbox(tquadbin, stbox, boolean DEFAULT TRUE)
+  RETURNS tquadbin
+  AS 'MODULE_PATHNAME', 'Tquadbin_minus_stbox'
+  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
+
+/******************************************************************************
  * Quadkey conversion (quadbin-unique, no H3 analogue)
  *
  * `tquadbinCellToQuadkey` lifts the base-4 slippy-tile quadkey
@@ -205,34 +222,5 @@ CREATE FUNCTION tgeogpoint(tquadbin)
   LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
 
 CREATE CAST (tquadbin AS tgeogpoint) WITH FUNCTION tgeogpoint(tquadbin);
-
-/******************************************************************************
- * quadbinset × tquadbin — ever-equal (sound cell-set prefilter)
- *
- * True when the temporal quadbin cell ever equals a cell in the set. Paired
- * with geoToQuadbinSet, this is the sound, conservative spatial prefilter for
- * the exact eIntersects(geometry, tquadbin): the cell-granularity test never
- * drops a real intersection, and the exact predicate confirms the survivors.
- ******************************************************************************/
-
-CREATE FUNCTION eEqual(quadbinset, tquadbin)
-  RETURNS boolean
-  AS 'MODULE_PATHNAME', 'Ever_eq_quadbinset_tquadbin'
-  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
-CREATE FUNCTION eEqual(tquadbin, quadbinset)
-  RETURNS boolean
-  AS 'MODULE_PATHNAME', 'Ever_eq_tquadbin_quadbinset'
-  LANGUAGE C IMMUTABLE STRICT PARALLEL SAFE;
-
-CREATE OPERATOR ?= (
-  LEFTARG = quadbinset, RIGHTARG = tquadbin,
-  PROCEDURE = eEqual,
-  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
-);
-CREATE OPERATOR ?= (
-  LEFTARG = tquadbin, RIGHTARG = quadbinset,
-  PROCEDURE = eEqual,
-  RESTRICT = tspatial_sel, JOIN = tspatial_joinsel
-);
 
 /******************************************************************************/

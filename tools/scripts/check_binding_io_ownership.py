@@ -153,6 +153,19 @@ SHARED_IMPLEMENTATION = {
   'jsonpath':
     'A PostgreSQL built-in type; jsonpath_in is vendored from '
     'src/backend/utils/adt/jsonpath.c into pgtypes/utils/jsonpath.c.',
+  'bandstats':
+    'No SQL type of this name: the statistics are the summarystats record '
+    'PostGIS declares (CREATE TYPE summarystats AS (count bigint, sum double '
+    'precision, ...) in postgis_raster--*.sql), which PostgreSQL reads and '
+    'writes with record_in and record_out, each column with int8in and '
+    'float8in, and float8out. bandstats_in and bandstats_out '
+    '(meos/src/raster/raster_rtcore.c) apply the rule of record_in and '
+    'record_out to the six columns, each through int64_in, float8_in and '
+    'float8out_internal, the server code vendored into pgtypes/utils/int8.c '
+    'and pgtypes/utils/float.c, and read a NULL column as '
+    'record_bandstats (mobilitydb/src/raster/temporal_raster.c) reads it. '
+    'The one rule MEOS adds is the one every MEOS input follows '
+    '(doc/specs/meos-finite-values.md): a NaN or an infinity is refused.',
   'gbox':
     'Not an SQL type anywhere: liblwgeom declares GBOX as a C struct, and '
     'PostGIS declares no such type (no CREATE TYPE gbox in postgis--*.sql). '
@@ -176,9 +189,9 @@ KNOWN_DIVERGENCE = {
     'which saturates a value wider than 64 bits; MEOS bounds the input at '
     '16 significant hexadecimal digits and rejects the rest. The test '
     'suite holds both answers for one string: '
-    'mobilitydb/test/h3/expected/250_h3index.test.out reads '
+    'mobilitydb/test/h3/expected/250_h3index.out reads '
     'h3index \'622236750694711295\' as the cell ffffffffffffffff, while '
-    'mobilitydb/test/h3/expected/251_h3indexset.test.out -- the same '
+    'mobilitydb/test/h3/expected/251_h3indexset.out -- the same '
     'string inside a set literal, which MEOS parses -- answers "invalid '
     'h3index input ... at most 16 hexadecimal digits are allowed". Fixing '
     'this means routing one parser through the other, not adding an '
@@ -190,7 +203,7 @@ KNOWN_DIVERGENCE = {
     '(meos/src/geo/postgis_funcs.c) and they do not agree on the text '
     'format: MEOS writes BOX3D((xmin,ymin,zmin),(xmax,ymax,zmax)) with an '
     'optional SRID= prefix, while PostGIS writes the ordinates separated by '
-    'spaces -- mobilitydb/test/geo/expected/051_stbox.test.out prints '
+    'spaces -- mobilitydb/test/geo/expected/051_stbox.out prints '
     '"BOX3D(1 1 1,5 5 5)" for the cast a PostgreSQL session performs. The '
     'same value therefore prints differently in the PostgreSQL binding and '
     'in every other one, and neither parser accepts the other\'s output.',
