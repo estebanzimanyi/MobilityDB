@@ -34,12 +34,14 @@ var searchData=
   ['relateseg_31',['RelateSeg',['../structRelateSeg.html',1,'']]],
   ['relatesegmmeet_32',['RelateSegmMeet',['../structRelateSegmMeet.html',1,'']]],
   ['reltype_5fcatalog_5fstruct_33',['reltype_catalog_struct',['../structreltype__catalog__struct.html',1,'']]],
-  ['rigidmotion_34',['RigidMotion',['../structRigidMotion.html',1,'']]],
-  ['rigidplaced_35',['RigidPlaced',['../structRigidPlaced.html',1,'']]],
-  ['ringrow_36',['RingRow',['../structRingRow.html',1,'']]],
-  ['row_37',['Row',['../structRow.html',1,'']]],
-  ['rtree_38',['RTree',['../structRTree.html',1,'']]],
-  ['rtreenncursor_39',['RTreeNNCursor',['../structRTreeNNCursor.html',1,'']]],
-  ['rtreennentry_40',['RTreeNNEntry',['../structRTreeNNEntry.html',1,'']]],
-  ['rtreenode_41',['RTreeNode',['../structRTreeNode.html',1,'']]]
+  ['rigidapartargs_34',['RigidApartArgs',['../structRigidApartArgs.html',1,'']]],
+  ['rigidmotion_35',['RigidMotion',['../structRigidMotion.html',1,'']]],
+  ['rigidplaced_36',['RigidPlaced',['../structRigidPlaced.html',1,'']]],
+  ['ringrow_37',['RingRow',['../structRingRow.html',1,'']]],
+  ['rootspan_38',['RootSpan',['../structRootSpan.html',1,'']]],
+  ['row_39',['Row',['../structRow.html',1,'']]],
+  ['rtree_40',['RTree',['../structRTree.html',1,'']]],
+  ['rtreenncursor_41',['RTreeNNCursor',['../structRTreeNNCursor.html',1,'']]],
+  ['rtreennentry_42',['RTreeNNEntry',['../structRTreeNNEntry.html',1,'']]],
+  ['rtreenode_43',['RTreeNode',['../structRTreeNode.html',1,'']]]
 ];

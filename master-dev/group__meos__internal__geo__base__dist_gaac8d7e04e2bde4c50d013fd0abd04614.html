@@ -79,7 +79,12 @@ $(function() {
    <td valign="top">
       <div class="navtab">
         <table>
+          <tr><td class="navtab"><a class="navtab" href="group__meos__internal__geo__base__dist_ga11b8a10565078452f29960a672a10f26.html#ga11b8a10565078452f29960a672a10f26">geog_distance</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="group__meos__internal__geo__base__dist_ga3902ac91b57118acfdc8576d3f99f28f.html#ga3902ac91b57118acfdc8576d3f99f28f">geog_shortestline</a></td></tr>
+          <tr><td class="navtab"><a class="navtab" href="group__meos__internal__geo__base__dist_ga6f98ab73c12fa9c8419dfba0d1ee4fa5.html#ga6f98ab73c12fa9c8419dfba0d1ee4fa5">geom_distance</a></td></tr>
+          <tr><td class="navtab"><a class="navtab" href="group__meos__internal__geo__base__dist_ga7417a0868b790ee5da24ec21d21a666b.html#ga7417a0868b790ee5da24ec21d21a666b">geom_distance2d</a></td></tr>
+          <tr><td class="navtab"><a class="navtab" href="group__meos__internal__geo__base__dist_ga1ebd4c85f45199832e7470f932ca75af.html#ga1ebd4c85f45199832e7470f932ca75af">geom_distance3d</a></td></tr>
+          <tr><td class="navtab"><a class="navtab" href="group__meos__internal__geo__base__dist_ga671987b1e150ffccb1d3d2414f9a9a01.html#ga671987b1e150ffccb1d3d2414f9a9a01">geom_max_distance</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="group__meos__internal__geo__base__dist_ga0c18770aa69b48590ce60b2d104a8848.html#ga0c18770aa69b48590ce60b2d104a8848">geom_max_distance2d</a></td></tr>
           <tr><td class="navtabHL"><a class="navtab" href="group__meos__internal__geo__base__dist_gaac8d7e04e2bde4c50d013fd0abd04614.html#gaac8d7e04e2bde4c50d013fd0abd04614">geom_max_distance3d</a></td></tr>
         </table>
@@ -121,9 +126,11 @@ $(function() {
 </dl>
 <dl class="section note"><dt>Note</dt><dd>PostGIS function: <code>ST_3DMaxDistance(PG_FUNCTION_ARGS)</code> </dd>
 <dd>
-A geometry carrying a circular arc is not supported, since the underlying computation implements the maximum only for straight edges, so the answer is DBL_MAX </dd>
+A geometry carrying a circular arc is not supported, since the underlying computation implements the maximum only for straight edges, so the operands have no answer </dd>
 <dd>
-An empty geometry has no farthest point, so the answer is DBL_MAX </dd></dl>
+An empty geometry has no point to measure from, so the operands have no distance </dd>
+<dd>
+Where the operands have no answer the function answers -1.0 and leaves <a class="el" href="group__meos__misc_gada390bc9c4a7a12ae8d2393a9dc3bee3.html#gada390bc9c4a7a12ae8d2393a9dc3bee3" title="Read an error number.">meos_errno</a> unset, while an error sets it </dd></dl>
 <dl class="section return"><dt>Returns</dt><dd>On error return -1.0 </dd></dl>
 
 </div>

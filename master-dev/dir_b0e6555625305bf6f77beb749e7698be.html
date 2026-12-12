@@ -217,6 +217,12 @@ Files</h2></td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="float__test_8c.html">float_test.c</a></td></tr>
 <tr class="memdesc:float__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A simple program that tests the float functions exposed by the PostgreSQL types embedded in MEOS. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="geo__deserialize__error__test_8c.html">geo_deserialize_error_test.c</a></td></tr>
+<tr class="memdesc:geo__deserialize__error__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests that a serialized geometry whose type word names no type is refused with an error by the functions that read it. <br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="geo__entry__test_8c.html">geo_entry_test.c</a></td></tr>
+<tr class="memdesc:geo__entry__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests the refusals of the public functions of the relationships and the distances of two geometries or two geographies. <br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="geo__io__test_8c.html">geo_io_test.c</a></td></tr>
 <tr class="memdesc:geo__io__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests the readers and the writers of a geometry and a geography over every representation. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -235,11 +241,20 @@ Files</h2></td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="geo__validity__test_8c.html">geo_validity_test.c</a></td></tr>
 <tr class="memdesc:geo__validity__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests how the geo constructors report an erroneous argument under the noexit error handler. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="geodetic__box__measure__test_8c.html">geodetic_box_measure_test.c</a></td></tr>
+<tr class="memdesc:geodetic__box__measure__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Test the area and the perimeter of a geodetic box, those of the region its bounds state. <br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="geodetic__box__z__test_8c.html">geodetic_box_z_test.c</a></td></tr>
 <tr class="memdesc:geodetic__box__z__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Test the restriction of a temporal geography point with Z to a geodetic box with Z. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="geodetic__meeting__test_8c.html">geodetic_meeting_test.c</a></td></tr>
 <tr class="memdesc:geodetic__meeting__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A simple program that tests the meeting of two temporal geography points. <br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="geog__contains__touches__test_8c.html">geog_contains_touches_test.c</a></td></tr>
+<tr class="memdesc:geog__contains__touches__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Test that a geography contains and touches a point or a multipoint exactly on the degrees, as the DE-9IM states them. <br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="geog__covers__test_8c.html">geog_covers_test.c</a></td></tr>
+<tr class="memdesc:geog__covers__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Test that a geography polygon covers a position exactly on the degrees, its edges the great-circle arcs between its vertices. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="geopose__test_8c.html">geopose_test.c</a></td></tr>
 <tr class="memdesc:geopose__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests the OGC GeoPose encoding of poses and temporal poses. <br /></td></tr>
@@ -378,6 +393,9 @@ Files</h2></td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="pgtypes__error__class__test_8c.html">pgtypes_error_class_test.c</a></td></tr>
 <tr class="memdesc:pgtypes__error__class__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests that an error of the PostgreSQL code of MEOS reports the error code of the class PostgreSQL gives it. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="pointcloud__error__test_8c.html">pointcloud_error_test.c</a></td></tr>
+<tr class="memdesc:pointcloud__error__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Test that an error of the point cloud library reaches the MEOS error channel. <br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="pointcloud__sortkey__test_8c.html">pointcloud_sortkey_test.c</a></td></tr>
 <tr class="memdesc:pointcloud__sortkey__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests that the comparison of point cloud values is a total order consistent with their equality that orders them first by their pcid, and that their sort keys order the sets and the temporal values of these types as their comparison does. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -446,6 +464,9 @@ Files</h2></td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="seqset__modif__free__test_8c.html">seqset_modif_free_test.c</a></td></tr>
 <tr class="memdesc:seqset__modif__free__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A simple program that tests the deletion of a span from a temporal sequence set of several sequences. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="set__span__setops__test_8c.html">set_span_setops_test.c</a></td></tr>
+<tr class="memdesc:set__span__setops__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that checks the set operators of a set and a span or a span set: a set answers them as its span set does. <br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="set__values__validity__test_8c.html">set_values_validity_test.c</a></td></tr>
 <tr class="memdesc:set__values__validity__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests how the functions answering the values of a set of the MEOS API report a null count under the noexit error handler. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -472,6 +493,9 @@ Files</h2></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="span__distance__test_8c.html">span_distance_test.c</a></td></tr>
 <tr class="memdesc:span__distance__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that checks the nearest approach distance of a number span to a temporal box and of a temporal number to a number span against the distance through the box of the span. <br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="span__stbox__ops__test_8c.html">span_stbox_ops_test.c</a></td></tr>
+<tr class="memdesc:span__stbox__ops__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that checks the operators a timestamptz span shares with a spatiotemporal box: a span answers them as its own box does. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="span__tbox__ops__test_8c.html">span_tbox_ops_test.c</a></td></tr>
 <tr class="memdesc:span__tbox__ops__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that checks the operators a span shares with a temporal box: a span answers them as its own box does. <br /></td></tr>
@@ -545,6 +569,9 @@ Files</h2></td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="tbox__flags__test_8c.html">tbox_flags_test.c</a></td></tr>
 <tr class="memdesc:tbox__flags__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests the flags of the temporal boxes of the instants and segments of a temporal number. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="tbox__span__test_8c.html">tbox_span_test.c</a></td></tr>
+<tr class="memdesc:tbox__span__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that checks the value span of a temporal box against the value span of the temporal number the box bounds. <br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="tbox__test_8c.html">tbox_test.c</a></td></tr>
 <tr class="memdesc:tbox__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A simple program that tests the <a class="el" href="structTBox.html" title="Structure to represent temporal boxes.">TBox</a> functions in MEOS. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -593,6 +620,11 @@ Files</h2></td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="text__validity__test_8c.html">text_validity_test.c</a></td></tr>
 <tr class="memdesc:text__validity__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests how the text functions of the MEOS API report a null text under the noexit error handler. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="tgeogpoint__contains__touches__test_8c.html">tgeogpoint_contains_touches_test.c</a></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="tgeogpoint__covers__test_8c.html">tgeogpoint_covers_test.c</a></td></tr>
+<tr class="memdesc:tgeogpoint__covers__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Test that a geography polygon ever, always and temporally covers a temporal geography point exactly on the degrees. <br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="threaded__geos__test_8c.html">threaded_geos_test.c</a></td></tr>
 <tr class="memdesc:threaded__geos__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Stress the native spatial functions of MEOS from concurrent threads. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -622,6 +654,9 @@ Files</h2></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="tnpoint__stops__test_8c.html">tnpoint_stops_test.c</a></td></tr>
 <tr class="memdesc:tnpoint__stops__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">The stops of a temporal network point whose route bends between two instants, judged by the closed form of the route. <br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="tnumber__distance__no__answer__test_8c.html">tnumber_distance_no_answer_test.c</a></td></tr>
+<tr class="memdesc:tnumber__distance__no__answer__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that checks the answer of the nearest approach distance of the temporal numbers where the operands share no time. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="tnumber__tbox__distance__test_8c.html">tnumber_tbox_distance_test.c</a></td></tr>
 <tr class="memdesc:tnumber__tbox__distance__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that checks the nearest approach distance of a temporal number and a temporal box against the distance of their boxes. <br /></td></tr>

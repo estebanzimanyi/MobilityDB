@@ -129,12 +129,18 @@ $(function() {
 <p>Return the area of a spatiotemporal box. </p>
 <dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
-    <tr><td class="paramdir">[in]</td><td class="paramname">bbox</td><td>Spatiotemporal box </td></tr>
-    <tr><td class="paramdir">[in]</td><td class="paramname">spheroid</td><td>When true, the calculation uses the WGS 84 spheroid, otherwise it uses a faster spherical calculation </td></tr>
+    <tr><td class="paramdir">[in]</td><td class="paramname">bbox</td><td>Spatiotemporal box</td></tr>
   </table>
   </dd>
 </dl>
-<dl class="section return"><dt>Returns</dt><dd>On error return DBL_MAX @csqlfn <a class="el" href="group__mobilitydb__geo__box__accessor_gaec23162808c52455b6e055761ba44d6f.html#gaec23162808c52455b6e055761ba44d6f" title="Return the area of a spatiotemporal box @sqlfn area()">Stbox_area()</a> </dd></dl>
+<p>A geodetic box is measured on the region its bounds state, on the ellipsoid of its SRID or the sphere of its mean radius (<a class="el" href="meos_2src_2geo_2stbox_8c_a63872414fe102f937decfb6a314dd494.html#a63872414fe102f937decfb6a314dd494" title="Return the area of the region of a geodetic box, the positions whose longitude and latitude lie betwe...">geodstbox_area</a>) </p><dl class="params"><dt>Parameters</dt><dd>
+  <table class="params">
+    <tr><td class="paramdir">[in]</td><td class="paramname">spheroid</td><td>True for the ellipsoid of the SRID of a geodetic box, false for its sphere, read for geodetic boxes only </td></tr>
+  </table>
+  </dd>
+</dl>
+<dl class="section note"><dt>Note</dt><dd>An area is never negative, so -1.0 states an error </dd></dl>
+<dl class="section return"><dt>Returns</dt><dd>On error return -1.0 @csqlfn <a class="el" href="group__mobilitydb__geo__box__accessor_gaec23162808c52455b6e055761ba44d6f.html#gaec23162808c52455b6e055761ba44d6f" title="Return the area of a spatiotemporal box @sqlfn area()">Stbox_area()</a> </dd></dl>
 
 </div>
 </div>
