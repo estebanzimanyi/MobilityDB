@@ -279,3 +279,7 @@ native answer runs at a kernel speed of 1.8 to 2.0 for the point location, 1.9 f
 `fix/geodetic-covers` (MobilityDB #4012) rewrites `653df62f5b` and `ff2b8ac9c3`, and #4024 is replayed on it (the owner, 2026-12-03: "please fix this in your best possible way"); its state is #3287's.
 
 `clean/nai-value-at-callers` rewrites `1fa64600db`, `tposechain_inst_at` giving way to `nai_value_of` (the owner, 2026-12-04: "remove redundancies as much as possible"); its state is #3287's.
+
+`fix/disc-circle-distance` (MobilityDB #4144) rewrites `687f768c8d`, whose monotone search in `geo_funcs.c` its distance of a disc to an arc replaces (the owner, 2026-12-12: "approve rewrites"); its state is #3287's.
+
+`fix/arc-edge-underflow`, stacked on #4144, rewrites `687f768c8d` through the commits of #4144 it holds unchanged beneath its own, which rewrites no line of it (the owner, 2026-12-12: "approve rewrites"); its state is #3287's.
