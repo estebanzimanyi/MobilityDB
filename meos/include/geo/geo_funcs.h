@@ -759,6 +759,29 @@ dist_cands_exact(DistCands *s, DistCandsAnswer answer)
   dist_cands_settle(s, answer, -INFINITY, 0.0);
   return dist_cands_answer(s);
 }
+
+/**
+ * @brief Set in @p lo and @p hi bounds of a distance read as
+ * `|x| / sqrt(nn)`, from the values in doubles `est = {x, ex, nn, enn}`, each
+ * within its error bound of the one it reads, and return false where it bounds
+ * nothing
+ * @details The distance of the lines of two segments, `|e . n| / sqrt(n . n)`
+ * (#segment_interior_signs), and that of a point to the plane of three points
+ * (#plane_point_distance_range). Each of the four operations forming a bound
+ * errs by half a unit in the last place, which the factors `1 -+ 2^-50`
+ * cover; the lower bound is below 0 where the error reaches the value
+ */
+static inline bool
+segment_interior_bounds(const double *est, double *lo, double *hi)
+{
+  double x = fabs(est[0]), ex = est[1], nn = est[2], enn = est[3];
+  if (! (nn - enn > 0.0) || ! isfinite(x + ex) || ! isfinite(nn + enn))
+    return false;
+  *lo = (x - ex) / sqrt(nn + enn) * (1.0 - 0x1p-50);
+  *hi = (x + ex) / sqrt(nn - enn) * (1.0 + 0x1p-50);
+  return isfinite(*hi);
+}
+
 extern bool segment_distance_range(const double *p0, const double *u,
   double a, const double *q0, const double *v, double c, int ndims,
   double big, double *lo, double *hi);
@@ -812,6 +835,9 @@ extern void motion_edges_reach_box(const double *c0, const double *c1,
 extern int motion_edges_dwithin_periods(const double *c0, const double *c1,
   double r0, double r1, const MotionEdges *me, const Edge *const *cand,
   int ncand, double d, int64 D, int64 *lo, int64 *hi);
+extern int motion_edges_contacts(const double *c0, const double *c1,
+  double r0, double r1, const MotionEdges *me, const Edge *const *cand,
+  int ncand, int64 D, TimestampTz lower, bool first, int64 *out);
 extern int point_motion_segm_dwithin_period_exact(const double *c0,
   const double *c1, double r0, double r1, const double *a, const double *b,
   double d, int64 D, int64 *n1, int64 *n2);
@@ -1131,9 +1157,6 @@ typedef struct
   double ymin;    /**< Least y the edges reach */
   double ymax;    /**< Greatest y the edges reach */
   double tol;     /**< Widest tolerance any of the edges asks for */
-  double reach;   /**< Widest distance at which an end of an edge is read as
-                       lying on a ray cast to locate a point: the tolerance of
-                       a segment, and that of the radius of an arc */
 } RelateEdges;
 
 extern void relate_edges_init(RelateEdges *re, Edge **edges, int nedges,
@@ -2059,6 +2082,19 @@ edge_set_tolerance(Edge *e)
 }
 
 /**
+ * @brief Set an edge to a point, a degenerate edge of no length, with no
+ * tolerance (#edge_set_tolerance)
+ */
+static inline void
+edge_set_point(Edge *e, double x, double y)
+{
+  memset(e, 0, sizeof(Edge));
+  e->x1 = e->x2 = e->xmin = e->xmax = x;
+  e->y1 = e->y2 = e->ymin = e->ymax = y;
+  e->etype = EDGE_POINT;
+}
+
+/**
  * @brief Return true if a point lies within a given distance of a segment
  * @details The tolerance is a DISTANCE. The cross and dot products below are
  * areas, so each is compared against that distance multiplied by the size of
@@ -2360,6 +2396,21 @@ gs_part_head(const uint8_t *p, uint32_t *type, uint32_t *num)
 
 extern bool gs_part_read(const uint8_t *p, uint32_t *type, uint32_t *num,
   GsPartKind *kind);
+
+/**
+ * @brief Return true if a geometry is a point, setting its number of points,
+ * 0 where it is empty, read where the geometry starts (#gs_part_head)
+ * @details A point holds one point or none: a point stating more is read by
+ * its sort key, which reads its count against the end of its value and
+ * raises the error of a value that cannot be read
+ */
+static inline bool
+geo_point_npoints(const GSERIALIZED *gs, uint32_t *npoints)
+{
+  uint32_t type;
+  gs_part_head(gs_geometry_ptr(gs), &type, npoints);
+  return type == POINTTYPE && *npoints <= 1;
+}
 
 /**
  * @brief Set a point to a view of the non-empty point serialized in a

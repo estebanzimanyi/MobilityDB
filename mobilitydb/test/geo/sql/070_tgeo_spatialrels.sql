@@ -633,3 +633,8 @@ SELECT aTouches(tgeometry '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02]', geom
 SELECT aTouches(geometry 'Polygon EMPTY', tgeometry '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02]');
 SELECT aDwithin(tgeometry '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02]', geometry 'Polygon EMPTY', 1);
 SELECT aDwithin(geometry 'Polygon EMPTY', tgeometry '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02]', 1);
+/* A temporal geometry that is not a point is within a distance where one of its points is */
+SELECT aDwithin(tgeometry '[Linestring(0 0,1 0)@2001-01-01, Linestring(0 0,1 0)@2001-01-02]', geometry 'Point(0.5 0)', 0);
+SELECT aIntersects(tgeometry '[Linestring(0 0,1 0)@2001-01-01, Linestring(0 0,1 0)@2001-01-02]', geometry 'Point(0.5 0)');
+SELECT aDwithin(tgeometry 'Linestring(0 0,1 0)@2001-01-01', geometry 'Point(0.5 1)', 1);
+SELECT aDwithin(tgeometry 'Linestring(0 0,1 0)@2001-01-01', geometry 'Point(0.5 1)', 0.5);
