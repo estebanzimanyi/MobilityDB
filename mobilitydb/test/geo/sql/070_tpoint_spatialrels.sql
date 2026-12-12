@@ -812,3 +812,9 @@ SELECT aDwithin(geography 'Polygon((0 0,3 0,3 3,2 3,2 1,1 1,1 3,0 3,0 0))', tgeo
 -- On the spheroid, the default
 SELECT aDwithin(tgeogpoint '[Point(0.5 2.5)@2001-01-01, Point(2.5 2.5)@2001-01-02]', geography 'Polygon((0 0,3 0,3 3,2 3,2 1,1 1,1 3,0 3,0 0))', 50000);
 
+/* A distance of 0 is the intersection relationship, for every value, a point or a line included */
+SELECT aDwithin(tgeompoint '[Point(0 0)@2001-01-01, Point(1 0)@2001-01-02]', geometry 'Linestring(0 0,2 0)', 0);
+SELECT aIntersects(tgeompoint '[Point(0 0)@2001-01-01, Point(1 0)@2001-01-02]', geometry 'Linestring(0 0,2 0)');
+SELECT aDwithin(tgeompoint '[Point(0 0)@2001-01-01, Point(2 0)@2001-01-02]', geometry 'Linestring(0 0,1 0)', 0);
+SELECT aDwithin(tgeompoint '{Point(1 1)@2001-01-01, Point(1 1)@2001-01-02}', geometry 'Point(1 1)', 0);
+SELECT aDwithin(tgeompoint 'Interp=Step;[Point(0.5 0)@2001-01-01, Point(0.7 0)@2001-01-02]', geometry 'Linestring(0 0,1 0)', 0);
