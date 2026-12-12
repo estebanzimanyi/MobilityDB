@@ -2409,7 +2409,6 @@ atouches_tgeo_tgeo(const Temporal *temp1, const Temporal *temp2)
 
 /*****************************************************************************
  * Ever/always dwithin (for both geometry and geography)
- * The function only accepts points and not arbitrary geometries/geographies
  *****************************************************************************/
 
 /**
@@ -2451,11 +2450,12 @@ ea_dwithin_tgeo_geo_intl(const Temporal *temp, const GSERIALIZED *gs,
     return result;
   }
 
-  /* Bounding box prefilter (planar only): for EVER the boxes must overlap;
-   * for ALWAYS temp's box must be contained in the geom box expanded by
-   * dist. The sibling ea_intersects_tpoint_geo and ea_touches_tgeo_geo use
-   * the same pattern (without the dist expansion). Skipped for geodetic
-   * inputs since the bbox is in degrees while dist is in metres. */
+  /* Bounding box prefilter (planar only): the boxes overlap once the box of
+   * the geometry is expanded by dist; for ALWAYS a temporal point, which is
+   * one point at each instant, also lies in that box at every instant, while
+   * a temporal geometry that is not a point is within the distance where one
+   * of its points is. Skipped for geodetic inputs since the bbox is in
+   * degrees while dist is in metres. */
   if (! MEOS_FLAGS_GET_GEODETIC(temp->flags))
   {
     STBox box_temp, box_geom, box_geom_exp;
@@ -2463,9 +2463,9 @@ ea_dwithin_tgeo_geo_intl(const Temporal *temp, const GSERIALIZED *gs,
     if (geo_set_stbox(gs, &box_geom))
     {
       stbox_expand_space_set(&box_geom, dist, &box_geom_exp);
-      bool pass = ever
-        ? overlaps_stbox_stbox(&box_geom_exp, &box_temp)
-        : contains_stbox_stbox(&box_geom_exp, &box_temp);
+      bool pass = (ever || ! tpoint_type(temp->temptype)) ?
+        overlaps_stbox_stbox(&box_geom_exp, &box_temp) :
+        contains_stbox_stbox(&box_geom_exp, &box_temp);
       if (! pass)
         return 0;
     }
@@ -2498,9 +2498,8 @@ ea_dwithin_tgeo_geo_intl(const Temporal *temp, const GSERIALIZED *gs,
    * nearest approach is a single running minimum, and
    * #nad_tpoint_geo_analytic computes it with the same native analytic
    * engine, so the reduction is cheaper without giving up the native path. A
-   * zero distance is left on the paths below, where the ever/always intersects
-   * and disjoint relationships are defined in terms of ea_dwithin(., ., 0.0),
-   * and geodetic input keeps the trajectory path of its own EVER branch. The
+   * planar zero distance is the intersection relationship below, and geodetic
+   * input keeps the trajectory path of its own EVER branch. The
    * reduction is restricted to planar 2D input on both sides, the same
    * condition the native path below carries: the nearest approach requires the
    * two operands to have the same dimensionality, whereas this relationship
@@ -2513,17 +2512,41 @@ ea_dwithin_tgeo_geo_intl(const Temporal *temp, const GSERIALIZED *gs,
     return nad < 0.0 ? -1 : (nad <= dist ? 1 : 0);
   }
 
+  /* A distance of 0 is the intersection relationship, answered for both
+   * quantifiers by #ea_intersects_tgeo_geo_intl, whose walks stop at the
+   * first instant or piece that decides */
+  if (dist == 0.0 && ! MEOS_FLAGS_GET_GEODETIC(temp->flags))
+    return ea_intersects_tgeo_geo_intl(temp, gs, ever);
+
+  /* A value that is constant between its instants takes only the values of
+   * its instants, each within the distance or not exactly, so the lifted
+   * within distance walks them and stops at the first that decides
+   * (#eafunc_temporal_base) */
+  if (! MEOS_FLAGS_GET_GEODETIC(temp->flags) &&
+      ! MEOS_FLAGS_LINEAR_INTERP(temp->flags))
+  {
+    LiftedFunctionInfo lfinfo;
+    memset(&lfinfo, 0, sizeof(LiftedFunctionInfo));
+    geo_dwithin_lfinfo_geo(temp->flags, gs->gflags, dist, spheroid, &lfinfo);
+    /* A point against a point takes the exact sign, as #tdwithin_tgeo_geo */
+    if (tpoint_type(temp->temptype) && gserialized_get_type(gs) == POINTTYPE)
+      lfinfo.func = pt_dwithin_fn_geo(temp->flags, gs->gflags);
+    lfinfo.argtype[0] = temp->temptype;
+    lfinfo.argtype[1] = temptype_basetype(temp->temptype);
+    lfinfo.restype = T_BOOL;
+    lfinfo.ever = ever;
+    return eafunc_temporal_base(temp, PointerGetDatum(gs), &lfinfo);
+  }
+
   /* Native fast path for a temporal geometry point with linear interpolation
    * against a non-point geometry the clip engine supports (planar, 2D,
    * strictly positive distance). Compute the native temporal within Boolean
    * once and project it to the always quantifier. Using the same
    * #tpoint_linear_dwithin_geom as #tdwithin_tgeo_geo makes the always
    * projection consistent with the temporal result by construction. This kills
-   * the ALWAYS geom_buffer + covers approximation. A zero distance is left on
-   * the existing paths because the ever/always intersects and disjoint
-   * relationships are defined in terms of ea_dwithin(., ., 0.0); the
-   * POINT-vs-POINT and unsupported cases also fall through to the paths
-   * below. */
+   * the ALWAYS geom_buffer + covers approximation. A planar zero distance is
+   * answered above as the intersection relationship; the POINT-vs-POINT and
+   * unsupported cases fall through to the paths below. */
   if (dist > 0.0 &&
       temp->temptype == T_TGEOMPOINT &&
       temp->subtype != TINSTANT && 

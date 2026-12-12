@@ -3299,3 +3299,34 @@ SELECT aDwithin(tgeogpoint '[Point(0.5 2.5)@2001-01-01, Point(2.5 2.5)@2001-01-0
  f
 (1 row)
 
+/* A distance of 0 is the intersection relationship, for every value, a point or a line included */
+SELECT aDwithin(tgeompoint '[Point(0 0)@2001-01-01, Point(1 0)@2001-01-02]', geometry 'Linestring(0 0,2 0)', 0);
+ adwithin 
+----------
+ t
+(1 row)
+
+SELECT aIntersects(tgeompoint '[Point(0 0)@2001-01-01, Point(1 0)@2001-01-02]', geometry 'Linestring(0 0,2 0)');
+ aintersects 
+-------------
+ t
+(1 row)
+
+SELECT aDwithin(tgeompoint '[Point(0 0)@2001-01-01, Point(2 0)@2001-01-02]', geometry 'Linestring(0 0,1 0)', 0);
+ adwithin 
+----------
+ f
+(1 row)
+
+SELECT aDwithin(tgeompoint '{Point(1 1)@2001-01-01, Point(1 1)@2001-01-02}', geometry 'Point(1 1)', 0);
+ adwithin 
+----------
+ t
+(1 row)
+
+SELECT aDwithin(tgeompoint 'Interp=Step;[Point(0.5 0)@2001-01-01, Point(0.7 0)@2001-01-02]', geometry 'Linestring(0 0,1 0)', 0);
+ adwithin 
+----------
+ t
+(1 row)
+
