@@ -79,10 +79,10 @@ $(function() {
    <td valign="top">
       <div class="navtab">
         <table>
-          <tr><td class="navtab"><a class="navtab" href="group__meos__pose__base__geopose_ga00a2022cc660b99190c2d5efcb32105b.html#ga00a2022cc660b99190c2d5efcb32105b">geopose_frame</a></td></tr>
-          <tr><td class="navtab"><a class="navtab" href="group__meos__pose__base__geopose_gad24ab4ce726c8d6576be28a4411517c1.html#gad24ab4ce726c8d6576be28a4411517c1">geopose_frame_is_geographic</a></td></tr>
-          <tr><td class="navtab"><a class="navtab" href="group__meos__pose__base__geopose_ga0b7f34a91582e20bffef6faee450ff0b.html#ga0b7f34a91582e20bffef6faee450ff0b">geopose_frame_name</a></td></tr>
-          <tr><td class="navtab"><a class="navtab" href="group__meos__pose__base__geopose_gaa4da0ae1a6c4de99b87b4ef825abf7b3.html#gaa4da0ae1a6c4de99b87b4ef825abf7b3">geopose_frame_srid</a></td></tr>
+          <tr><td class="navtab"><a class="navtab" href="group__meos__pose__base__geopose_ga96dc498b3f2491ad2d010c1be7857f01.html#ga96dc498b3f2491ad2d010c1be7857f01">geopose_frame</a></td></tr>
+          <tr><td class="navtab"><a class="navtab" href="group__meos__pose__base__geopose_ga32a768a0dc9664462444f4eeb4dcbc76.html#ga32a768a0dc9664462444f4eeb4dcbc76">geopose_frame_is_geographic</a></td></tr>
+          <tr><td class="navtab"><a class="navtab" href="group__meos__pose__base__geopose_ga89d6414a78db924392e832e92d95a57c.html#ga89d6414a78db924392e832e92d95a57c">geopose_frame_name</a></td></tr>
+          <tr><td class="navtab"><a class="navtab" href="group__meos__pose__base__geopose_ga92175a19f0ca2fa884b5ef40985d0f42.html#ga92175a19f0ca2fa884b5ef40985d0f42">geopose_frame_srid</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="group__meos__pose__base__geopose_ga515b121f0fdde2179dd97905c1be9d47.html#ga515b121f0fdde2179dd97905c1be9d47">geopose_frames</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="group__meos__pose__base__geopose_ga107515f90626286320c25aff8bae7b35.html#ga107515f90626286320c25aff8bae7b35">pose_angular_distance</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="group__meos__pose__base__geopose_ga35e0152cab2586184ec03943561134ba.html#ga35e0152cab2586184ec03943561134ba">pose_apply_geo</a></td></tr>
@@ -116,7 +116,7 @@ $(function() {
 </div><div class="memdoc">
 
 <p>Return a pose whose orientation quaternion has been renormalized to unit norm. </p>
-<p >A 2D pose is returned as a copy since its orientation is a single angle that does not drift. A 3D pose has its quaternion divided by its Euclidean norm so that long compositions of SLERPs (or any other path that accumulates floating-point drift in <code>|q|</code>) can be brought back to the <code>|q|</code> = 1 invariant required by the SLERP and Euler-decomposition code. </p><dl class="params"><dt>Parameters</dt><dd>
+<p >A 2D pose is returned as a copy since its orientation is a single angle. A 3D pose stores a unit quaternion (<a class="el" href="meos_2src_2pose_2pose_8c_acaf29b42e64a7d5ee4ee951895f964dc.html#acaf29b42e64a7d5ee4ee951895f964dc" title="Write in place the unit quaternion a pose stores for a quaternion.">pose_quaternion_unit</a>), so it is returned as it is stored </p><dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
     <tr><td class="paramdir">[in]</td><td class="paramname">pose</td><td><a class="el" href="structPose.html" title="Structure to represent pose values.">Pose</a> @csqlfn <a class="el" href="group__mobilitydb__pose__base__transf_ga9384a64fd3049597fabeeb8fb3b67d22.html#ga9384a64fd3049597fabeeb8fb3b67d22" title="Return a pose whose orientation quaternion has been renormalized to unit norm @sqlfn poseNormalize()">Pose_normalize()</a> </td></tr>
   </table>
