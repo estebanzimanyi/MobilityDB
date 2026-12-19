@@ -17194,11 +17194,7 @@ SELECT asEWKT(round(affine(temp, cos(pi()), -sin(pi()), 0, sin(pi()), cos(pi()),
 (1 row)
 
 SELECT asText(minDistSimplify(tgeogpoint '[Point(1 1)@2001-01-01, Point(1.000001 1)@2001-01-02, Point(3 3)@2001-01-03]', 1), 6);
-                                       astext                                       
-------------------------------------------------------------------------------------
- [POINT(1 1)@Mon Jan 01 00:00:00 2001 PST, POINT(3 3)@Wed Jan 03 00:00:00 2001 PST]
-(1 row)
-
+ERROR:  Only planar coordinates supported
 SELECT asText(minTimeDeltaSimplify(tgeogpoint '[Point(1 1)@2001-01-01, Point(2 2)@2001-01-02, Point(3 3)@2001-01-03]', interval '2 days'), 6);
                                        astext                                       
 ------------------------------------------------------------------------------------
@@ -21303,6 +21299,18 @@ SELECT asText((:seqAB) #<> (:seqAA));
                               astext                              
 ------------------------------------------------------------------
  [f@Mon Jan 01 00:00:00 2001 PST, t@Tue Jan 02 00:00:00 2001 PST]
+(1 row)
+
+SELECT asText(tpcpointSeq(ARRAY[tpcpoint(PC_MakePoint(1, ARRAY[0.0, 0.0, 0.0]::float[]), '2001-01-01 00:00:00'::timestamptz), tpcpoint(PC_MakePoint(1, ARRAY[3.0, 0.0, 0.0]::float[]), '2001-01-01 00:00:00.000002'::timestamptz)]) #= tpcpointSeq(ARRAY[tpcpoint(PC_MakePoint(1, ARRAY[1.0, 1.0, 0.0]::float[]), '2001-01-01 00:00:00'::timestamptz), tpcpoint(PC_MakePoint(1, ARRAY[1.0, -2.0, 0.0]::float[]), '2001-01-01 00:00:00.000002'::timestamptz)]));
+                                                                          astext                                                                           
+-----------------------------------------------------------------------------------------------------------------------------------------------------------
+ {[f@Mon Jan 01 00:00:00 2001 PST, t@Mon Jan 01 00:00:00.000001 2001 PST], (f@Mon Jan 01 00:00:00.000001 2001 PST, f@Mon Jan 01 00:00:00.000002 2001 PST]}
+(1 row)
+
+SELECT asText(tpcpointSeq(ARRAY[tpcpoint(PC_MakePoint(1, ARRAY[0.0, 0.0, 0.0]::float[]), '2001-01-01 00:00:00'::timestamptz), tpcpoint(PC_MakePoint(1, ARRAY[3.0, 0.0, 0.0]::float[]), '2001-01-01 00:00:00.000002'::timestamptz)]) #= tpcpointSeq(ARRAY[tpcpoint(PC_MakePoint(1, ARRAY[1.0, 1.0, 0.0]::float[]), '2001-01-01 00:00:00'::timestamptz), tpcpoint(PC_MakePoint(1, ARRAY[1.5, -2.0, 0.0]::float[]), '2001-01-01 00:00:00.000002'::timestamptz)]));
+                                 astext                                  
+-------------------------------------------------------------------------
+ [f@Mon Jan 01 00:00:00 2001 PST, f@Mon Jan 01 00:00:00.000002 2001 PST]
 (1 row)
 
 -------------------------------------------------------------------------------

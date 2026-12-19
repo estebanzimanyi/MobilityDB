@@ -5792,7 +5792,6 @@ typedef struct
 static int wide_poly_sign_at(DyadicWideArena *ar, const WidePoly *p,
   const WideFrac *x);
 static WideSpan wide_span_nonneg(DyadicWideArena *ar, const WidePoly *l);
-static WideFrac wide_frac_grid(DyadicWideArena *ar, int64 n, int64 D);
 
 /**
  * @brief Return true if a convex quadratic has its vertex inside an interval
@@ -7271,7 +7270,7 @@ point_motion_gap_zero_wide(DyadicWideArena *ar, const double *a0,
     return 0;
   /* Positive at both ends: a root inside where the parabola is convex, its
    * vertex lies inside and its value there is not positive */
-  WideSpan J = {false, wide_frac_grid(ar, 0, 1), wide_frac_grid(ar, 1, 1)};
+  WideSpan J = {false, wide_frac_of_int64(ar, 0, 1), wide_frac_of_int64(ar, 1, 1)};
   return (quadratic_vertex_inside(ar, A, B, &J) &&
     quadratic_vertex_sign(ar, A, B, C) <= 0) ? 1 : 0;
 }
@@ -7393,7 +7392,7 @@ point_motion_gap_sign_at(const PointMotionGap *g, double d, double dlo,
     dyadic_wide_mul(ar, L, g->DR));
   const DyadicWide *C = dyadic_wide_sub(ar, g->C0, dyadic_wide_mul(ar, L,
     dyadic_wide_add(ar, dyadic_wide_mul(ar, g->R1, two), L)));
-  WideSpan J = {false, wide_frac_grid(ar, 0, 1), wide_frac_grid(ar, 1, 1)};
+  WideSpan J = {false, wide_frac_of_int64(ar, 0, 1), wide_frac_of_int64(ar, 1, 1)};
   int s0, s1, sv;
   int sign = quadratic_least_sign(ar, g->A, B, C, &J, &s0, &s1, &sv);
   dyadic_wide_arena_release(ar, m);
@@ -7409,7 +7408,7 @@ point_motion_gap_sign(const double *c1, const double *c2, const double *p,
   DyadicWide *A, *B, *C;
   point_motion_dwithin_coeffs(c1, c2, p, p, ndims, r1, r2, 0.0, 0.0, d, dlo,
     ar, &A, &B, &C, NULL, NULL);
-  WideSpan J = {false, wide_frac_grid(ar, 0, 1), wide_frac_grid(ar, 1, 1)};
+  WideSpan J = {false, wide_frac_of_int64(ar, 0, 1), wide_frac_of_int64(ar, 1, 1)};
   int s0, s1, sv;
   int sign = quadratic_least_sign(ar, A, B, C, &J, &s0, &s1, &sv);
   dyadic_wide_arena_free(ar);
@@ -8696,6 +8695,245 @@ dist_cands_grow(DistCands *s)
   s->payload = payload;
   s->maxcand = max;
   return;
+}
+
+/*****************************************************************************
+ * The farthest point from a segment
+ *****************************************************************************/
+
+/**
+ * @brief Bound in doubles the distance of a point at a timestamp, as the
+ * search @p s measures it, and return false where it bounds nothing
+ * @details The distance to the segment is bounded by #point_segment_bounds.
+ * The synchronized distance, in one, two or three coordinates, is that to the
+ * point at `l = (t - s0) / (s1 - s0)`, with `w = p - a` and `u = b - a`, a
+ * parameter rounded within `3e` of its value, `e` the unit roundoff 2^-53:
+ * the difference `(a - p) + l u` is then within `4e (|w| + |u|)` of its
+ * value in each coordinate, and the root of the rounded sum of squares within
+ * `2e` of it relatively, so the computed distance `d` is within
+ * `8e (|w|_1 + |u|_1) + 3e d` of the exact one, and the bounds stand
+ * `32 DBL_EPSILON` times those magnitudes on either side, as those of
+ * #point_segment_bounds stand
+ * @param[in] s The search
+ * @param[in] p The point
+ * @param[in] t Its timestamp, read by the synchronized distance
+ * @param[out] lo,hi The bounds, @p lo not negative
+ * @return false where a magnitude leaves the range in which every product
+ * above is a normal double, which leaves the distance to the exact kernels
+ */
+static bool
+farthest_dist_bounds(const FarthestCands *s, const double *p, int64 t,
+  double *lo, double *hi)
+{
+  if (! s->sync)
+  {
+    if (! point_segment_bounds(p, s->a, s->b, s->ndims, 0.0, lo, hi))
+      return false;
+    *lo = fmax(*lo, 0.0);
+    return true;
+  }
+  double w1 = 0.0, u1 = 0.0;
+  for (int i = 0; i < s->ndims; i++)
+  {
+    w1 += fabs(p[i] - s->a[i]);
+    u1 += fabs(s->b[i] - s->a[i]);
+  }
+  double m = fmax(w1, u1);
+  if (! (m <= 0x1p480) || (m > 0.0 && m < 0x1p-480))
+    return false;
+  double l = (double) (t - s->s0) / (double) (s->s1 - s->s0), sq = 0.0;
+  for (int i = 0; i < s->ndims; i++)
+  {
+    double v = (s->a[i] - p[i]) + l * (s->b[i] - s->a[i]);
+    sq += v * v;
+  }
+  double d = sqrt(sq);
+  double delta = 32.0 * DBL_EPSILON * (w1 + u1 + d);
+  *lo = fmax(d - delta, 0.0);
+  *hi = d + delta;
+  return true;
+}
+
+/**
+ * @brief Set the exact square of the distance of a point at a timestamp, as
+ * the search @p s measures it, to `n / d` with `d` positive
+ * @details The squares of what #farthest_dist_bounds bounds, held exactly: the
+ * synchronized one as #point_motion_squares holds a position, a dot product
+ * of integer coefficients and input doubles, the one to the segment as
+ * #point_segment_square_exact holds it
+ */
+static void
+farthest_square_exact(DyadicWideArena *ar, const FarthestCands *s,
+  const double *p, int64 t, const DyadicWide **n, const DyadicWide **d)
+{
+  if (s->sync)
+  {
+    /* Q - D p = (s1 - t) a + (t - s0) b + (s0 - s1) p */
+    DyadicWide *k[3], *v[3] = {NULL, NULL, NULL};
+    k[0] = dyadic_wide_of_int64(ar, s->s1 - t);
+    k[1] = dyadic_wide_of_int64(ar, t - s->s0);
+    k[2] = dyadic_wide_of_int64(ar, s->s0 - s->s1);
+    for (int i = 0; i < s->ndims; i++)
+    {
+      const double val[3] = {s->a[i], s->b[i], p[i]};
+      DyadicWide *x[3];
+      wide_vec_of_double(ar, val, x, 3);
+      v[i] = wide_dot(ar, k, x, 3);
+    }
+    *n = wide_dot(ar, v, v, s->ndims);
+    *d = dyadic_wide_mul(ar, k[2], k[2]);
+    return;
+  }
+  DyadicWide *wp[3], *wa[3], *wb[3];
+  wide_vec_of_double(ar, p, wp, s->ndims);
+  wide_vec_of_double(ar, s->a, wa, s->ndims);
+  wide_vec_of_double(ar, s->b, wb, s->ndims);
+  (void) point_segment_square_exact(ar, wp, wa, wb, s->ndims, n, d);
+  return;
+}
+
+/**
+ * @brief Answer exactly a candidate of the farthest point that the running
+ * maximum holds by its bounds (#dist_cands_settle)
+ * @details The candidate answers the greatest where its square exceeds that
+ * of the one answering it, or equals it at an earlier place, so a tie keeps
+ * the first point. The distances are compared on their bounds
+ * (#farthest_dist_bounds), and exactly, as the squares `n1 / d1` and
+ * `n2 / d2` by `n1 d2` against `n2 d1` (#farthest_square_exact), only where
+ * the bounds meet. The maximum then holds the lower bound of the greatest,
+ * negated
+ */
+static bool
+farthest_cands_held(DistCands *t, const void *payload)
+{
+  FarthestCands *s = (FarthestCands *) t;
+  const FarthestCand *c = payload;
+  const FarthestCand *b = &s->bestcand;
+  bool farther;
+  if (! s->found || c->lo > b->hi)
+    farther = true;
+  else if (c->hi < b->lo)
+    farther = false;
+  else
+  {
+    DyadicWideArena arena, *ar = &arena;
+    dyadic_wide_arena_init(ar);
+    const DyadicWide *n1, *d1, *n2, *d2;
+    farthest_square_exact(ar, s, c->p, c->t, &n1, &d1);
+    farthest_square_exact(ar, s, b->p, b->t, &n2, &d2);
+    int cmp = dyadic_wide_product_cmp(ar, n1, d2, n2, d1);
+    dyadic_wide_arena_free(ar);
+    farther = cmp > 0 || (cmp == 0 && c->idx < b->idx);
+  }
+  if (farther)
+  {
+    s->bestcand = *c;
+    s->found = true;
+    t->best = - c->lo;
+  }
+  return false;
+}
+
+/**
+ * @brief Set up the candidates of the point farthest from a segment, none
+ * offered
+ * @param[out] s The candidates
+ * @param[in] a,b Ends of the segment, of @p ndims values
+ * @param[in] s0,s1 Their timestamps, read by the synchronized distance
+ * @param[in] ndims Number of values of a point, 1, 2 or 3; 1 only for the
+ * synchronized distance
+ * @param[in] sync True for the distance to the point moving along the segment
+ * at the timestamp of each point, false for the distance to the segment
+ * @pre `s0 < s1` for the synchronized distance
+ */
+void
+farthest_cands_init(FarthestCands *s, const double *a, const double *b,
+  int64 s0, int64 s1, int ndims, bool sync)
+{
+  assert(ndims >= 1 && ndims <= 3);
+  assert(sync || ndims >= 2);
+  assert(! sync || s0 < s1);
+  dist_cands_init(&s->t, sizeof(FarthestCand), DIST_MAX, 0.0, -INFINITY);
+  for (int i = 0; i < ndims; i++)
+  {
+    s->a[i] = a[i];
+    s->b[i] = b[i];
+  }
+  s->s0 = s0;
+  s->s1 = s1;
+  s->ndims = ndims;
+  s->sync = sync;
+  s->found = false;
+  return;
+}
+
+/**
+ * @brief Offer a point at a timestamp to the candidates of the farthest point
+ * @details The point is held by the bounds of its distance
+ * (#farthest_dist_bounds), 0 and infinity where they bound nothing
+ * @param[in,out] s The candidates
+ * @param[in] p The point
+ * @param[in] t Its timestamp, within those of the segment for the
+ * synchronized distance
+ * @param[in] idx Its place, increasing along the points offered
+ */
+void
+farthest_cands_push(FarthestCands *s, const double *p, int64 t, int idx)
+{
+  double lo, hi;
+  if (! farthest_dist_bounds(s, p, t, &lo, &hi))
+  {
+    lo = 0.0;
+    hi = INFINITY;
+  }
+  FarthestCand *c = dist_cands_push(&s->t, lo, hi);
+  for (int i = 0; i < s->ndims; i++)
+    c->p[i] = p[i];
+  c->t = t;
+  c->idx = idx;
+  c->lo = lo;
+  c->hi = hi;
+  return;
+}
+
+/**
+ * @brief Return the exact sign of the distance of the farthest point offered
+ * less a radius, and release the candidates
+ * @details The candidates whose bounds reach the greatest are answered
+ * exactly (#farthest_cands_held), so the farthest point is the first among
+ * equally far points. The sign is read on the bounds of its distance, and
+ * where they hold @p r exactly, as the sign of `n - r^2 d` for its square
+ * `n / d`
+ * @param[in] s The candidates
+ * @param[in] r Radius, not negative
+ * @param[out] idx Place of the farthest point, -1 where none is offered
+ * @return -1, 0 or 1; -1 where no point is offered
+ */
+int
+farthest_cands_settle(FarthestCands *s, double r, int *idx)
+{
+  assert(r >= 0.0);
+  dist_cands_settle(&s->t, &farthest_cands_held, -INFINITY, -INFINITY);
+  dist_cands_free(&s->t);
+  if (! s->found)
+  {
+    *idx = -1;
+    return -1;
+  }
+  const FarthestCand *b = &s->bestcand;
+  *idx = b->idx;
+  if (b->lo > r)
+    return 1;
+  if (b->hi < r)
+    return -1;
+  DyadicWideArena arena, *ar = &arena;
+  dyadic_wide_arena_init(ar);
+  const DyadicWide *n, *d, *wr = dyadic_wide_of_double(ar, r);
+  farthest_square_exact(ar, s, b->p, b->t, &n, &d);
+  int sign = dyadic_wide_cmp(n,
+    dyadic_wide_mul(ar, dyadic_wide_mul(ar, wr, wr), d));
+  dyadic_wide_arena_free(ar);
+  return sign;
 }
 
 /**
@@ -10185,7 +10423,7 @@ segment_distance_unscaled(const double *a, const double *b, const double *c,
   double margin;
   bool filter = geom_distance_filter(big, &margin);
   DistCands s;
-  dist_cands_init(&s, sizeof(SegmentEnd), 0.0, INFINITY);
+  dist_cands_init(&s, sizeof(SegmentEnd), DIST_MIN, 0.0, INFINITY);
   for (int i = 0; i < 4; i++)
   {
     double lo = filter ? sqrt(point_segment_distance_sqr_approx(pt[i][0],
@@ -13902,14 +14140,6 @@ wide_sturm_var(DyadicWideArena *ar, const WideSturm *st, const WideFrac *x)
   return var;
 }
 
-/* The microsecond n of a segment of D microseconds, as the fraction n / D */
-static WideFrac
-wide_frac_grid(DyadicWideArena *ar, int64 n, int64 D)
-{
-  WideFrac x = {dyadic_wide_of_int64(ar, n), dyadic_wide_of_int64(ar, D)};
-  return x;
-}
-
 /* The operands of #wide_frac_grid_sign */
 typedef struct
 {
@@ -13923,7 +14153,7 @@ static int
 wide_frac_grid_sign(const void *ctx, int64 n)
 {
   const WideFracGrid *g = (const WideFracGrid *) ctx;
-  WideFrac v = wide_frac_grid(g->ar, n, g->D);
+  WideFrac v = wide_frac_of_int64(g->ar, n, g->D);
   return wide_frac_cmp(g->ar, &v, g->x);
 }
 
@@ -13957,17 +14187,25 @@ wide_frac_half_sign(const void *ctx, int64 m, double half)
   const WideFracGrid *g = (const WideFracGrid *) ctx;
   DyadicWideArena *ar = g->ar;
   DyadicWideMark mk = dyadic_wide_arena_mark(ar);
-  WideFrac v = {dyadic_wide_add(ar, dyadic_wide_of_int64(ar, m),
-    dyadic_wide_of_double(ar, half)), dyadic_wide_of_int64(ar, g->D)};
+  WideFrac v = wide_frac_offset(ar, m, half, g->D);
   int result = wide_frac_cmp(ar, &v, g->x);
   dyadic_wide_arena_release(ar, mk);
   return result;
 }
 
-/* The microsecond nearest to `lower + (upper - lower) x`, for x in (0, 1), a
- * tie going to the even timestamp, set in @p t, and false where it is a bound
- * (#linear_crossing_nearest): the nearest of #wide_frac_floor */
-static bool
+/**
+ * @brief Return true where the microsecond nearest to
+ * `lower + (upper - lower) x`, for an exact fraction x in (0, 1), is strictly
+ * inside the period, setting it in @p t, a tie going to the even timestamp
+ * @details The nearest of #wide_frac_floor, decided by
+ * #linear_crossing_nearest
+ * @param[in] ar Arena of the exact values
+ * @param[in] x Fraction, its denominator positive
+ * @param[in] lower,upper Timestamps of the period
+ * @param[out] t Microsecond nearest to the instant
+ * @return False where that microsecond is a bound
+ */
+bool
 wide_frac_nearest(DyadicWideArena *ar, const WideFrac *x, TimestampTz lower,
   TimestampTz upper, TimestampTz *t)
 {
@@ -14015,13 +14253,7 @@ motion_edge_event_frac(DyadicWideArena *ar, const double *p0,
   }
   if (q->sign == 0)
     return false;
-  if (q->sign < 0)
-  {
-    p = dyadic_wide_neg(ar, p);
-    q = dyadic_wide_neg(ar, q);
-  }
-  f->p = p;
-  f->q = q;
+  *f = wide_frac_make(ar, p, q);
   return true;
 }
 
@@ -14113,7 +14345,7 @@ point_motion_at(DyadicWideArena *ar, const double *p0, const double *p1,
 {
   WideFrac f;
   if (! at->e)
-    f = wide_frac_grid(ar, at->t - at->s0, at->s1 - at->s0);
+    f = wide_frac_of_int64(ar, at->t - at->s0, at->s1 - at->s0);
   else
   {
     bool found = motion_edge_event_frac(ar, p0, p1, at->e, at->which, &f);
@@ -14315,25 +14547,19 @@ static WideSpan
 wide_span_nonneg(DyadicWideArena *ar, const WidePoly *l)
 {
   WideSpan s;
-  s.lo = wide_frac_grid(ar, 0, 1);
-  s.hi = wide_frac_grid(ar, 1, 1);
+  s.lo = wide_frac_of_int64(ar, 0, 1);
+  s.hi = wide_frac_of_int64(ar, 1, 1);
   if (l->deg <= 0)
   {
     s.empty = l->deg == 0 && l->c[0]->sign < 0;
     return s;
   }
   /* The root - c0 / c1 */
-  WideFrac r;
+  WideFrac r = wide_frac_make(ar, dyadic_wide_neg(ar, l->c[0]), l->c[1]);
   if (l->c[1]->sign > 0)
-  {
-    r.p = dyadic_wide_neg(ar, l->c[0]);
-    r.q = l->c[1];
     s.lo = *wide_frac_max(ar, &s.lo, &r, true);
-  }
   else
   {
-    r.p = l->c[0];
-    r.q = dyadic_wide_neg(ar, l->c[1]);
     s.hi = *wide_frac_max(ar, &s.hi, &r, false);
   }
   s.empty = wide_frac_cmp(ar, &s.lo, &s.hi) > 0;
@@ -14389,7 +14615,7 @@ arc_band_cells(DyadicWideArena *ar, const WidePoly *G, int64 D,
     int64 next = kb + 1;
     if (r < nroots)
       next = (roots[r] == k) ? k + 1 : Min(roots[r], kb + 1);
-    WideFrac x = wide_frac_grid(ar, k, D);
+    WideFrac x = wide_frac_of_int64(ar, k, D);
     bool in = wide_poly_sign_at(ar, G, &x) <= 0;
     if (in && start < 0)
       start = k;
@@ -14419,7 +14645,7 @@ arc_band_roots(DyadicWideArena *ar, const WideSturm *st, const WideFrac *a,
   if (n <= 0)
     return;
   int64 ka = wide_frac_floor(ar, a, D), kb = wide_frac_floor(ar, b, D);
-  WideFrac gb = wide_frac_grid(ar, kb, D);
+  WideFrac gb = wide_frac_of_int64(ar, kb, D);
   bool bgrid = wide_frac_cmp(ar, &gb, b) == 0;
   if (ka == kb || (kb == ka + 1 && bgrid))
   {
@@ -14432,7 +14658,7 @@ arc_band_roots(DyadicWideArena *ar, const WideSturm *st, const WideFrac *a,
     return;
   }
   int64 km = ka + (kb - ka + 1) / 2;
-  WideFrac m = wide_frac_grid(ar, km, D);
+  WideFrac m = wide_frac_of_int64(ar, km, D);
   int vm = wide_sturm_var(ar, st, &m);
   arc_band_roots(ar, st, a, va, &m, vm, D, roots, nroots);
   arc_band_roots(ar, st, &m, vm, b, vb, D, roots, nroots);
@@ -14472,8 +14698,8 @@ arc_band_roots_from(DyadicWideArena *ar, const WideSturm *st,
   for (int j = 0; j < ncells; j++)
   {
     /* The cell (x, y] of [lo, hi] */
-    WideFrac gx = wide_frac_grid(ar, cells[j], D),
-      gy = wide_frac_grid(ar, cells[j] + 1, D);
+    WideFrac gx = wide_frac_of_int64(ar, cells[j], D),
+      gy = wide_frac_of_int64(ar, cells[j] + 1, D);
     const WideFrac *x = wide_frac_max(ar, &gx, lo, true);
     const WideFrac *y = wide_frac_max(ar, &gy, hi, false);
     if (wide_frac_cmp(ar, x, y) >= 0)
@@ -14728,7 +14954,7 @@ point_motion_arc_dwithin_periods(const double *c0, const double *c1,
       continue;
     /* The microseconds of [lo, hi]: from the first at or after lo */
     int64 ka = wide_frac_floor(ar, &w->lo, D);
-    WideFrac gka = wide_frac_grid(ar, ka, D);
+    WideFrac gka = wide_frac_of_int64(ar, ka, D);
     if (wide_frac_cmp(ar, &gka, &w->lo) < 0)
       ka++;
     int64 kb = wide_frac_floor(ar, &w->hi, D);
@@ -15384,9 +15610,8 @@ wide_root_offset_sign(const void *arg, int64 m, double half)
   const WideRootOffset *o = (const WideRootOffset *) arg;
   DyadicCtx *ctx = o->ctx;
   DyadicWideArena *ar = &ctx->warena;
-  WideRoot w = wide_root_quot(ctx, dyadic_wide_add(ar,
-    dyadic_wide_of_int64(ar, m), dyadic_wide_of_double(ar, half)),
-    dyadic_wide_of_int64(ar, o->D));
+  WideFrac x = wide_frac_offset(ar, m, half, o->D);
+  WideRoot w = wide_root_quot(ctx, x.p, x.q);
   return - wide_root_cmp(ctx, o->r, &w);
 }
 

@@ -3713,23 +3713,19 @@ tsegment_intersection_value(Datum start, Datum end, Datum value,
    * radius does */
   if (temptype == T_TCBUFFER)
   {
-    if (! tcbuffersegm_crossing(start, end, value, lower, upper, t1))
+    if (! tcbuffersegm_crossing(start, end, value, value, lower, upper, t1))
       return 0;
     *t2 = *t1;
     return 1;
   }
 #endif /* CBUFFER */
 #if NPOINT
-  /* A network point moves its position linearly along the route of its
-   * segment, so it meets a value of that route where its position crosses
-   * the value's, as a float does */
+  /* A network point meets the value where the segment standing still at it
+   * meets the segment, on one route where their positions cross
+   * (#tnpointsegm_crossing) */
   if (temptype == T_TNPOINT)
   {
-    const Npoint *np1 = DatumGetNpointP(start);
-    const Npoint *np2 = DatumGetNpointP(end);
-    const Npoint *np = DatumGetNpointP(value);
-    if (np->rid != np1->rid || ! tfloatsegm_crossing(np1->pos, np2->pos,
-        np->pos, lower, upper, t1))
+    if (! tnpointsegm_crossing(start, end, value, value, lower, upper, t1))
       return 0;
     *t2 = *t1;
     return 1;
@@ -3814,6 +3810,46 @@ tnumbersegm_intersection(Datum start1, Datum end1, Datum start2, Datum end2,
 }
 
 /**
+ * @brief Return true where #tsegment_intersection decides that two segments
+ * of a temporal type take one value at the instant it returns, so that the
+ * function reads that one value there
+ * @details Two float segments cross where their values are one
+ * (#floatsegm_crossing), two point segments meet where their positions are
+ * one (#tgeompointsegm_meet, #tgeogpointsegm_intersection), two circular
+ * buffer segments where their centres and radii are one
+ * (#tcbuffersegm_crossing), two network point segments where their routes
+ * are one and their positions cross (#tnpointsegm_crossing), two point cloud
+ * point segments where every dimension of their schema is one
+ * (#tpcpointsegm_crossing), and two pose segments where their positions and
+ * orientations are one (#pose2dsegm_meet, #pose3dsegm_meet), each decided
+ * exactly; the values interpolated at the microsecond dating it differ by
+ * their rounding
+ */
+bool
+tsegment_meet_decided(MeosType temptype)
+{
+  if (temptype == T_TFLOAT || tpoint_type(temptype))
+    return true;
+#if CBUFFER
+  if (temptype == T_TCBUFFER)
+    return true;
+#endif
+#if NPOINT
+  if (temptype == T_TNPOINT)
+    return true;
+#endif
+#if POINTCLOUD
+  if (temptype == T_TPCPOINT)
+    return true;
+#endif
+#if POSE
+  if (temptype_basetype(temptype) == T_POSE)
+    return true;
+#endif
+  return false;
+}
+
+/**
  * @brief Return 1 or 2 if two temporal segments intersect during the period 
  * defined by the output timestamps, return 0 otherwise
  * @param[in] start1,end1 Base values defining the first segment
@@ -3865,15 +3901,27 @@ tsegment_intersection(Datum start1, Datum end1, Datum start2, Datum end2,
         upper, t1, t2);
       break;
 #if CBUFFER
+    /* The buffers meet where their centres and their radii meet, decided
+     * exactly and dated by the microsecond nearest to it
+     * (#tcbuffersegm_crossing) */
     case T_TCBUFFER:
-      result = tcbuffersegm_intersection(start1, end1, start2, end2, lower,
-        upper, t1, t2);
+      if (tcbuffersegm_crossing(start1, end1, start2, end2, lower, upper, t1))
+      {
+        *t2 = *t1;
+        result = 1;
+      }
       break;
 #endif
 #if NPOINT
+    /* The network points meet where their routes are one and their
+     * positions cross, decided exactly and dated by the microsecond nearest
+     * to it (#tnpointsegm_crossing) */
     case T_TNPOINT:
-      result = tnpointsegm_intersection(start1, end1, start2, end2, lower,
-        upper, t1, t2);
+      if (tnpointsegm_crossing(start1, end1, start2, end2, lower, upper, t1))
+      {
+        *t2 = *t1;
+        result = 1;
+      }
       break;
 #endif
 #if POINTCLOUD
