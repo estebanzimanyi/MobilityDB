@@ -110,11 +110,13 @@ cmake ..
 make
 sudo make install
 </pre><p>
-				When the configuration changes
+				To change the configuration, run <code class="varname">cmake</code> again in the same directory with the options that change, and build again. For example, to build for another PostgreSQL installation and with all the optional families
 			</p><pre class="programlisting">
-rm -rf build
+cmake -DPOSTGRESQL_BIN=/usr/lib/postgresql/18/bin -DALL=ON ..
+make
+sudo make install
 </pre><p>
-				and start the build process as mentioned above.
+				The other options keep their values. It is not necessary to remove the <code class="varname">build</code> directory.
 			</p></div><div class="sect2"><div class="titlepage"><div><div><h3 class="title"><a name="testing"></a>Testing</h3></div></div></div><p>
 				MobilityDB uses <code class="varname">ctest</code>, the CMake test driver program, for testing. The test files are run by <code class="varname">pg_regress</code>, the regression test program of PostgreSQL, as a single test of <code class="varname">ctest</code> named <code class="varname">regress</code>.
 			</p><p>
@@ -130,6 +132,11 @@ MOBILITYDB_TESTS='^021_tbox$' ctest -R regress
 			</p><pre class="programlisting">
 MOBILITYDB_TESTS=022_ ctest -R regress
 </pre><p>
+				The target <code class="varname">check</code> also runs the tests, and takes the regular expression in <code class="varname">TESTS</code>
+			</p><pre class="programlisting">
+make check
+make check TESTS=022_
+</pre><p>
 				The differences between the output of the tests that fail and their expected output are written to the file <code class="varname">mobilitydb/test/regress/regression.diffs</code> of the build directory.
 			</p><p>
 				The tests run on a temporary PostgreSQL cluster in the directory <code class="varname">tmptest</code> of the build directory, whose server listens on a Unix-domain socket in a short directory under <code class="varname">/tmp</code>, since PostgreSQL does not start when the path of the socket exceeds 107 bytes. Another directory for the cluster can be given at configure time with the variable <code class="varname">MOBILITYDB_TEST_TMPDIR</code>. The cluster is created in the C locale and in UTF-8, unless the variable <code class="varname">MOBILITYDB_TEST_ENCODING</code> names another encoding, such as <code class="varname">SQL_ASCII</code>
@@ -139,7 +146,7 @@ cmake -DMOBILITYDB_TEST_TMPDIR=/tmp/mobilitydb-test ..
 				MobilityDB user's documentation can be generated in HTML, PDF, and EPUB format. Furthermore, the documentation is available in English and in other languages (currently, only in Spanish). The user's documentation can be generated in all formats and in all languages, or specific formats and/or languages can be specified. MobilityDB developer's documentation can only be generated in HTML format and in English.
 			</p><p>
 				The variables used for generating user's and the developer's documentation are as follows:
-			</p><div class="table"><a name="id1604"></a><p class="title"><b>Table 1.1. Variables for the user's and the developer's documentation</b></p><div class="table-contents"><table class="table" summary="Variables for the user's and the developer's documentation" border="1"><colgroup><col><col><col></colgroup><thead><tr><th align="left">Variable</th><th align="left">Default value</th><th align="left">Comment</th></tr></thead><tbody><tr><td align="left"><code class="varname">DOC_ALL</code></td><td align="left"><code class="varname">BOOL=OFF</code></td><td align="left">The user's documentation is generated in HTML, PDF, and EPUB formats.</td></tr><tr><td align="left"><code class="varname">DOC_HTML</code></td><td align="left"><code class="varname">BOOL=OFF</code></td><td align="left">The user's documentation is generated in HTML format.</td></tr><tr><td align="left"><code class="varname">DOC_PDF</code></td><td align="left"><code class="varname">BOOL=OFF</code></td><td align="left">The user's documentation is generated in PDF format.</td></tr><tr><td align="left"><code class="varname">DOC_EPUB</code></td><td align="left"><code class="varname">BOOL=OFF</code></td><td align="left">The user's documentation is generated in EPUB format.</td></tr><tr><td align="left"><code class="varname">LANG_ALL</code></td><td align="left"><code class="varname">BOOL=OFF</code></td><td align="left">The user's documentation is generated in English and in all available translations.</td></tr><tr><td align="left"><code class="varname">ES</code></td><td align="left"><code class="varname">BOOL=OFF</code></td><td align="left">The user's documentation is generated in English and in Spanish.</td></tr><tr><td align="left"><code class="varname">DOC_DEV</code></td><td align="left"><code class="varname">BOOL=OFF</code></td><td align="left">The English developer's documentation is generated in HTML format.</td></tr></tbody></table></div></div><br class="table-break"><p>
+			</p><div class="table"><a name="id1605"></a><p class="title"><b>Table 1.1. Variables for the user's and the developer's documentation</b></p><div class="table-contents"><table class="table" summary="Variables for the user's and the developer's documentation" border="1"><colgroup><col><col><col></colgroup><thead><tr><th align="left">Variable</th><th align="left">Default value</th><th align="left">Comment</th></tr></thead><tbody><tr><td align="left"><code class="varname">DOC_ALL</code></td><td align="left"><code class="varname">BOOL=OFF</code></td><td align="left">The user's documentation is generated in HTML, PDF, and EPUB formats.</td></tr><tr><td align="left"><code class="varname">DOC_HTML</code></td><td align="left"><code class="varname">BOOL=OFF</code></td><td align="left">The user's documentation is generated in HTML format.</td></tr><tr><td align="left"><code class="varname">DOC_PDF</code></td><td align="left"><code class="varname">BOOL=OFF</code></td><td align="left">The user's documentation is generated in PDF format.</td></tr><tr><td align="left"><code class="varname">DOC_EPUB</code></td><td align="left"><code class="varname">BOOL=OFF</code></td><td align="left">The user's documentation is generated in EPUB format.</td></tr><tr><td align="left"><code class="varname">LANG_ALL</code></td><td align="left"><code class="varname">BOOL=OFF</code></td><td align="left">The user's documentation is generated in English and in all available translations.</td></tr><tr><td align="left"><code class="varname">ES</code></td><td align="left"><code class="varname">BOOL=OFF</code></td><td align="left">The user's documentation is generated in English and in Spanish.</td></tr><tr><td align="left"><code class="varname">DOC_DEV</code></td><td align="left"><code class="varname">BOOL=OFF</code></td><td align="left">The English developer's documentation is generated in HTML format.</td></tr></tbody></table></div></div><br class="table-break"><p>
 				Generate the user's and the developer's documentation in all formats and in all languages.
 			</p><pre class="programlisting">
 cmake -D DOC_ALL=ON -D LANG_ALL=ON -D DOC_DEV=ON ..
