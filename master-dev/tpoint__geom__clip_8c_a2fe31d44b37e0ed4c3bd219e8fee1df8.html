@@ -82,7 +82,6 @@ $(function() {
           <tr><td class="navtab"><a class="navtab" href="tpoint__geom__clip_8c_aa2d48ebbe2e5935775486fee6d435e39.html#aa2d48ebbe2e5935775486fee6d435e39">add_within_quad_roots</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="tpoint__geom__clip_8c_a2330b6e6ba0ec4444a6894144df28bc0.html#a2330b6e6ba0ec4444a6894144df28bc0">add_within_root</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="tpoint__geom__clip_8c_a08e40368b0b3e85f7500fbfec478c3e6.html#a08e40368b0b3e85f7500fbfec478c3e6">ALWAYS_DWITHIN_INDEX_SEGS</a></td></tr>
-          <tr><td class="navtab"><a class="navtab" href="tpoint__geom__clip_8c_aafa1da3592cb46d74a21b0fca92011ad.html#aafa1da3592cb46d74a21b0fca92011ad">arc_cut_cmp</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="tpoint__geom__clip_8c_aedd523ad19d66fb0cb9e92cbae64aeb7.html#aedd523ad19d66fb0cb9e92cbae64aeb7">arc_pieces</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="tpoint__geom__clip_8c_a7fa807043addf664f7a4d1bbc2ba0cc0.html#a7fa807043addf664f7a4d1bbc2ba0cc0">arc_stretch_on_lines</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="tpoint__geom__clip_8c_a8127958ec471194e22b34d99135c382b.html#a8127958ec471194e22b34d99135c382b">arc_within_closure</a></td></tr>
@@ -94,7 +93,6 @@ $(function() {
           <tr><td class="navtab"><a class="navtab" href="tpoint__geom__clip_8c_a079459a529cf822ac6987dc4b3b098e6.html#a079459a529cf822ac6987dc4b3b098e6">edges_have_area</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="tpoint__geom__clip_8c_a5c97d2119d45808794a318c6e18f5e4a.html#a5c97d2119d45808794a318c6e18f5e4a">edges_parity_clear</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="tpoint__geom__clip_8c_abcb605f8fc9357124c34daa34d0f7490.html#abcb605f8fc9357124c34daa34d0f7490">events</a></td></tr>
-          <tr><td class="navtab"><a class="navtab" href="tpoint__geom__clip_8c_a2ee3c7ebc387865ae73d269b13b020b2.html#a2ee3c7ebc387865ae73d269b13b020b2">float8_qsort_cmp</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="tpoint__geom__clip_8c_a0907e0ffe978e8d275a22c5c075c1e83.html#a0907e0ffe978e8d275a22c5c075c1e83">geo_clip_linear_geom</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="tpoint__geom__clip_8c_aa1af41adc7ec57bcf5ece64b4fb21de7.html#aa1af41adc7ec57bcf5ece64b4fb21de7">geo_clip_subject</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="tpoint__geom__clip_8c_a3d32ec974d83f5a47d5241de4bf6b3da.html#a3d32ec974d83f5a47d5241de4bf6b3da">geo_covers2d</a></td></tr>
@@ -181,7 +179,7 @@ $(function() {
 </div><div class="memdoc">
 
 <p>Return the SRID an index answers for, which is the one its own entries carry. </p>
-<p >A query box is admitted by <a class="el" href="group__meos__temporal__box__index_ga5aa659c83ca888f10910a85254c67b85.html#ga5aa659c83ca888f10910a85254c67b85" title="Search an RTree with a bounding box, collecting matching IDs into a MeosArray.">rtree_search</a> only where its SRID matches the tree's, so reading the SRID off the TREE is what keeps a query from disagreeing with the index it reads. A caller that is handed a tree it did not build cannot always know the value, and one that guesses wrong gets INT_MAX back rather than a count. An empty tree admits any query, so its SRID is immaterial </p>
+<p >A query box is admitted by <a class="el" href="group__meos__internal__box__index_ga5aa659c83ca888f10910a85254c67b85.html#ga5aa659c83ca888f10910a85254c67b85" title="Search an RTree with a bounding box, collecting matching IDs into a MeosArray.">rtree_search</a> only where its SRID matches the tree's, so reading the SRID off the TREE is what keeps a query from disagreeing with the index it reads. A caller that is handed a tree it did not build cannot always know the value, and one that guesses wrong gets INT_MAX back rather than a count. An empty tree admits any query, so its SRID is immaterial </p>
 
 </div>
 </div>
