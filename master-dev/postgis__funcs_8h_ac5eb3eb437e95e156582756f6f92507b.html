@@ -106,7 +106,7 @@ $(function() {
           <tr><td class="navtab"><a class="navtab" href="group__meos__internal__geo__base__rel_ga8755902f062bb46a6d815108ac201484.html#ga8755902f062bb46a6d815108ac201484">geom_dwithin3d_intl</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="group__meos__internal__geo__base__rel_ga88e107826fb48ae9d78295b5c4c96a47.html#ga88e107826fb48ae9d78295b5c4c96a47">geom_intersects3d_intl</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="postgis__funcs_8h_a66bd983f665ba8540c52105fa00a2d4b.html#a66bd983f665ba8540c52105fa00a2d4b">geom_lwgeom_pair</a></td></tr>
-          <tr><td class="navtab"><a class="navtab" href="postgis__funcs_8h_a00d2f245b158393380404855b38eb746.html#a00d2f245b158393380404855b38eb746">geom_motion3d_dwithin_periods</a></td></tr>
+          <tr><td class="navtab"><a class="navtab" href="postgis__funcs_8h_a12cf6ca6433f996143d428a352f4c52c.html#a12cf6ca6433f996143d428a352f4c52c">geom_motion3d_dwithin_periods</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="postgis__funcs_8h_a2ec54c0d02b48c8e71ebf834d7bdfeb7.html#a2ec54c0d02b48c8e71ebf834d7bdfeb7">geom_motion3d_free</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="postgis__funcs_8h_a8a8a70c7b11039587993796801d5fb9d.html#a8a8a70c7b11039587993796801d5fb9d">geom_motion3d_make</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="postgis__funcs_8h_a16db86f481e6411943882399278d29a6.html#a16db86f481e6411943882399278d29a6">geom_serialize</a></td></tr>
@@ -160,7 +160,7 @@ $(function() {
 </div><div class="memdoc">
 
 <p>Return -1, 0, or 1 depending on whether a (multi)point is completely outside, on the boundary, or completely inside a (multi)polygon. </p>
-<p >The function selects the polygon and the point out of the pair whatever order they arrive in, and always answers in the direction of the polygon: whether the polygon intersects, contains, or covers the point. That is the relationship asked for <code>INTERSECTS</code>, which is symmetric, in either order. For <code>CONTAINS</code> and <code>COVERS</code> the caller must place the polygon first, since the reverse direction is a different question </p><dl class="section note"><dt>Note</dt><dd>This function is based PostGIS function <code>pip_short_circuit</code> bypassing the cache </dd></dl>
+<p >The function selects the polygon and the point out of the pair whatever order they arrive in, and always answers in the direction of the polygon: whether the polygon intersects, contains, or covers the point. That is the relationship asked for <code>INTERSECTS</code>, which is symmetric, in either order. For <code>CONTAINS</code> and <code>COVERS</code> the caller must place the polygon first, since the reverse direction is a different question. A point on the boundary of several polygons and inside none is in the interior of their union or on its boundary, which the interiors of the two geometries tell, the polygons holding every point asked for </p><dl class="section note"><dt>Note</dt><dd>This function is based PostGIS function <code>pip_short_circuit</code> bypassing the cache </dd></dl>
 
 </div>
 </div>

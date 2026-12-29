@@ -79,6 +79,7 @@ $(function() {
    <td valign="top">
       <div class="navtab">
         <table>
+          <tr><td class="navtab"><a class="navtab" href="geo__buffer_8c_ad4787291774ef614a4e91cb692a70cf1.html#ad4787291774ef614a4e91cb692a70cf1">areal_add_weighted_edges</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="geo__buffer_8c_aadd9d5e6eb088ae5d1e39f585d97f237.html#aadd9d5e6eb088ae5d1e39f585d97f237">buffer_add_arc</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="geo__buffer_8c_aaae063d7b2eb901e38b2fed40c873400.html#aaae063d7b2eb901e38b2fed40c873400">buffer_add_bevel_join</a></td></tr>
           <tr><td class="navtab"><a class="navtab" href="geo__buffer_8c_abbda05b396666ed4577f252411bb8dde.html#abbda05b396666ed4577f252411bb8dde">buffer_add_intersection_point</a></td></tr>
@@ -442,11 +443,11 @@ $(function() {
 </div><div class="memdoc">
 
 <p>Return where a point stands with respect to a locator's geometry. </p>
-<p >0 interior, 1 boundary, 2 exterior &ndash; what <a class="el" href="geo__funcs_8h_a0f831ae49f464bdf64a8fb3536962827.html#a0f831ae49f464bdf64a8fb3536962827" title="Classify a point with respect to an areal geometry.">relate_point_in_area</a> answers, and what a geometry holding no edge answers for every point </p><dl class="params"><dt>Parameters</dt><dd>
+<p >0 interior, 1 boundary, 2 exterior &ndash; what <a class="el" href="geo__funcs_8h_aef10c27d769088f975a943c96da32cb4.html#aef10c27d769088f975a943c96da32cb4" title="Return where a point stands with respect to the area an edge array bounds, reading the edges each que...">relate_point_in_area_index</a> answers, and what a geometry holding no edge answers for every point </p><dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
     <tr><td class="paramdir">[in,out]</td><td class="paramname">loc</td><td>Locator, whose edges are read on the first call </td></tr>
     <tr><td class="paramdir">[in]</td><td class="paramname">x,y</td><td>Point to locate </td></tr>
-    <tr><td class="paramdir">[in]</td><td class="paramname">vertex</td><td>True if the point is an input vertex, which is on the boundary exactly where its coordinates say so, rather than a point the overlay constructs, which is on it within the rounding of its coordinates, the flag <a class="el" href="geo__funcs_8h_a0f831ae49f464bdf64a8fb3536962827.html#a0f831ae49f464bdf64a8fb3536962827" title="Classify a point with respect to an areal geometry.">relate_point_in_area</a> reads </td></tr>
+    <tr><td class="paramdir">[in]</td><td class="paramname">vertex</td><td>True if the point is an input vertex, which is on the boundary exactly where its coordinates say so, rather than a point the overlay constructs, which is on it within the rounding of its coordinates, the flag <a class="el" href="geo__funcs_8h_aef10c27d769088f975a943c96da32cb4.html#aef10c27d769088f975a943c96da32cb4" title="Return where a point stands with respect to the area an edge array bounds, reading the edges each que...">relate_point_in_area_index</a> reads </td></tr>
   </table>
   </dd>
 </dl>
