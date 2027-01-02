@@ -1,4 +1,4 @@
-<html><head><meta charset="UTF-8"><title>Temporal Poses and Pose Chains</title><link rel="stylesheet" type="text/css" href="docbook.css"><meta name="generator" content="DocBook XSL Stylesheets Vsnapshot"><link rel="home" href="index.html" title="MobilityDB 1.4 User's Manual"><link rel="up" href="ch13.html" title="Chapter 13. Temporal Poses and Pose Chains"><link rel="prev" href="ch13s03.html" title="Pose Chain Composition"><link rel="next" href="ch13s05.html" title="Validity of Temporal Poses and Pose Chains"></head><body bgcolor="white" text="black" link="#0000FF" vlink="#840084" alink="#0000FF"><div class="navheader"><table width="100%" summary="Navigation header"><tr><th colspan="3" align="center">Temporal Poses and Pose Chains</th></tr><tr><td width="20%" align="left"><a accesskey="p" href="ch13s03.html">Prev</a> </td><th width="60%" align="center">Chapter 13. Temporal Poses and Pose Chains</th><td width="20%" align="right"> <a accesskey="n" href="ch13s05.html">Next</a></td></tr></table><hr></div><div class="sect1"><div class="titlepage"><div><div><h2 class="title" style="clear: both"><a name="temp_poses"></a>Temporal Poses and Pose Chains</h2></div></div></div>
+<html><head><meta charset="UTF-8"><title>13.4. Temporal Poses and Pose Chains</title><link rel="stylesheet" type="text/css" href="docbook.css"><meta name="generator" content="DocBook XSL Stylesheets Vsnapshot"><link rel="home" href="index.html" title="MobilityDB 1.4 User's Manual"><link rel="up" href="ch13.html" title="Chapter 13. Temporal Poses and Pose Chains"><link rel="prev" href="ch13s03.html" title="13.3. Pose Chain Composition"><link rel="next" href="ch13s05.html" title="13.5. Validity of Temporal Poses and Pose Chains"></head><body bgcolor="white" text="black" link="#0000FF" vlink="#840084" alink="#0000FF"><div class="navheader"><table width="100%" summary="Navigation header"><tr><th colspan="3" align="center">13.4. Temporal Poses and Pose Chains</th></tr><tr><td width="20%" align="left"><a accesskey="p" href="ch13s03.html">Prev</a> </td><th width="60%" align="center">Chapter 13. Temporal Poses and Pose Chains</th><td width="20%" align="right"> <a accesskey="n" href="ch13s05.html">Next</a></td></tr></table><hr></div><div class="sect1"><div class="titlepage"><div><div><h2 class="title" style="clear: both"><a name="temp_poses"></a>13.4. Temporal Poses and Pose Chains</h2></div></div></div>
 		
 
 		<p>The temporal pose chain type <code class="varname">tposechain</code> represents the evolution in time of a chain of nested frames, that is, of an articulated object whose joints move with respect to one another. As all temporal types, it comes in three subtypes, namely, instant, sequence, and sequence set. Examples of <code class="varname">tposechain</code> values in these subtypes are given next.</p>
@@ -25,11 +25,12 @@ SELECT asEWKT(tpose(Sequence,5676) 'SRID=5676;
   [Pose(Point(1 1), 0.2)@2001-01-01, Pose(Point(1 1), 0.5)@2001-01-03]');
 -- SRID=5676;[Pose(POINT(1 1),0.2)@2001-01-01, Pose(POINT(1 1),0.5)@2001-01-03]
 SELECT tpose(Sequence) 'Pose(Point(1 1), 0.2)@2001-01-01';
--- ERROR: Temporal type (Instant) does not match column type (Sequence)
+/* ERROR:  Temporal subtype of the tpose value (Instant) does not match column subtype
+   (Sequence) */
 SELECT tpose(PointZ) 'Pose(Point(1 1), 0.2)@2001-01-01';
--- Column has Z dimension but the tpose value does not
+-- ERROR:  Column has Z dimension but the tpose value does not
 SELECT tpose(5676) 'Pose(Point(1 1), 0.2)@2001-01-01';
--- ERROR:  Temporal pose SRID (0) does not match column SRID (5676)
+-- ERROR:  SRID of the tpose value (0) does not match column SRID (5676)
 SELECT asEWKT(tposechain(Sequence,5676) 'SRID=5676;
   [PoseChain(Pose(Point(1 1), 0.2))@2001-01-01,
   PoseChain(Pose(Point(1 1), 0.5))@2001-01-03]');
@@ -39,9 +40,9 @@ SELECT asEWKT(tposechain(Sequence,5676) 'SRID=5676;
 
 		<p>Temporal pose values of sequence or sequence set subtype are converted into a normal form so that equivalent values have identical representations. For this, consecutive instant values are merged when possible. Three consecutive instant values can be merged into two if the linear functions defining the evolution of values are the same. Examples of transformation into a normal form are as follows.</p>
 		<pre class="programlisting">
-SELECT asText(tpose '[Pose(Point(1 1), 0.2)@2001-01-01, Pose(Point(2 2), 0.4)@2001-01-02,
-  Pose(Point(3 3), 0.6)@2001-01-03)');
--- [Pose(POINT(1 1),0.2)@2001-01-01, Pose(POINT(3 3),0.6)@2001-01-03)
+SELECT asText(tpose '[Pose(Point(1 1), 0.25)@2001-01-01, Pose(Point(2 2), 0.5)@2001-01-02,
+  Pose(Point(3 3), 0.75)@2001-01-03)');
+-- [Pose(POINT(1 1),0.25)@2001-01-01, Pose(POINT(3 3),0.75)@2001-01-03)
 SELECT asText(tpose '{[Pose(Point(1 1), 0.2)@2001-01-01, Pose(Point(2 2), 0.3)@2001-01-02,
   Pose(Point(2 2), 0.5)@2001-01-03),
   [Pose(Point(2 2), 0.5)@2001-01-03, Pose(Point(2 2), 0.7)@2001-01-04)}');
@@ -61,4 +62,4 @@ SELECT asText(tpose '[Pose(Point(0 0), 0)@2001-01-01 00:00:00,
 /* [Pose(POINT(0 0),0)@2001-01-01 00:00:00, Pose(POINT(0 0),2)@2001-01-01 00:00:02,
    Pose(POINT(0 0),-2.283185307179586)@2001-01-01 00:00:04] */
 </pre>
-	</div><div class="navfooter"><hr><table width="100%" summary="Navigation footer"><tr><td width="40%" align="left"><a accesskey="p" href="ch13s03.html">Prev</a> </td><td width="20%" align="center"><a accesskey="u" href="ch13.html">Up</a></td><td width="40%" align="right"> <a accesskey="n" href="ch13s05.html">Next</a></td></tr><tr><td width="40%" align="left" valign="top">Pose Chain Composition </td><td width="20%" align="center"><a accesskey="h" href="index.html">Home</a></td><td width="40%" align="right" valign="top"> Validity of Temporal Poses and Pose Chains</td></tr></table></div></body></html>
+	</div><div class="navfooter"><hr><table width="100%" summary="Navigation footer"><tr><td width="40%" align="left"><a accesskey="p" href="ch13s03.html">Prev</a> </td><td width="20%" align="center"><a accesskey="u" href="ch13.html">Up</a></td><td width="40%" align="right"> <a accesskey="n" href="ch13s05.html">Next</a></td></tr><tr><td width="40%" align="left" valign="top">13.3. Pose Chain Composition </td><td width="20%" align="center"><a accesskey="h" href="index.html">Home</a></td><td width="40%" align="right" valign="top"> 13.5. Validity of Temporal Poses and Pose Chains</td></tr></table></div></body></html>

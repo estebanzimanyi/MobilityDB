@@ -1,4 +1,4 @@
-<html><head><meta charset="UTF-8"><title>Capítulo 11. Puntos de red temporales</title><link rel="stylesheet" type="text/css" href="docbook.css"><meta name="generator" content="DocBook XSL Stylesheets Vsnapshot"><link rel="home" href="index.html" title="MobilityDB 1.4 Manual de usuario"><link rel="up" href="index.html" title="MobilityDB 1.4 Manual de usuario"><link rel="prev" href="ch10s03.html" title="Estadísticas y selectividad"><link rel="next" href="ch11s02.html" title="Puntos de red temporales"></head><body bgcolor="white" text="black" link="#0000FF" vlink="#840084" alink="#0000FF"><div class="navheader"><table width="100%" summary="Navigation header"><tr><th colspan="3" align="center">Capítulo 11. Puntos de red temporales</th></tr><tr><td width="20%" align="left"><a accesskey="p" href="ch10s03.html">Anterior</a> </td><th width="60%" align="center"> </th><td width="20%" align="right"> <a accesskey="n" href="ch11s02.html">Siguiente</a></td></tr></table><hr></div><div class="chapter"><div class="titlepage"><div><div><h1 class="title"><a name="temporal_network_points"></a>Capítulo 11. Puntos de red temporales</h1></div></div></div><div class="toc"><p><b>Tabla de contenidos</b></p><dl class="toc"><dt><span class="sect1"><a href="ch11.html#static_network_types">Tipos de red estáticos</a></span></dt><dd><dl><dt><span class="sect2"><a href="ch11.html#npoint_inout">Entrada y salida</a></span></dt><dt><span class="sect2"><a href="ch11.html#npoint_constructor_functions">Constructores</a></span></dt><dt><span class="sect2"><a href="ch11.html#npoint_conversion_functions">Conversión de tipos</a></span></dt><dt><span class="sect2"><a href="ch11.html#npoint_accessor_functions">Accesores</a></span></dt><dt><span class="sect2"><a href="ch11.html#npoint_transformation_functions">Transformaciones</a></span></dt><dt><span class="sect2"><a href="ch11.html#npoint_spatial_operations">Operaciones espaciales</a></span></dt><dt><span class="sect2"><a href="ch11.html#npoint_comparisons">Comparaciones</a></span></dt></dl></dd><dt><span class="sect1"><a href="ch11s02.html">Puntos de red temporales</a></span></dt><dt><span class="sect1"><a href="ch11s03.html">Validez de los puntos de red temporal</a></span></dt><dt><span class="sect1"><a href="ch11s04.html">Constructores</a></span></dt><dt><span class="sect1"><a href="ch11s05.html">Conversión de tipos</a></span></dt><dt><span class="sect1"><a href="ch11s06.html">Entrada y Salida MF-JSON</a></span></dt><dt><span class="sect1"><a href="ch11s07.html">Accessores</a></span></dt><dt><span class="sect1"><a href="ch11s08.html">Transformaciones</a></span></dt><dt><span class="sect1"><a href="ch11s09.html">Modificaciones</a></span></dt><dt><span class="sect1"><a href="ch11s10.html">Restricciones</a></span></dt><dt><span class="sect1"><a href="ch11s11.html">Operaciones espaciales</a></span></dt><dt><span class="sect1"><a href="ch11s12.html">Operaciones de cuadro delimitador</a></span></dt><dt><span class="sect1"><a href="ch11s13.html">Operaciones de distancia</a></span></dt><dt><span class="sect1"><a href="ch11s14.html">Relaciones siempre y alguna vez</a></span></dt><dt><span class="sect1"><a href="ch11s15.html">Relaciones espaciotemporales</a></span></dt><dt><span class="sect1"><a href="ch11s16.html">Comparaciones</a></span></dt><dt><span class="sect1"><a href="ch11s17.html">Agregacions</a></span></dt><dt><span class="sect1"><a href="ch11s18.html">Indexación</a></span></dt><dt><span class="sect1"><a href="ch11s19.html">Agregación</a></span></dt></dl></div>
+<html><head><meta charset="UTF-8"><title>Capítulo 11. Puntos de red temporales</title><link rel="stylesheet" type="text/css" href="docbook.css"><meta name="generator" content="DocBook XSL Stylesheets Vsnapshot"><link rel="home" href="index.html" title="MobilityDB 1.4 Manual de usuario"><link rel="up" href="index.html" title="MobilityDB 1.4 Manual de usuario"><link rel="prev" href="ch10s03.html" title="10.3. Estadísticas y selectividad"><link rel="next" href="ch11s02.html" title="11.2. Puntos de red temporales"></head><body bgcolor="white" text="black" link="#0000FF" vlink="#840084" alink="#0000FF"><div class="navheader"><table width="100%" summary="Navigation header"><tr><th colspan="3" align="center">Capítulo 11. Puntos de red temporales</th></tr><tr><td width="20%" align="left"><a accesskey="p" href="ch10s03.html">Anterior</a> </td><th width="60%" align="center"> </th><td width="20%" align="right"> <a accesskey="n" href="ch11s02.html">Siguiente</a></td></tr></table><hr></div><div class="chapter"><div class="titlepage"><div><div><h1 class="title"><a name="temporal_network_points"></a>Capítulo 11. Puntos de red temporales</h1></div></div></div><div class="toc"><p><b>Tabla de contenidos</b></p><dl class="toc"><dt><span class="sect1"><a href="ch11.html#static_network_types">11.1. Tipos de red estáticos</a></span></dt><dd><dl><dt><span class="sect2"><a href="ch11.html#npoint_inout">11.1.1. Entrada y salida</a></span></dt><dt><span class="sect2"><a href="ch11.html#npoint_constructor_functions">11.1.2. Constructores</a></span></dt><dt><span class="sect2"><a href="ch11.html#npoint_conversion_functions">11.1.3. Conversión de tipos</a></span></dt><dt><span class="sect2"><a href="ch11.html#npoint_accessor_functions">11.1.4. Accesores</a></span></dt><dt><span class="sect2"><a href="ch11.html#npoint_transformation_functions">11.1.5. Transformaciones</a></span></dt><dt><span class="sect2"><a href="ch11.html#npoint_spatial_operations">11.1.6. Operaciones espaciales</a></span></dt><dt><span class="sect2"><a href="ch11.html#npoint_comparisons">11.1.7. Comparaciones</a></span></dt></dl></dd><dt><span class="sect1"><a href="ch11s02.html">11.2. Puntos de red temporales</a></span></dt><dt><span class="sect1"><a href="ch11s03.html">11.3. Validez de los puntos de red temporal</a></span></dt><dt><span class="sect1"><a href="ch11s04.html">11.4. Constructores</a></span></dt><dt><span class="sect1"><a href="ch11s05.html">11.5. Conversión de tipos</a></span></dt><dt><span class="sect1"><a href="ch11s06.html">11.6. Entrada y Salida MF-JSON</a></span></dt><dt><span class="sect1"><a href="ch11s07.html">11.7. Accessores</a></span></dt><dt><span class="sect1"><a href="ch11s08.html">11.8. Transformaciones</a></span></dt><dt><span class="sect1"><a href="ch11s09.html">11.9. Modificaciones</a></span></dt><dt><span class="sect1"><a href="ch11s10.html">11.10. Restricciones</a></span></dt><dt><span class="sect1"><a href="ch11s11.html">11.11. Operaciones espaciales</a></span></dt><dt><span class="sect1"><a href="ch11s12.html">11.12. Operaciones de cuadro delimitador</a></span></dt><dt><span class="sect1"><a href="ch11s13.html">11.13. Operaciones de distancia</a></span></dt><dt><span class="sect1"><a href="ch11s14.html">11.14. Relaciones siempre y alguna vez</a></span></dt><dt><span class="sect1"><a href="ch11s15.html">11.15. Relaciones espaciotemporales</a></span></dt><dt><span class="sect1"><a href="ch11s16.html">11.16. Comparaciones</a></span></dt><dt><span class="sect1"><a href="ch11s17.html">11.17. Agregacions</a></span></dt><dt><span class="sect1"><a href="ch11s18.html">11.18. Indexación</a></span></dt><dt><span class="sect1"><a href="ch11s19.html">11.19. Agregación</a></span></dt></dl></div>
 	
 
 	<p>Los puntos temporales que hemos considerado hasta ahora representan el movimiento de objetos que pueden moverse libremente en el espacio ya que se supone que pueden cambiar su posición de un lugar a otro sin ninguna restricción de movimiento. Este es el caso de los animales y de los objetos voladores como aviones o drones. Sin embargo, en muchos casos, los objetos no se mueven libremente en el espacio sino dentro de redes integradas espacialmente, como rutas o ferrocarriles. En este caso, es necesario tener en cuenta de las redes integradas al describir los movimientos de estos objetos en movimiento. Los puntos de red temporales tienen en cuenta estos requisitos.</p>
@@ -14,12 +14,20 @@
 
 	<p>Los puntos de red temporales se basan en <a class="ulink" href="https://pgrouting.org/" target="_top">pgRouting</a>, una extensión de PostgreSQL para desarrollar aplicaciones de enrutamiento de red y realizar análisis de gráficos. Por lo tanto, los puntos de red temporal asumen que la red subyacente está definida en una tabla llamada <code class="varname">ways</code>, que tiene al menos tres columnas: <code class="varname">gid</code> que contiene el identificador de ruta único, <code class="varname">length</code> que contiene la longitud de la ruta y <code class="varname">the_geom</code> que contiene la geometría de la ruta.</p>
 
+	<p>Los ejemplos de este capítulo se ejecutan sobre la red del archivo <code class="varname">meos/examples/data/ways.csv</code> de las fuentes de MobilityDB, que contiene 101 rutas de SRID 5676. La red se carga como sigue:</p>
+	<pre class="programlisting">
+CREATE TABLE ways (
+  gid bigint PRIMARY KEY, the_geom geometry(LineString, 5676),
+  length float GENERATED ALWAYS AS (ST_Length(the_geom)) STORED);
+\copy ways(gid, the_geom) FROM 'meos/examples/data/ways.csv' CSV
+</pre>
+
 	<p>Hay dos tipos de red estáticos, <code class="varname">npoint</code> (abreviatura de <span class="emphasis"><em>network point</em></span>) y <code class="varname">nsegment</code> (abreviatura de <span class="emphasis"><em>network segment</em></span>), que representan, respectivamente, un punto y un segmento de una ruta. Un valor <code class="varname">npoint</code> se compone de un identificador de ruta y un número flotante en el rango [0,1] que determina una posición relativa de la ruta, donde 0 corresponde al comienzo de la ruta y 1 al final de la ruta. Un valor de <code class="varname">nsegment</code> se compone de un identificador de ruta y dos números flotantes en el rango [0,1] que determinan las posiciones relativas de inicio y finalización. Un valor de <code class="varname">nsegment</code> cuyas posiciones inicial y final son iguales corresponde a un valor de <code class="varname">npoint</code>.</p>
 
 	<p>El tipo <code class="varname">npoint</code> sirve como tipo base para definir el tipo punto de red temporal <code class="varname">tnpoint</code>. El tipo <code class="varname">tnpoint</code> tiene una funcionalidad similar al tipo de punto temporal <code class="varname">tgeompoint</code> con la excepción de que solo considera dos dimensiones. Por lo tanto, todas las funciones y operadores descritos anteriormente para el tipo <code class="varname">tgeompoint</code> también son aplicables para el tipo <code class="varname">tnpoint</code>. Además, hay funciones específicas definidas para el tipo <code class="varname">tnpoint</code>.</p>
 
 
-	<div class="sect1"><div class="titlepage"><div><div><h2 class="title" style="clear: both"><a name="static_network_types"></a>Tipos de red estáticos</h2></div></div></div>
+	<div class="sect1"><div class="titlepage"><div><div><h2 class="title" style="clear: both"><a name="static_network_types"></a>11.1. Tipos de red estáticos</h2></div></div></div>
 		
 
 		<p>Un valor <code class="varname">npoint</code> es un par de la forma <code class="varname">(rid, position)</code> donde <code class="varname">rid</code> es un valor <code class="varname">bigint</code> que representa un identificador de ruta y <code class="varname">position</code> es un valor <code class="varname">float</code> en el rango [0,1] que indica su posición relativa. Los valores 0 y 1 de <code class="varname">position</code> denotan, respectivamente, la posición inicial y final de la ruta. La distancia de la ruta entre un valor de <code class="varname">npoint</code> y la posición inicial de la ruta con el identificador <code class="varname">rid</code> se calcula multiplicando <code class="varname">position</code> por <code class="varname">length</code>, donde este último es la longitud de la ruta. Ejemplos de entrada de valores de puntos de red son los siguientes:</p>
@@ -39,7 +47,7 @@ SELECT nsegment 'Nsegment(76, 0.3, 0.5)';
 SELECT nsegment 'Nsegment(64, 0.5, 0.5)';
 SELECT nsegment 'Nsegment(64, 0.0, 1.0)';
 SELECT nsegment 'Nsegment(64, 1.0, 0.0)';
--- converted to nsegment 'Nsegment(64, 0.0, 1.0)';
+-- NSegment(64,0,1)
 </pre>
 		<p>Como se puede ver en el último ejemplo, los valores <code class="varname">startPosition</code> y <code class="varname">endPosition</code> se invertirán para asegurar que la condición <code class="varname">startPosition ≤ endPosition</code> siempre se satisface. La función de constructor para segmentos de red tiene un argumento para el identificador de ruta y dos argumentos opcionales para las posiciones inicial y final. Los ejemplos de valores de segmento de red definidos con la función constructora son los siguientes:</p>
 			<pre class="programlisting">
@@ -69,14 +77,14 @@ SELECT npoint 'Npoint(99999999, 1.0)';
 </pre>
 		<p>Damos a continuación las funciones y operadores para los tipos de redes estáticas.</p>
 
-		<div class="sect2"><div class="titlepage"><div><div><h3 class="title"><a name="npoint_inout"></a>Entrada y salida</h3></div></div></div>
+		<div class="sect2"><div class="titlepage"><div><div><h3 class="title"><a name="npoint_inout"></a>11.1.1. Entrada y salida</h3></div></div></div>
 			
 
 			<div class="itemizedlist"><ul class="itemizedlist" style="list-style-type: disc; "><li class="listitem"><a name="npoint_asText"></a>
-					<a class="indexterm" name="id8695"></a>
-					<a class="indexterm" name="id8698"></a>
+					<a class="indexterm" name="id8918"></a>
+					<a class="indexterm" name="id8921"></a>
 					<p>Devuelve la representación de texto conocido (WKT) o la representación extendida de texto conocido (EWKT)</p>
-					<pre class="programlisting">
+					<pre class="programlisting syntax">
 asText({npoint,npoint[]}) → {text,text[]}
 asText(nsegment) → text
 asEWKT({npoint,npoint[]}) → {text,text[]}
@@ -97,12 +105,12 @@ SELECT asEWKT(nsegment 'Nsegment(1,0.3,0.5)');
 -- SRID=5676;NSegment(1,0.3,0.5)
 </pre>
 				</li><li class="listitem"><a name="npoint_asBinary"></a>
-					<a class="indexterm" name="id8705"></a>
-					<a class="indexterm" name="id8708"></a>
-					<a class="indexterm" name="id8711"></a>
-					<a class="indexterm" name="id8714"></a>
+					<a class="indexterm" name="id8928"></a>
+					<a class="indexterm" name="id8931"></a>
+					<a class="indexterm" name="id8934"></a>
+					<a class="indexterm" name="id8937"></a>
 					<p>Devuelve la representación binaria conocida (WKB), la representación extendida binaria conocida (EWKB), la representación hexadecimal binaria conocida (HexWKB), o la representación hexadecimal extendida binaria conocida (HexEWKB)</p>
-					<pre class="programlisting">
+					<pre class="programlisting syntax">
 asBinary(npoint,endian text='') → bytea
 asEWKB(npoint,endian text='') → bytea
 asHexWKB(npoint,endian text='') → text
@@ -120,12 +128,12 @@ SELECT asHexEWKB(npoint 'SRID=5676;Npoint(1,0.5)');
 -- 013000412C1600000100000000000000000000000000E03F
 </pre>
 				</li><li class="listitem"><a name="npointFromText"></a>
-					<a class="indexterm" name="id8726"></a>
-					<a class="indexterm" name="id8729"></a>
-					<a class="indexterm" name="id8732"></a>
-					<a class="indexterm" name="id8735"></a>
+					<a class="indexterm" name="id8949"></a>
+					<a class="indexterm" name="id8952"></a>
+					<a class="indexterm" name="id8955"></a>
+					<a class="indexterm" name="id8958"></a>
 					<p>Entrada desde la representación de texto conocido (WKT) o desde la representación extendida de texto conocido (EWKT)</p>
-					<pre class="programlisting">
+					<pre class="programlisting syntax">
 npointFromText(text) → npoint
 npointFromEWKT(text) → npoint
 nsegmentFromText(text) → nsegment
@@ -145,12 +153,12 @@ SELECT asEWKT(nsegmentFromEWKT(text 'SRID=5676;Nsegment(1,0.3,0.5)'));
 -- SRID=5676;NSegment(1,0.3,0.5)
 </pre>
 				</li><li class="listitem"><a name="npointFromBinary"></a>
-					<a class="indexterm" name="id8743"></a>
-					<a class="indexterm" name="id8746"></a>
-					<a class="indexterm" name="id8749"></a>
-					<a class="indexterm" name="id8752"></a>
+					<a class="indexterm" name="id8966"></a>
+					<a class="indexterm" name="id8969"></a>
+					<a class="indexterm" name="id8972"></a>
+					<a class="indexterm" name="id8975"></a>
 					<p>Entrada desde la representación binaria conocida (WKB), desde la representación extendida binaria conocida (EWKB), desde la representación hexadecimal binaria conocida (HexWKB), o desde la representación hexadecimal extendida binaria conocida (HexEWKB)</p>
-					<pre class="programlisting">
+					<pre class="programlisting syntax">
 npointFromBinary(bytea) → npoint
 npointFromEWKB(bytea) → npoint
 npointFromHexWKB(text) → npoint
@@ -163,12 +171,12 @@ SELECT asEWKT(npointFromHexEWKB('013000412C1600000100000000000000000000000000E03
 -- SRID=5676;NPoint(1,0.5)
 </pre>
 				</li><li class="listitem"><a name="nsegment_asBinary"></a>
-					<a class="indexterm" name="id8759"></a>
-					<a class="indexterm" name="id8762"></a>
-					<a class="indexterm" name="id8765"></a>
-					<a class="indexterm" name="id8768"></a>
+					<a class="indexterm" name="id8982"></a>
+					<a class="indexterm" name="id8985"></a>
+					<a class="indexterm" name="id8988"></a>
+					<a class="indexterm" name="id8991"></a>
 					<p>Devuelve la representación binaria conocida (WKB), la representación extendida binaria conocida (EWKB), la representación hexadecimal binaria conocida (HexWKB), o la representación hexadecimal extendida binaria conocida (HexEWKB) de un segmento de red</p>
-					<pre class="programlisting">
+					<pre class="programlisting syntax">
 asBinary(nsegment,endian text='') → bytea
 asEWKB(nsegment,endian text='') → bytea
 asHexWKB(nsegment,endian text='') → text
@@ -186,12 +194,12 @@ SELECT asHexEWKB(nsegment 'NSegment(1,0.5,0.7)', 'XDR');
 -- 000032410000162C00000000000000013FE00000000000003FE6666666666666
 </pre>
 				</li><li class="listitem"><a name="nsegmentFromBinary"></a>
-					<a class="indexterm" name="id8780"></a>
-					<a class="indexterm" name="id8783"></a>
-					<a class="indexterm" name="id8786"></a>
-					<a class="indexterm" name="id8789"></a>
+					<a class="indexterm" name="id9003"></a>
+					<a class="indexterm" name="id9006"></a>
+					<a class="indexterm" name="id9009"></a>
+					<a class="indexterm" name="id9012"></a>
 					<p>Entrada de un segmento de red desde la representación binaria conocida (WKB), la representación extendida binaria conocida (EWKB), la representación hexadecimal binaria conocida (HexWKB), o la representación hexadecimal extendida binaria conocida (HexEWKB)</p>
-					<pre class="programlisting">
+					<pre class="programlisting syntax">
 nsegmentFromBinary(bytea) → nsegment
 nsegmentFromEWKB(bytea) → nsegment
 nsegmentFromHexWKB(text) → nsegment
@@ -207,14 +215,14 @@ SELECT nsegmentFromHexEWKB(asHexEWKB(nsegment 'NSegment(1,0.5,0.7)'));
 				</li></ul></div>
 		</div>
 
-		<div class="sect2"><div class="titlepage"><div><div><h3 class="title"><a name="npoint_constructor_functions"></a>Constructores</h3></div></div></div>
+		<div class="sect2"><div class="titlepage"><div><div><h3 class="title"><a name="npoint_constructor_functions"></a>11.1.2. Constructores</h3></div></div></div>
 			
 
 			<div class="itemizedlist"><ul class="itemizedlist" style="list-style-type: disc; "><li class="listitem"><a name="npoint"></a>
-					<a class="indexterm" name="id8800"></a>
-					<a class="indexterm" name="id8803"></a>
+					<a class="indexterm" name="id9023"></a>
+					<a class="indexterm" name="id9026"></a>
 					<p>Constructores de puntos o segmentos de red</p>
-					<pre class="programlisting">
+					<pre class="programlisting syntax">
 npoint(bigint,float) → npoint
 nsegment(bigint,float,float) → nsegment
 </pre>
@@ -225,13 +233,13 @@ SELECT nsegment(76, 0.3, 0.5);
 				</li></ul></div>
 		</div>
 
-		<div class="sect2"><div class="titlepage"><div><div><h3 class="title"><a name="npoint_conversion_functions"></a>Conversión de tipos</h3></div></div></div>
+		<div class="sect2"><div class="titlepage"><div><div><h3 class="title"><a name="npoint_conversion_functions"></a>11.1.3. Conversión de tipos</h3></div></div></div>
 			
 			<p>Los valores de los tipos <code class="varname">npoint</code> y <code class="varname">nsegment</code> se pueden convertir al tipo <code class="varname">geometry</code> utilizando un <code class="varname">CAST</code> explícito o utilizando la notación <code class="varname">::</code> como se muestra a continuación. De manera similar, los valores <code class="varname">geometry</code> del subtipo <code class="varname">point</code> o <code class="varname">linestring</code> (restringidos a dos puntos) se pueden convertir, respectivamente, a valores <code class="varname">npoint</code> y <code class="varname">nsegment</code>. Para ello, se debe encontrar la ruta sobre la que se encuentran los puntos dados, con la precisión del redondeo de un punto calculado sobre un segmento de la ruta, unas pocas unidades en la última posición de las coordenadas de ese segmento, de modo que un punto obtenido de un punto de red vuelve a él mientras que un punto fuera de la red no. Si no se encuentra dicha ruta, se devuelve un valor nulo. Un punto medido cerca de la red, como una posición GPS, se convierte con la función <code class="varname">npoint(geometry,float)</code>, cuyo segundo argumento es la distancia máxima entre el punto y la ruta: el resultado se sitúa sobre la ruta más cercana dentro de esa distancia, la de menor identificador entre rutas igualmente cercanas, y es nulo cuando ninguna ruta está dentro de esa distancia. Un índice espacial sobre la columna <code class="varname">the_geom</code> de la tabla <code class="varname">ways</code> sirve a esta búsqueda.</p>
 			<div class="itemizedlist"><ul class="itemizedlist" style="list-style-type: disc; "><li class="listitem"><a name="npoint_geometry"></a>
-					<a class="indexterm" name="id8827"></a>
+					<a class="indexterm" name="id9050"></a>
 					<p>Convierte entre un punto o un segmento de red y una geometría</p>
-					<pre class="programlisting">
+					<pre class="programlisting syntax">
 {npoint,nsegment}::{geometry,geography}
 geometry::{npoint,nsegment}
 npoint(geometry,float) → npoint
@@ -246,10 +254,9 @@ SELECT ST_AsText(nsegment(76, 0.33, 0.33)::geometry, 6);
 -- POINT(27.842471 43.855103)
 </pre>
 					<pre class="programlisting">
-SELECT round(geometry 'SRID=5676;Point(27.842471 43.855103)'::npoint, 6);
+SELECT round(npoint(76, 0.33)::geometry::npoint, 6);
 -- NPoint(76,0.33)
-SELECT round(geometry 'SRID=5676;LINESTRING(27.842471 43.855103,
-  45.316951 45.399688)'::nsegment, 6);
+SELECT round(nsegment(76, 0.33, 0.66)::geometry::nsegment, 6);
 -- NSegment(76,0.33,0.66)
 SELECT geometry 'SRID=5676;Point(28 44)'::npoint;
 -- NULL
@@ -259,32 +266,33 @@ SELECT round(npoint(geometry 'SRID=5676;Point(28 44)', 0.5), 6);
 -- NPoint(76,0.333192)
 </pre>
 				</li><li class="listitem"><a name="npoint_stbox"></a>
-					<a class="indexterm" name="id8838"></a>
+					<a class="indexterm" name="id9061"></a>
 					<p>Construye una caja espaciotemporal a partir de un punto de red y, opcionalmente, una marca de tiempo o un período</p>
-					<pre class="programlisting">
+					<pre class="programlisting syntax">
 stbox(npoint) → stbox
 stbox(npoint,{timestamptz,tstzspan}) → stbox
 </pre>
 					<pre class="programlisting">
 SELECT stbox(npoint 'NPoint(1,0.3)');
--- SRID=5676;STBOX X((62.786633,80.143556),(62.786633,80.143556))
+/* SRID=5676;STBOX X((62.7866330839742,80.14355619971415),
+   (62.7866330839742,80.14355619971415)) */
 SELECT stbox(npoint 'NPoint(1,0.3)', timestamptz '2001-01-01');
-/* SRID=5676;STBOX XT(((62.786633,80.143556),(62.786633,80.143556)),[2001-01-01,
-   2001-01-01]) */
+/* SRID=5676;STBOX XT(((62.7866330839742,80.14355619971415),
+   (62.7866330839742,80.14355619971415)),[2001-01-01, 2001-01-01]) */
 SELECT stbox(npoint 'NPoint(1,0.3)', tstzspan '[2001-01-01,2001-01-02]');
-/* SRID=5676;STBOX XT(((62.786633,80.143556),(62.786633,80.143556)),[2001-01-01,
-   2001-01-02]) */
+/* SRID=5676;STBOX XT(((62.7866330839742,80.14355619971415),
+   (62.7866330839742,80.14355619971415)),[2001-01-01, 2001-01-02]) */
 </pre>
 				</li></ul></div>
 		</div>
 
-		<div class="sect2"><div class="titlepage"><div><div><h3 class="title"><a name="npoint_accessor_functions"></a>Accesores</h3></div></div></div>
+		<div class="sect2"><div class="titlepage"><div><div><h3 class="title"><a name="npoint_accessor_functions"></a>11.1.4. Accesores</h3></div></div></div>
 			
 
 			<div class="itemizedlist"><ul class="itemizedlist" style="list-style-type: disc; "><li class="listitem"><a name="npoint_route"></a>
-					<a class="indexterm" name="id8848"></a>
+					<a class="indexterm" name="id9071"></a>
 					<p>Devuelve el identificador de ruta</p>
-					<pre class="programlisting">
+					<pre class="programlisting syntax">
 route({npoint,nsegment}) → bigint
 </pre>
 					<pre class="programlisting">
@@ -294,9 +302,9 @@ SELECT route(nsegment 'Nsegment(76, 0.3, 0.3)');
 -- 76
 </pre>
 				</li><li class="listitem"><a name="npoint_getPosition"></a>
-					<a class="indexterm" name="id8855"></a>
+					<a class="indexterm" name="id9078"></a>
 					<p>Devuelve la posición</p>
-					<pre class="programlisting">
+					<pre class="programlisting syntax">
 getPosition(npoint) → float
 </pre>
 					<pre class="programlisting">
@@ -304,10 +312,10 @@ SELECT getPosition(npoint 'Npoint(63, 0.3)');
 -- 0.3
 </pre>
 				</li><li class="listitem"><a name="npoint_startPosition"></a>
-					<a class="indexterm" name="id8862"></a>
-					<a class="indexterm" name="id8865"></a>
+					<a class="indexterm" name="id9085"></a>
+					<a class="indexterm" name="id9088"></a>
 					<p>Devuelve la posición inicial/final</p>
-					<pre class="programlisting">
+					<pre class="programlisting syntax">
 startPosition(nsegment) → float
 endPosition(nsegment) → float
 </pre>
@@ -320,12 +328,12 @@ SELECT endPosition(nsegment 'Nsegment(76, 0.3, 0.5)');
 				</li></ul></div>
 		</div>
 
-		<div class="sect2"><div class="titlepage"><div><div><h3 class="title"><a name="npoint_transformation_functions"></a>Transformaciones</h3></div></div></div>
+		<div class="sect2"><div class="titlepage"><div><div><h3 class="title"><a name="npoint_transformation_functions"></a>11.1.5. Transformaciones</h3></div></div></div>
 			
 			<div class="itemizedlist"><ul class="itemizedlist" style="list-style-type: disc; "><li class="listitem"><a name="npoint_round"></a>
-					<a class="indexterm" name="id8875"></a>
+					<a class="indexterm" name="id9098"></a>
 					<p>Redondea la(s) posición(es) del punto de red or el segmento de red en el número de posiciones decimales</p>
-					<pre class="programlisting">
+					<pre class="programlisting syntax">
 round({npoint,nsegment},integer=0) → {npoint,nsegment}
 </pre>
 					<pre class="programlisting">
@@ -337,13 +345,13 @@ SELECT round(nsegment(76, 0.123456789, 0.223456789), 6);
 				</li></ul></div>
 		</div>
 
-		<div class="sect2"><div class="titlepage"><div><div><h3 class="title"><a name="npoint_spatial_operations"></a>Operaciones espaciales</h3></div></div></div>
+		<div class="sect2"><div class="titlepage"><div><div><h3 class="title"><a name="npoint_spatial_operations"></a>11.1.6. Operaciones espaciales</h3></div></div></div>
 			
 
 			<div class="itemizedlist"><ul class="itemizedlist" style="list-style-type: disc; "><li class="listitem"><a name="npoint_srid"></a>
-					<a class="indexterm" name="id8885"></a>
+					<a class="indexterm" name="id9108"></a>
 					<p>Devuelve el identificador de referencia espacial</p>
-					<pre class="programlisting">
+					<pre class="programlisting syntax">
 SRID({npoint,nsegment}) → integer
 </pre>
 					<pre class="programlisting">
@@ -361,26 +369,26 @@ WITH inter(geom) AS (
   FROM ways t1, ways t2 WHERE t1.gid = 1 AND t2.gid = 2), fractions(f1, f2) AS (
   SELECT ST_LineLocatePoint(t1.the_geom, i.geom), ST_LineLocatePoint(t2.the_geom, i.geom)
   FROM ways t1, ways t2, inter i WHERE t1.gid = 1 AND t2.gid = 2)
-SELECT npoint(1, f1) = npoint(2, f2) FROM fractions;
--- false
-SELECT ST_DWithin(npoint(1, f1)::geometry, npoint(2, f2)::geometry, 1e-9) FROM fractions;
--- true
+SELECT npoint(1, f1) = npoint(2, f2),
+  ST_DWithin(npoint(1, f1)::geometry, npoint(2, f2)::geometry, 1e-9)
+FROM fractions;
+-- false | true
 </pre>
 		</div>
 
-		<div class="sect2"><div class="titlepage"><div><div><h3 class="title"><a name="npoint_comparisons"></a>Comparaciones</h3></div></div></div>
+		<div class="sect2"><div class="titlepage"><div><div><h3 class="title"><a name="npoint_comparisons"></a>11.1.7. Comparaciones</h3></div></div></div>
 			
 			<p>Los operadores de comparación (=, &lt; y así sucesivamente) para tipos de red estáticos requieren que los argumentos izquierdo y derecho sean del mismo tipo. Excepto la igualdad y la desigualdad, los otros operadores de comparación no son útiles en el mundo real pero permiten que los índices de árbol B se construyan en tipos de red estáticos.</p>
 
 			<div class="itemizedlist"><ul class="itemizedlist" style="list-style-type: disc; "><li class="listitem"><a name="npoint_eq"></a>
-					<a class="indexterm" name="id8901"></a>
-					<a class="indexterm" name="id8904"></a>
-					<a class="indexterm" name="id8907"></a>
-					<a class="indexterm" name="id8910"></a>
-					<a class="indexterm" name="id8913"></a>
-					<a class="indexterm" name="id8916"></a>
+					<a class="indexterm" name="id9124"></a>
+					<a class="indexterm" name="id9127"></a>
+					<a class="indexterm" name="id9130"></a>
+					<a class="indexterm" name="id9133"></a>
+					<a class="indexterm" name="id9136"></a>
+					<a class="indexterm" name="id9139"></a>
 					<p>Comparaciones tradicionales</p>
-					<pre class="programlisting">
+					<pre class="programlisting syntax">
 npoint {=, &lt;&gt;, &lt;, &gt;, &lt;=, &gt;=} npoint
 nsegment {=, &lt;&gt;, &lt;, &gt;, &lt;=, &gt;=} nsegment
 </pre>
@@ -439,4 +447,4 @@ SELECT npoint 'Npoint(1, 0.6)' &gt;= npoint 'Npoint(1, 0.5)';
 
 	
 
-</div><div class="navfooter"><hr><table width="100%" summary="Navigation footer"><tr><td width="40%" align="left"><a accesskey="p" href="ch10s03.html">Anterior</a> </td><td width="20%" align="center"> </td><td width="40%" align="right"> <a accesskey="n" href="ch11s02.html">Siguiente</a></td></tr><tr><td width="40%" align="left" valign="top">Estadísticas y selectividad </td><td width="20%" align="center"><a accesskey="h" href="index.html">Inicio</a></td><td width="40%" align="right" valign="top"> Puntos de red temporales</td></tr></table></div></body></html>
+</div><div class="navfooter"><hr><table width="100%" summary="Navigation footer"><tr><td width="40%" align="left"><a accesskey="p" href="ch10s03.html">Anterior</a> </td><td width="20%" align="center"> </td><td width="40%" align="right"> <a accesskey="n" href="ch11s02.html">Siguiente</a></td></tr><tr><td width="40%" align="left" valign="top">10.3. Estadísticas y selectividad </td><td width="20%" align="center"><a accesskey="h" href="index.html">Inicio</a></td><td width="40%" align="right" valign="top"> 11.2. Puntos de red temporales</td></tr></table></div></body></html>

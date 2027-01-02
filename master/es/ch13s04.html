@@ -1,4 +1,4 @@
-<html><head><meta charset="UTF-8"><title>Poses temporales y cadenas de poses temporales</title><link rel="stylesheet" type="text/css" href="docbook.css"><meta name="generator" content="DocBook XSL Stylesheets Vsnapshot"><link rel="home" href="index.html" title="MobilityDB 1.4 Manual de usuario"><link rel="up" href="ch13.html" title="Capítulo 13. Poses temporales y cadenas de poses"><link rel="prev" href="ch13s03.html" title="Composición de cadenas de poses"><link rel="next" href="ch13s05.html" title="Validez de las poses temporales y de las cadenas de poses"></head><body bgcolor="white" text="black" link="#0000FF" vlink="#840084" alink="#0000FF"><div class="navheader"><table width="100%" summary="Navigation header"><tr><th colspan="3" align="center">Poses temporales y cadenas de poses temporales</th></tr><tr><td width="20%" align="left"><a accesskey="p" href="ch13s03.html">Anterior</a> </td><th width="60%" align="center">Capítulo 13. Poses temporales y cadenas de poses</th><td width="20%" align="right"> <a accesskey="n" href="ch13s05.html">Siguiente</a></td></tr></table><hr></div><div class="sect1"><div class="titlepage"><div><div><h2 class="title" style="clear: both"><a name="temp_poses"></a>Poses temporales y cadenas de poses temporales</h2></div></div></div>
+<html><head><meta charset="UTF-8"><title>13.4. Poses temporales y cadenas de poses temporales</title><link rel="stylesheet" type="text/css" href="docbook.css"><meta name="generator" content="DocBook XSL Stylesheets Vsnapshot"><link rel="home" href="index.html" title="MobilityDB 1.4 Manual de usuario"><link rel="up" href="ch13.html" title="Capítulo 13. Poses temporales y cadenas de poses"><link rel="prev" href="ch13s03.html" title="13.3. Composición de cadenas de poses"><link rel="next" href="ch13s05.html" title="13.5. Validez de las poses temporales y de las cadenas de poses"></head><body bgcolor="white" text="black" link="#0000FF" vlink="#840084" alink="#0000FF"><div class="navheader"><table width="100%" summary="Navigation header"><tr><th colspan="3" align="center">13.4. Poses temporales y cadenas de poses temporales</th></tr><tr><td width="20%" align="left"><a accesskey="p" href="ch13s03.html">Anterior</a> </td><th width="60%" align="center">Capítulo 13. Poses temporales y cadenas de poses</th><td width="20%" align="right"> <a accesskey="n" href="ch13s05.html">Siguiente</a></td></tr></table><hr></div><div class="sect1"><div class="titlepage"><div><div><h2 class="title" style="clear: both"><a name="temp_poses"></a>13.4. Poses temporales y cadenas de poses temporales</h2></div></div></div>
 		
 
 		<p>El tipo de cadena de poses temporal <code class="varname">tposechain</code> representa la evolución en el tiempo de una cadena de marcos anidados, es decir, de un objeto articulado cuyas articulaciones se mueven unas respecto de otras. Como todos los tipos temporales, tiene tres subtipos, a saber, instante, secuencia y conjunto de secuencias. A continuación se dan ejemplos de valores <code class="varname">tposechain</code> en estos subtipos.</p>
@@ -25,11 +25,12 @@ SELECT asEWKT(tpose(Sequence,5676) 'SRID=5676;
   [Pose(Point(1 1), 0.2)@2001-01-01, Pose(Point(1 1), 0.5)@2001-01-03]');
 -- SRID=5676;[Pose(POINT(1 1),0.2)@2001-01-01, Pose(POINT(1 1),0.5)@2001-01-03]
 SELECT tpose(Sequence) 'Pose(Point(1 1), 0.2)@2001-01-01';
--- ERROR: Temporal type (Instant) does not match column type (Sequence)
+/* ERROR:  Temporal subtype of the tpose value (Instant) does not match column subtype
+   (Sequence) */
 SELECT tpose(PointZ) 'Pose(Point(1 1), 0.2)@2001-01-01';
--- Column has Z dimension but the tpose value does not
+-- ERROR:  Column has Z dimension but the tpose value does not
 SELECT tpose(5676) 'Pose(Point(1 1), 0.2)@2001-01-01';
--- ERROR:  Temporal pose SRID (0) does not match column SRID (5676)
+-- ERROR:  SRID of the tpose value (0) does not match column SRID (5676)
 SELECT asEWKT(tposechain(Sequence,5676) 'SRID=5676;
   [PoseChain(Pose(Point(1 1), 0.2))@2001-01-01,
   PoseChain(Pose(Point(1 1), 0.5))@2001-01-03]');
@@ -39,9 +40,9 @@ SELECT asEWKT(tposechain(Sequence,5676) 'SRID=5676;
 
 		<p>Los valores de pose temporal del subtipo de secuencia o conjunto de secuencias se convierten en una forma normal para que los valores equivalentes tengan representaciones idénticas. Para ello, los valores instantáneos consecutivos se fusionan cuando es posible. Tres valores instantáneos consecutivos se pueden fusionar en dos si las funciones lineales que definen la evolución de los valores son las mismas. Los ejemplos de transformación a una forma normal son los siguientes.</p>
 		<pre class="programlisting">
-SELECT asText(tpose '[Pose(Point(1 1), 0.2)@2001-01-01, Pose(Point(2 2), 0.4)@2001-01-02,
-  Pose(Point(3 3), 0.6)@2001-01-03)');
--- [Pose(POINT(1 1),0.2)@2001-01-01, Pose(POINT(3 3),0.6)@2001-01-03)
+SELECT asText(tpose '[Pose(Point(1 1), 0.25)@2001-01-01, Pose(Point(2 2), 0.5)@2001-01-02,
+  Pose(Point(3 3), 0.75)@2001-01-03)');
+-- [Pose(POINT(1 1),0.25)@2001-01-01, Pose(POINT(3 3),0.75)@2001-01-03)
 SELECT asText(tpose '{[Pose(Point(1 1), 0.2)@2001-01-01, Pose(Point(2 2), 0.3)@2001-01-02,
   Pose(Point(2 2), 0.5)@2001-01-03),
   [Pose(Point(2 2), 0.5)@2001-01-03, Pose(Point(2 2), 0.7)@2001-01-04)}');
@@ -61,4 +62,4 @@ SELECT asText(tpose '[Pose(Point(0 0), 0)@2001-01-01 00:00:00,
 /* [Pose(POINT(0 0),0)@2001-01-01 00:00:00, Pose(POINT(0 0),2)@2001-01-01 00:00:02,
    Pose(POINT(0 0),-2.283185307179586)@2001-01-01 00:00:04] */
 </pre>
-	</div><div class="navfooter"><hr><table width="100%" summary="Navigation footer"><tr><td width="40%" align="left"><a accesskey="p" href="ch13s03.html">Anterior</a> </td><td width="20%" align="center"><a accesskey="u" href="ch13.html">Subir</a></td><td width="40%" align="right"> <a accesskey="n" href="ch13s05.html">Siguiente</a></td></tr><tr><td width="40%" align="left" valign="top">Composición de cadenas de poses </td><td width="20%" align="center"><a accesskey="h" href="index.html">Inicio</a></td><td width="40%" align="right" valign="top"> Validez de las poses temporales y de las cadenas de poses</td></tr></table></div></body></html>
+	</div><div class="navfooter"><hr><table width="100%" summary="Navigation footer"><tr><td width="40%" align="left"><a accesskey="p" href="ch13s03.html">Anterior</a> </td><td width="20%" align="center"><a accesskey="u" href="ch13.html">Subir</a></td><td width="40%" align="right"> <a accesskey="n" href="ch13s05.html">Siguiente</a></td></tr><tr><td width="40%" align="left" valign="top">13.3. Composición de cadenas de poses </td><td width="20%" align="center"><a accesskey="h" href="index.html">Inicio</a></td><td width="40%" align="right" valign="top"> 13.5. Validez de las poses temporales y de las cadenas de poses</td></tr></table></div></body></html>

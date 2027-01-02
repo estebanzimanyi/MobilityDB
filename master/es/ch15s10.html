@@ -1,9 +1,9 @@
-<html><head><meta charset="UTF-8"><title>Operaciones JSON temporales</title><link rel="stylesheet" type="text/css" href="docbook.css"><meta name="generator" content="DocBook XSL Stylesheets Vsnapshot"><link rel="home" href="index.html" title="MobilityDB 1.4 Manual de usuario"><link rel="up" href="ch15.html" title="Capítulo 15. Tipos JSON en MobilityDB"><link rel="prev" href="ch15s09.html" title="Transformaciones"><link rel="next" href="ch15s11.html" title="Restricciones"></head><body bgcolor="white" text="black" link="#0000FF" vlink="#840084" alink="#0000FF"><div class="navheader"><table width="100%" summary="Navigation header"><tr><th colspan="3" align="center">Operaciones JSON temporales</th></tr><tr><td width="20%" align="left"><a accesskey="p" href="ch15s09.html">Anterior</a> </td><th width="60%" align="center">Capítulo 15. Tipos JSON en MobilityDB</th><td width="20%" align="right"> <a accesskey="n" href="ch15s11.html">Siguiente</a></td></tr></table><hr></div><div class="sect1"><div class="titlepage"><div><div><h2 class="title" style="clear: both"><a name="tjsonb_jsonb"></a>Operaciones JSON temporales</h2></div></div></div>
+<html><head><meta charset="UTF-8"><title>15.10. Operaciones JSON temporales</title><link rel="stylesheet" type="text/css" href="docbook.css"><meta name="generator" content="DocBook XSL Stylesheets Vsnapshot"><link rel="home" href="index.html" title="MobilityDB 1.4 Manual de usuario"><link rel="up" href="ch15.html" title="Capítulo 15. Tipos JSON en MobilityDB"><link rel="prev" href="ch15s09.html" title="15.9. Transformaciones"><link rel="next" href="ch15s11.html" title="15.11. Restricciones"></head><body bgcolor="white" text="black" link="#0000FF" vlink="#840084" alink="#0000FF"><div class="navheader"><table width="100%" summary="Navigation header"><tr><th colspan="3" align="center">15.10. Operaciones JSON temporales</th></tr><tr><td width="20%" align="left"><a accesskey="p" href="ch15s09.html">Anterior</a> </td><th width="60%" align="center">Capítulo 15. Tipos JSON en MobilityDB</th><td width="20%" align="right"> <a accesskey="n" href="ch15s11.html">Siguiente</a></td></tr></table><hr></div><div class="sect1"><div class="titlepage"><div><div><h2 class="title" style="clear: both"><a name="tjsonb_jsonb"></a>15.10. Operaciones JSON temporales</h2></div></div></div>
 		
 
 		<p>En esta sección, damos las versiones temporales de las funciones para los tipos <code class="varname">json</code> y <code class="varname">jsonb</code>. Remitimos a la <a class="ulink" href="https://www.postgresql.org/docs/current/functions-json.html" target="_top">documentación</a> de PostgreSQL para explicaciones detalladas de estas funciones. Hemos buscado mantener en la medida de lo posible la misma sintaxis para las versiones no temporales y temporales de estas funciones, como se ilustra en este <a class="ulink" href="https://github.com/MobilityDB/MobilityDB/wiki/Temporalizing-PostgreSQL-JSON-API" target="_top">documento</a>.</p>
 
-		<p>Como se indicó en <a class="xref" href="ch04s04.html" title="Temporalización de operaciones">“Temporalización de operaciones”</a>, una forma común de generalizar las operaciones tradicionales a los tipos temporales es aplicar la operación <span class="emphasis"><em>en cada instante</em></span>, lo que produce un valor temporal como resultado. Considere por ejemplo el operador <code class="varname">-&gt;</code> que extrae un campo de objeto JSON con la clave dada.
+		<p>Como se indicó en <a class="xref" href="ch04s04.html" title="4.4. Temporalización de operaciones">Sección 4.4</a>, una forma común de generalizar las operaciones tradicionales a los tipos temporales es aplicar la operación <span class="emphasis"><em>en cada instante</em></span>, lo que produce un valor temporal como resultado. Considere por ejemplo el operador <code class="varname">-&gt;</code> que extrae un campo de objeto JSON con la clave dada.
 			</p><pre class="programlisting">
 SELECT jsonb '{"unit": "km", "speed": 10}' -&gt; text 'speed';
 -- 10
@@ -23,13 +23,13 @@ SELECT tjsonb '{[{"unit": "km", "speed": 10}@2001-01-01,
 		<p>Al manipular colecciones JSON de estructura variable, puede ocurrir que un elemento esté definido en algunos de los documentos pero no en todos. PostgreSQL proporciona el modo lax para este propósito, donde el argumento <code class="varname">null_value_treatment</code> determina el comportamiento en el caso en que una función devuelve un valor NULL. El argumento puede tomar uno de los siguientes valores: <code class="varname">'raise_exception'</code>, <code class="varname">'use_json_null'</code>, <code class="varname">'delete_key'</code>, <code class="varname">'return_target'</code>, donde <code class="varname">'use_json_null'</code> es el valor por defecto. En PostgreSQL el modo lax se admite solo para operaciones de <span class="emphasis"><em>actualización</em></span> (no de <span class="emphasis"><em>consulta</em></span>) con la función <code class="varname">jsonb_set_lax</code>. En MobilityDB, hemos mantenido la misma semántica para la función correspondiente <code class="varname">tjsonbSetLax</code>, pero habilitamos un comportamiento similar para <span class="emphasis"><em>todas</em></span> las operaciones JSON temporales que pueden devolver un valor nulo, salvo que reemplazamos el valor <code class="varname">'return_target'</code> por <code class="varname">'return_null'</code>, ya que el primero no tiene sentido para operaciones temporales. Para operadores como <code class="varname">-&gt;</code>, se utiliza el valor por defecto <code class="varname">'use_json_null'</code> y no se puede cambiar, mientras que para las funciones correspondientes <code class="varname">tjsonObjectField</code> y <code class="varname">tjsonbObjectField</code>, el último argumento especifica el comportamiento en el caso en que la función devuelve NULL. Ilustramos este comportamiento para la función <code class="varname">tjsonObjectField</code> a continuación.</p>
 
 		<div class="itemizedlist"><ul class="itemizedlist" style="list-style-type: disc; "><li class="listitem"><a name="tjson_object_field"></a>
-				<a class="indexterm" name="id13719"></a>
-				<a class="indexterm" name="id13722"></a>
-				<a class="indexterm" name="id13725"></a>
-				<a class="indexterm" name="id13728"></a>
-				<a class="indexterm" name="id13731"></a>
+				<a class="indexterm" name="id13960"></a>
+				<a class="indexterm" name="id13963"></a>
+				<a class="indexterm" name="id13966"></a>
+				<a class="indexterm" name="id13969"></a>
+				<a class="indexterm" name="id13972"></a>
 				<p>Extrae un campo de objeto JSON temporal especificado por una clave</p>
-				<pre class="programlisting">
+				<pre class="programlisting syntax">
 {ttext,ttype} -&gt; text → {ttext,ttype}
 tjsonb -&gt;&gt; text → ttext
 tjsonObjectField(ttext,text,null_handle text='use_json_null') → ttext
@@ -42,7 +42,7 @@ SELECT ttext '{[{"unit": "km", "speed": 10}@2001-01-01,
 -- {["10"@2001-01-01, "20"@2001-01-02]}
 SELECT tjsonb '[{"position":"Point(1 1)", "speed":10}@2001-01-01,
   {"position":"Point(2 2)", "speed":20}@2001-01-03]' -&gt;&gt; text 'position';
--- {["Point(1 1)"@2001-01-01, "Point(2 2)"@2001-01-03]}
+-- ["Point(1 1)"@2001-01-01, "Point(2 2)"@2001-01-03]
 SELECT ttext '{[{"unit": "km", "speed": 10}@2001-01-01, {"unit": "km"}@2001-01-02,
   {"unit": "km", "speed": 10}@2001-01-03]}' -&gt; text 'speed';
 -- {["10"@2001-01-01, "null"@2001-01-02, "10"@2001-01-03]}
@@ -67,13 +67,13 @@ SELECT tjsonObjectField(ttext '{[{"unit": "km", "speed": 10}@2001-01-01,
 -- NULL
 </pre>
 			</li><li class="listitem"><a name="tjson_extract_path"></a>
-				<a class="indexterm" name="id13742"></a>
-				<a class="indexterm" name="id13745"></a>
-				<a class="indexterm" name="id13748"></a>
-				<a class="indexterm" name="id13751"></a>
-				<a class="indexterm" name="id13754"></a>
+				<a class="indexterm" name="id13983"></a>
+				<a class="indexterm" name="id13986"></a>
+				<a class="indexterm" name="id13989"></a>
+				<a class="indexterm" name="id13992"></a>
+				<a class="indexterm" name="id13995"></a>
 				<p>Extrae un campo de objeto JSON temporal especificado por una ruta</p>
-				<pre class="programlisting">
+				<pre class="programlisting syntax">
 {ttext,ttype} #&gt; text[] → {ttext,ttype}
 tjsonExtractPath(ttext,path text[],null_handle text='use_json_null') → ttext
 tjsonbExtractPath(tjsonb,path text[],null_handle text='use_json_null') → tjsonb
@@ -82,18 +82,18 @@ tjsonbExtractPathText(tjsonb,path text[],null_handle text='use_json_null') → t
 				<pre class="programlisting">
 SELECT ttext '[{"speed": {"unit": "km", "value": 10}}@2001-01-01,
   {"speed": {"unit": "km", "value": 20}}@2001-01-02]' #&gt; ARRAY[text 'speed', 'value'];
--- {["10"@2001-01-01, "20"@2001-01-02]}
+-- ["10"@2001-01-01, "20"@2001-01-02]
 SELECT tjsonb '[{"position":"Point(1 1)", "PoIs":["Grand Place", "La Bourse"]}@2001-01-01,
   {"position":"Point(2 2)",
   "PoIs":["Palais Royal", "Manneken Pis"]}@2001-01-03]' #&gt;&gt; ARRAY[text 'PoIs', '1'];
--- {["La Bourse"@2001-01-01, "Manneken Pis"@2001-01-03]}
+-- ["La Bourse"@2001-01-01, "Manneken Pis"@2001-01-03]
 </pre>
 			</li><li class="listitem"><a name="tjson_array_element"></a>
-				<a class="indexterm" name="id13761"></a>
-				<a class="indexterm" name="id13764"></a>
-				<a class="indexterm" name="id13767"></a>
+				<a class="indexterm" name="id14002"></a>
+				<a class="indexterm" name="id14005"></a>
+				<a class="indexterm" name="id14008"></a>
 				<p>Extrae un elemento de un arreglo JSON temporal</p>
-				<pre class="programlisting">
+				<pre class="programlisting syntax">
 tjsonArrayElement(ttext,integer,null_handle text='use_json_null') → ttext
 tjsonbArrayElement(tjsonb,integer,null_handle text='use_json_null') → tjsonb
 tjsonbArrayElementText(tjsonb,integer,null_handle text='use_json_null') → ttext
@@ -101,19 +101,19 @@ tjsonbArrayElementText(tjsonb,integer,null_handle text='use_json_null') → ttex
 				<pre class="programlisting">
 SELECT tjsonArrayElement(ttext '[["Grand Place", "La Bourse"]@2001-01-01,
   ["Palais Royal", "Manneken Pis"]@2001-01-02]', 0);
--- {["\"Grand Place\""@2001-01-01, "\"Palais Royal\""@2001-01-02]}
+-- ["\"Grand Place\""@2001-01-01, "\"Palais Royal\""@2001-01-02]
 SELECT tjsonbArrayElement(tjsonb '[["Grand Place", "La Bourse"]@2001-01-01,
   ["Palais Royal", "Manneken Pis"]@2001-01-02]', 1);
--- {["\"La Bourse\""@2001-01-01, "\"Manneken Pis\""@2001-01-02]}
+-- ["\"La Bourse\""@2001-01-01, "\"Manneken Pis\""@2001-01-02]
 </pre>
 			</li><li class="listitem"><a name="tjsonb_talphanum"></a>
-				<a class="indexterm" name="id13774"></a>
-				<a class="indexterm" name="id13777"></a>
-				<a class="indexterm" name="id13780"></a>
-				<a class="indexterm" name="id13783"></a>
-				<a class="indexterm" name="id13786"></a>
+				<a class="indexterm" name="id14015"></a>
+				<a class="indexterm" name="id14018"></a>
+				<a class="indexterm" name="id14021"></a>
+				<a class="indexterm" name="id14024"></a>
+				<a class="indexterm" name="id14027"></a>
 				<p>Extrae un valor alfanumérico temporal de un valor JSONB temporal dado por una clave</p>
-				<pre class="programlisting">
+				<pre class="programlisting syntax">
 tbool(tjsonb,text,null_handle text='raise_exception') → tbool
 tint(tjsonb,text,null_handle text='raise_exception') → tint
 tbigint(tjsonb,text,null_handle text='raise_exception') → tbigint
@@ -125,10 +125,10 @@ ttext(tjsonb,text,null_handle text='raise_exception') → ttext
 				<pre class="programlisting">
 SELECT tbool(tjsonb '[{"speed": 10, "lights": "on"}@2001-01-01,
   {"speed": 20, "lights": "on"}@2001-01-02]', 'lights');
--- {[t@2001-01-01, t@2001-01-02]}
+-- [t@2001-01-01, t@2001-01-02]
 SELECT tint(tjsonb '[{"speed": 10, "units": "km/h"}@2001-01-01,
   {"speed": 20, "units": "km/h"}@2001-01-02]', 'speed');
--- {[10@2001-01-01, 20@2001-01-02]}
+-- [10@2001-01-01, 20@2001-01-02]
 SELECT tbigint(tjsonb '[{"odometer": 9007199254740993}@2001-01-01,
   {"odometer": 9007199254740995.5}@2001-01-02]', 'odometer');
 -- [9007199254740993@2001-01-01, 9007199254740996@2001-01-02]
@@ -139,15 +139,15 @@ SELECT tfloat(tjsonb '{[{"speed": 10, "units": "km/h"}@2001-01-01,
 SELECT ttext(tjsonb '[{"road": "Bvd Gén. Jacques", "category": "primary"}@2001-01-01,
   {"road": "Bvd Gén. Jacques", "category": "primary"}@2001-01-02,
   {"road": "Bvd de la Cambre", "category": "residential"}@2001-01-03]', 'category');
--- {["primary"@2001-01-01, "residential"@2001-01-03]}
+-- ["primary"@2001-01-01, "residential"@2001-01-03]
 </pre>
 			</li><li class="listitem"><a name="tjsonb_tgeo"></a>
-				<a class="indexterm" name="id13801"></a>
-				<a class="indexterm" name="id13804"></a>
-				<a class="indexterm" name="id13807"></a>
-				<a class="indexterm" name="id13810"></a>
+				<a class="indexterm" name="id14042"></a>
+				<a class="indexterm" name="id14045"></a>
+				<a class="indexterm" name="id14048"></a>
+				<a class="indexterm" name="id14051"></a>
 				<p>Extrae un valor geo temporal de un valor JSONB temporal dado por una clave</p>
-				<pre class="programlisting">
+				<pre class="programlisting syntax">
 tgeompoint(tjsonb,text,interp text='linear',null_handle text='raise_exception') → tgeompoint
 tgeogpoint(tjsonb,text,interp text='linear',null_handle text='raise_exception') → tgeogpoint
 tgeometry(tjsonb,text,null_handle text='raise_exception') → tgeometry
@@ -157,18 +157,18 @@ tgeography(tjsonb,text,null_handle text='raise_exception') → tgeography
 				<pre class="programlisting">
 SELECT asText(tgeompoint(tjsonb '[{"vehicle": "bus", "pos": "Point(0 0)"}@2001-01-01,
   {"vehicle": "bus", "pos": "Point(2 2)"}@2001-01-03]', 'pos'));
--- {[POINT(0 0)@2001-01-01, POINT(2 2)@2001-01-03]}
+-- [POINT(0 0)@2001-01-01, POINT(2 2)@2001-01-03]
 SELECT asEWKT(tgeogpoint(tjsonb '[{"pos": "Point(4.35 50.85)"}@2001-01-01,
   {"pos": "Point(4.40 50.80)"}@2001-01-02]', 'pos'));
--- SRID=4326;{[POINT(4.35 50.85)@2001-01-01, POINT(4.4 50.8)@2001-01-02]}
+-- SRID=4326;[POINT(4.35 50.85)@2001-01-01, POINT(4.4 50.8)@2001-01-02]
 SELECT asText(tgeometry(tjsonb '[{"area": "Polygon((0 0,1 0,1 1,0 0))"}@2001-01-01,
   {"area": "Point(2 2)"}@2001-01-02]', 'area'));
--- {[POLYGON((0 0,1 0,1 1,0 0))@2001-01-01, POINT(2 2)@2001-01-02]}
+-- [POLYGON((0 0,1 0,1 1,0 0))@2001-01-01, POINT(2 2)@2001-01-02]
 </pre>
 			</li><li class="listitem"><a name="tjsonb_concat"></a>
-				<a class="indexterm" name="id13819"></a>
+				<a class="indexterm" name="id14060"></a>
 				<p>Concatenación JSONB temporal</p>
-				<pre class="programlisting">
+				<pre class="programlisting syntax">
 tjsonb || {base,ttype} → tjsonb
 </pre>
 				<pre class="programlisting">
@@ -182,9 +182,9 @@ SELECT tjsonb '{[{"speed":10}@2001-01-01, {"speed":20}@2001-01-03]}' ||
    \"Position\": \"Point(1 1)\"}"@2001-01-03]} */
 </pre>
 			</li><li class="listitem"><a name="tjsonb_delete"></a>
-				<a class="indexterm" name="id13826"></a>
+				<a class="indexterm" name="id14067"></a>
 				<p>Eliminación JSONB temporal</p>
-				<pre class="programlisting">
+				<pre class="programlisting syntax">
 tjsonb - {integer,text,text[]} → tjsonb
 tjsonb #- text[] → tjsonb
 </pre>
@@ -194,13 +194,13 @@ SELECT tjsonb '{[{"unit": "km", "speed": 10}@2001-01-01,
 -- {["{\"speed\": 10}"@2001-01-01, "{\"speed\": 20}"@2001-01-02]}
 SELECT tjsonb '[["Grand Place", "La Bourse"]@2001-01-01,
   ["Palais Royal", "Manneken Pis"]@2001-01-02]' - 1;
--- {["[\"Grand Place\"]"@2001-01-01, "[\"Palais Royal\"]"@2001-01-02]}
+-- ["[\"Grand Place\"]"@2001-01-01, "[\"Palais Royal\"]"@2001-01-02]
 SELECT tjsonb
   '[{"location":"Point(1 1)", "PoIs": ["Grand Place", "La Bourse"]}@2001-01-01,
   {"location":"Point(2 2)", "PoIs": ["Palais Royal", "Manneken Pis"]}@2001-01-02]'
   #- ARRAY[text 'PoIs', '1'];
-/* {["{\"PoIs\": [\"Grand Place\"], \"location\": \"Point(1 1)\"}"@2001-01-01,
-   "{\"PoIs\": [\"Palais Royal\"], \"location\": \"Point(2 2)\"}"@2001-01-02]} */
+/* ["{\"PoIs\": [\"Grand Place\"], \"location\": \"Point(1 1)\"}"@2001-01-01,
+   "{\"PoIs\": [\"Palais Royal\"], \"location\": \"Point(2 2)\"}"@2001-01-02] */
 </pre>
 				<p>Como se muestra a continuación, el resultado de una operación de eliminación puede ser un registro vacío o un arreglo vacío. Para eliminar estos valores, puede utilizarse la función <code class="varname">minusValues</code>.</p>
 				<pre class="programlisting">
@@ -209,7 +209,7 @@ SELECT tjsonb '{[{"unit": "km", "speed": 10, "light": true}@2001-01-01,
 -- {["{\"light\": true}"@2001-01-01, "{}"@2001-01-02]}
 SELECT tjsonb '[["Grand Place", "La Bourse"]@2001-01-01,
   ["Palais Royal"]@2001-01-02]' - 0;
--- {["[\"La Bourse\"]"@2001-01-01, "[]"@2001-01-02]}
+-- ["[\"La Bourse\"]"@2001-01-01, "[]"@2001-01-02]
 </pre>
 				<pre class="programlisting">
 SELECT minusValues(tjsonb '{[{"unit": "km", "speed": 10, "light": true}@2001-01-01,
@@ -221,9 +221,9 @@ SELECT minusValues(tjsonb '[["Grand Place", "La Bourse"]@2001-01-01,
 -- {["[\"La Bourse\"]"@2001-01-01, "[\"La Bourse\"]"@2001-01-02)}
 </pre>
 			</li><li class="listitem"><a name="tjsonb_exists"></a>
-				<a class="indexterm" name="id13837"></a>
+				<a class="indexterm" name="id14078"></a>
 				<p>Existencia JSONB temporal</p>
-				<pre class="programlisting">
+				<pre class="programlisting syntax">
 tjsonb ? jsonb → tbool
 tjsonb {?|, ?&amp;} jsonb[] → tbool
 </pre>
@@ -239,10 +239,10 @@ SELECT tjsonb '[{"speed": 10, "units": "km/h"}@2001-01-01,
 -- [t@2001-01-01, t@2001-01-02]
 </pre>
 			</li><li class="listitem"><a name="tjsonb_contains"></a>
-				<a class="indexterm" name="id13849"></a>
-				<a class="indexterm" name="id13852"></a>
+				<a class="indexterm" name="id14090"></a>
+				<a class="indexterm" name="id14093"></a>
 				<p>Contiene/contenido JSONB temporal</p>
-				<pre class="programlisting">
+				<pre class="programlisting syntax">
 {ttype,base} {@&gt;, &lt;@} {ttype,base} → tbool
 </pre>
 				<pre class="programlisting">
@@ -257,10 +257,10 @@ SELECT jsonb '{"geom": "Point(1 1)"}' &lt;@ tjsonb '{[{"geom": "Point(1 1)"}@200
 -- {[t@2001-01-01, t@2001-01-03], [f@2001-01-04, f@2001-01-05]}
 </pre>
 			</li><li class="listitem"><a name="tjsonb_set"></a>
-				<a class="indexterm" name="id13859"></a>
-				<a class="indexterm" name="id13862"></a>
+				<a class="indexterm" name="id14100"></a>
+				<a class="indexterm" name="id14103"></a>
 				<p>Asignación JSONB temporal</p>
-				<pre class="programlisting">
+				<pre class="programlisting syntax">
 tjsonbSet(tjsonb,path text[],val jsonb,create_missing boolean=true) → tjsonb
 tjsonbSetLax(tjsonb,path text[],val jsonb,create_missing boolean=true,
   handle_null text='use_json_null') → tjsonb
@@ -269,43 +269,44 @@ tjsonbSetLax(tjsonb,path text[],val jsonb,create_missing boolean=true,
 				<pre class="programlisting">
 SELECT tjsonbSet(tjsonb '[{"speed":10}@2001-01-01, {"speed":20}@2001-01-02]',
   ARRAY['units'], '"km/h"'::jsonb);
-/* {["{\"speed\": 10, \"units\": \"km/h\"}"@2001-01-01, "{\"speed\": 20, \"units\":
-   \"km/h\"}"@2001-01-02]} */
+/* ["{\"speed\": 10, \"units\": \"km/h\"}"@2001-01-01,
+   "{\"speed\": 20, \"units\": \"km/h\"}"@2001-01-02] */
 SELECT tjsonbSet(tjsonb '[{"speed":10}@2001-01-01, {"speed":20}@2001-01-02]',
   ARRAY['units'], '"km/h"'::jsonb, false);
--- {["{\"speed\": 10}"@2001-01-01, "{\"speed\": 20}"@2001-01-02]}
+-- ["{\"speed\": 10}"@2001-01-01, "{\"speed\": 20}"@2001-01-02]
 SELECT tjsonbSet(tjsonb '[{"speed": 10, "units": "km/h"}@2001-01-01,
   {"speed": 20, "units": "km/h"}@2001-01-02]', ARRAY['units'], '"mi/h"'::jsonb);
-/* {["{\"speed\": 10, \"units\": \"mi/h\"}"@2001-01-01, "{\"speed\": 20, \"units\":
-   \"mi/h\"}"@2001-01-02]} */
+/* ["{\"speed\": 10, \"units\": \"mi/h\"}"@2001-01-01,
+   "{\"speed\": 20, \"units\": \"mi/h\"}"@2001-01-02] */
 SELECT tjsonbSetLax(tjsonb '[{"speed": 10, "units": "km/h"}@2001-01-01,
   {"speed": 20}@2001-01-02]', ARRAY['units'], NULL, true, 'delete_key');
--- {["{\"speed\": 10}"@2001-01-01, "{\"speed\": 20}"@2001-01-02]}
+-- ["{\"speed\": 10}"@2001-01-01, "{\"speed\": 20}"@2001-01-02]
 </pre>
 			</li><li class="listitem"><a name="tjsonb_insert"></a>
-				<a class="indexterm" name="id13883"></a>
+				<a class="indexterm" name="id14124"></a>
 				<p>Inserción JSONB temporal</p>
-				<pre class="programlisting">
+				<pre class="programlisting syntax">
 tjsonbInsert(tjsonb,path text[],val jsonb,after boolean=false) → tjsonb
 </pre>
 				<p>Devuelve el valor <code class="varname">tjsonb</code> con <code class="varname">jsonb</code> insertado. Si el elemento especificado por la ruta es un elemento de arreglo, el nuevo valor se insertará antes de ese elemento si <code class="varname">after</code> es falso, o después en caso contrario. Si el elemento especificado por la ruta es un campo de objeto, el nuevo valor se insertará solo si el objeto no contiene ya esa clave. Todos los pasos anteriores de la ruta deben existir, o se devuelve el objetivo sin cambios. Como ocurre con los operadores orientados a rutas, los enteros negativos que aparecen en la ruta cuentan desde el final de los arreglos JSON. Si el último paso de la ruta es un índice de arreglo que está fuera de rango, el nuevo valor se añade al principio del arreglo si el índice es negativo, o al final del arreglo si es positivo.</p>
 				<pre class="programlisting">
 SELECT tjsonbInsert(tjsonb '[{"speed":10}@2001-01-01, {"speed":20}@2001-01-02]',
   ARRAY['units'], '"km/h"'::jsonb);
--- {["{\"speed\": 10}"@2001-01-01, "{\"speed\": 20}"@2001-01-02]}
+/* ["{\"speed\": 10, \"units\": \"km/h\"}"@2001-01-01,
+   "{\"speed\": 20, \"units\": \"km/h\"}"@2001-01-02] */
 SELECT tjsonbInsert(tjsonb '[{"speed":10}@2001-01-01, {"speed":20}@2001-01-02]',
   ARRAY['units'], '"km/h"'::jsonb, false);
--- {["{\"speed\": 10}"@2001-01-01, "{\"speed\": 20}"@2001-01-02]}
+/* ["{\"speed\": 10, \"units\": \"km/h\"}"@2001-01-01,
+   "{\"speed\": 20, \"units\": \"km/h\"}"@2001-01-02] */
 SELECT tjsonbInsert(tjsonb '[{"speed": 10, "units": "km/h"}@2001-01-01,
   {"speed": 20, "units": "km/h"}@2001-01-02]', ARRAY['units'], '"mi/h"'::jsonb);
-/* {["{\"speed\": 10, \"units\": \"mi/h\"}"@2001-01-01, "{\"speed\": 20, \"units\":
-   \"mi/h\"}"@2001-01-02]} */
+-- ERROR:  cannot replace existing key
 </pre>
 			</li><li class="listitem"><a name="tjson_strip_nulls"></a>
-				<a class="indexterm" name="id13894"></a>
-				<a class="indexterm" name="id13897"></a>
+				<a class="indexterm" name="id14135"></a>
+				<a class="indexterm" name="id14138"></a>
 				<p>Devuelve un valor JSON temporal sin nulos</p>
-				<pre class="programlisting">
+				<pre class="programlisting syntax">
 tjsonStripNulls(ttext,strip_in_arrays boolean=false) → ttext
 tjsonbStripNulls(tjsonb,strip_in_arrays boolean=false) → tjsonb
 </pre>
@@ -317,8 +318,8 @@ SELECT tjsonStripNulls(ttext '[{"speed": 10, "lights": null}@2001-01-01,
    Bourse\",null]}"@2001-01-02] */
 SELECT tjsonbStripNulls(tjsonb '[{"speed": 10, "lights": null}@2001-01-01,
   {"speed": 20, "PoIs": ["Grand Place", "La Bourse", null]}@2001-01-02]', true);
-/* {["{\"speed\": 10}"@2001-01-01, "{\"PoIs\": [\"Grand Place\", \"La Bourse\"],
-   \"speed\": 20}"@2001-01-02]} */
+/* ["{\"speed\": 10}"@2001-01-01, "{\"PoIs\": [\"Grand Place\", \"La Bourse\"],
+   \"speed\": 20}"@2001-01-02] */
 SELECT tjsonbStripNulls(tjsonb '{{"road": "Bvd Gén. Jacques",
   "category": "primary"}@2001-01-01,
   {"road": "Bvd de la Cambre", "category": "primary"}@2001-01-02,
@@ -341,11 +342,11 @@ SELECT minusValues(ttext '[{"speed": 10}@2001-01-01, null@2001-01-02,
 </pre>
 
 			</li><li class="listitem"><a name="tjsonb_path_exists"></a>
-				<a class="indexterm" name="id13908"></a>
-				<a class="indexterm" name="id13911"></a>
-				<a class="indexterm" name="id13914"></a>
+				<a class="indexterm" name="id14149"></a>
+				<a class="indexterm" name="id14152"></a>
+				<a class="indexterm" name="id14155"></a>
 				<p>¿Devuelve la ruta JSON algún elemento para el valor JSONB temporal especificado?</p>
-				<pre class="programlisting">
+				<pre class="programlisting syntax">
 tjsonb @? jsonpath → tbool
 tjsonbPathExists(tjsonb,vars jsonb='{}',silent boolean=false) → tbool
 tjsonbPathExistsTz(tjsonb,vars jsonb='{}',silent boolean=false) → tbool
@@ -368,11 +369,11 @@ SELECT tjsonbPathExistsTz(tjsonb '[{"speed":10, "cameraId": "25",
 -- [t@2001-01-01, f@2001-01-02]
 </pre>
 			</li><li class="listitem"><a name="tjsonb_path_match"></a>
-				<a class="indexterm" name="id13923"></a>
-				<a class="indexterm" name="id13926"></a>
-				<a class="indexterm" name="id13929"></a>
+				<a class="indexterm" name="id14164"></a>
+				<a class="indexterm" name="id14167"></a>
+				<a class="indexterm" name="id14170"></a>
 				<p>Devuelve el resultado de una comprobación de predicado de ruta JSON para un valor JSONB temporal</p>
-				<pre class="programlisting">
+				<pre class="programlisting syntax">
 tjsonb @@ jsonpath → tbool
 tjsonbPathMatch(tjsonb,vars jsonb='{}',silent boolean=false) → tbool
 tjsonbPathMatchTz(tjsonb,vars jsonb='{}',silent boolean=false) → tbool
@@ -395,10 +396,10 @@ SELECT tjsonbPathMatchTz(tjsonb '[{"speed":10, "cameraId": "25",
 -- [t@2001-01-01, f@2001-01-02]
 </pre>
 			</li><li class="listitem"><a name="tjsonb_path_query_array"></a>
-				<a class="indexterm" name="id13938"></a>
-				<a class="indexterm" name="id13941"></a>
+				<a class="indexterm" name="id14179"></a>
+				<a class="indexterm" name="id14182"></a>
 				<p>Devuelve todos los elementos devueltos por una ruta JSON de un valor JSONB temporal, como un arreglo JSON</p>
-				<pre class="programlisting">
+				<pre class="programlisting syntax">
 tjsonbPathQueryArray(tjsonb,vars jsonb='{}',silent boolean=false) → tjsonb
 tjsonbPathQueryArrayTz(tjsonb,vars jsonb='{}',silent boolean=false) → tjsonb
 </pre>
@@ -407,19 +408,19 @@ tjsonbPathQueryArrayTz(tjsonb,vars jsonb='{}',silent boolean=false) → tjsonb
 SELECT tjsonbPathQueryArray(tjsonb '[{"speed":10}@2001-01-01,
   {"speed": 20, "units": "km/h"}@2001-01-02]',
   '$ ? (@.speed &gt;= $min &amp;&amp; @.speed &lt;= $max)', '{"min":10, "max":30}');
--- {["[{\"speed\": 10}]"@2001-01-01, "[{\"speed\": 20, \"units\": \"km/h\"}]"@2001-01-02]}
+-- ["[{\"speed\": 10}]"@2001-01-01, "[{\"speed\": 20, \"units\": \"km/h\"}]"@2001-01-02]
 SELECT tjsonbPathQueryArrayTz(tjsonb '[{"cameraId":25,
   "inspections":["2001-01-03", "2001-01-06", "2001-01-09"]}@2001-01-01,
   {"cameraId":35, "inspections":["2001-01-04", "2001-01-07", "2001-01-10"]}@2001-01-02]',
   '$.inspections ? (@.timestamp_tz() &gt;= $min.timestamp_tz() &amp;&amp;
    @.timestamp_tz() &lt;= $max.timestamp_tz())', '{"min":"2001-01-05", "max":"2001-01-09"}');
--- {["[\"2001-01-06\", \"2001-01-09\"]"@2001-01-01, "[\"2001-01-07\"]"@2001-01-02]}
+-- ["[\"2001-01-06\", \"2001-01-09\"]"@2001-01-01, "[\"2001-01-07\"]"@2001-01-02]
 </pre>
 			</li><li class="listitem"><a name="tjsonb_path_query_first"></a>
-				<a class="indexterm" name="id13949"></a>
-				<a class="indexterm" name="id13952"></a>
+				<a class="indexterm" name="id14190"></a>
+				<a class="indexterm" name="id14193"></a>
 				<p>Devuelve el primer elemento devuelto por una ruta JSON de un valor JSONB temporal</p>
-				<pre class="programlisting">
+				<pre class="programlisting syntax">
 tjsonbPathQueryFirst(tjsonb,vars jsonb='{}',silent boolean=false) → tjsonb
 tjsonbPathQueryFirstTz(tjsonb,vars jsonb='{}',silent boolean=false) → tjsonb
 </pre>
@@ -428,13 +429,13 @@ tjsonbPathQueryFirstTz(tjsonb,vars jsonb='{}',silent boolean=false) → tjsonb
 SELECT tjsonbPathQueryFirst(tjsonb '[{"speed":10}@2001-01-01,
   {"speed": 20, "units": "km/h"}@2001-01-02]',
   '$.speed ? (@ &gt;= $min &amp;&amp; @ &lt;= $max)', '{"min":10, "max":30}');
--- {["10"@2001-01-01, "20"@2001-01-02]}
+-- ["10"@2001-01-01, "20"@2001-01-02]
 SELECT tjsonbPathQueryArrayTz(tjsonb
   '[{"cameraId":25, "inspections":["2001-01-03", "2001-01-06", "2001-01-09"]}@2001-01-01,
    {"cameraId":35, "inspections":["2001-01-04", "2001-01-07", "2001-01-10"]}@2001-01-02]',
   '$.inspections ? (@.datetime() &gt;= $min.datetime() &amp;&amp; @.datetime() &lt;= $max.datetime())',
   '{"min":"2001-01-05", "max":"2001-01-09"}');
--- {["[\"2001-01-06\", \"2001-01-09\"]"@2001-01-01, "[\"2001-01-07\"]"@2001-01-02]}
+-- ["[\"2001-01-06\", \"2001-01-09\"]"@2001-01-01, "[\"2001-01-07\"]"@2001-01-02]
 </pre>
 			</li></ul></div>
-	</div><div class="navfooter"><hr><table width="100%" summary="Navigation footer"><tr><td width="40%" align="left"><a accesskey="p" href="ch15s09.html">Anterior</a> </td><td width="20%" align="center"><a accesskey="u" href="ch15.html">Subir</a></td><td width="40%" align="right"> <a accesskey="n" href="ch15s11.html">Siguiente</a></td></tr><tr><td width="40%" align="left" valign="top">Transformaciones </td><td width="20%" align="center"><a accesskey="h" href="index.html">Inicio</a></td><td width="40%" align="right" valign="top"> Restricciones</td></tr></table></div></body></html>
+	</div><div class="navfooter"><hr><table width="100%" summary="Navigation footer"><tr><td width="40%" align="left"><a accesskey="p" href="ch15s09.html">Anterior</a> </td><td width="20%" align="center"><a accesskey="u" href="ch15.html">Subir</a></td><td width="40%" align="right"> <a accesskey="n" href="ch15s11.html">Siguiente</a></td></tr><tr><td width="40%" align="left" valign="top">15.9. Transformaciones </td><td width="20%" align="center"><a accesskey="h" href="index.html">Inicio</a></td><td width="40%" align="right" valign="top"> 15.11. Restricciones</td></tr></table></div></body></html>

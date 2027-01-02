@@ -1,6 +1,6 @@
-<html><head><meta charset="UTF-8"><title>Ever and Always Relationships</title><link rel="stylesheet" type="text/css" href="docbook.css"><meta name="generator" content="DocBook XSL Stylesheets Vsnapshot"><link rel="home" href="index.html" title="MobilityDB 1.4 User's Manual"><link rel="up" href="ch08.html" title="Chapter 8. Temporal Geometry Types (Part 2)"><link rel="prev" href="ch08s07.html" title="Planar and Geodetic Computations"><link rel="next" href="ch08s09.html" title="Spatiotemporal Relationships"></head><body bgcolor="white" text="black" link="#0000FF" vlink="#840084" alink="#0000FF"><div class="navheader"><table width="100%" summary="Navigation header"><tr><th colspan="3" align="center">Ever and Always Relationships</th></tr><tr><td width="20%" align="left"><a accesskey="p" href="ch08s07.html">Prev</a> </td><th width="60%" align="center">Chapter 8. Temporal Geometry Types (Part 2)</th><td width="20%" align="right"> <a accesskey="n" href="ch08s09.html">Next</a></td></tr></table><hr></div><div class="sect1"><div class="titlepage"><div><div><h2 class="title" style="clear: both"><a name="tgeo_everalways_rels"></a>Ever and Always Relationships</h2></div></div></div>
+<html><head><meta charset="UTF-8"><title>8.8. Ever and Always Relationships</title><link rel="stylesheet" type="text/css" href="docbook.css"><meta name="generator" content="DocBook XSL Stylesheets Vsnapshot"><link rel="home" href="index.html" title="MobilityDB 1.4 User's Manual"><link rel="up" href="ch08.html" title="Chapter 8. Temporal Geometry Types (Part 2)"><link rel="prev" href="ch08s07.html" title="8.7. Planar and Geodetic Computations"><link rel="next" href="ch08s09.html" title="8.9. Spatiotemporal Relationships"></head><body bgcolor="white" text="black" link="#0000FF" vlink="#840084" alink="#0000FF"><div class="navheader"><table width="100%" summary="Navigation header"><tr><th colspan="3" align="center">8.8. Ever and Always Relationships</th></tr><tr><td width="20%" align="left"><a accesskey="p" href="ch08s07.html">Prev</a> </td><th width="60%" align="center">Chapter 8. Temporal Geometry Types (Part 2)</th><td width="20%" align="right"> <a accesskey="n" href="ch08s09.html">Next</a></td></tr></table><hr></div><div class="sect1"><div class="titlepage"><div><div><h2 class="title" style="clear: both"><a name="tgeo_everalways_rels"></a>8.8. Ever and Always Relationships</h2></div></div></div>
 		
-		<p>Operands of different dimensions read the dimensions both of them have, see <a class="xref" href="ch08s03.html" title="Operands of Different Dimensions">the section called “Operands of Different Dimensions”</a>.</p>
+		<p>Operands of different dimensions read the dimensions both of them have, see <a class="xref" href="ch08s03.html" title="8.3. Operands of Different Dimensions">Section 8.3</a>.</p>
 		<p>Each relationship of this section has two forms. The scalar form compares two values, a geometry or a temporal geometry on each side, and returns whether the relationship holds at some instant (prefix <code class="varname">e</code>, ever) or at every instant (prefix <code class="varname">a</code>, always) of the time they share. The array form, whose name ends in <code class="varname">Pairs</code>, compares every element of an array of temporal geometries with every element of another and returns, one row per pair, the one-based indexes <code class="varname">i</code> and <code class="varname">j</code> of the pairs for which the scalar form returns true. A pair sharing no instant, for which the scalar form returns null, is not returned. The array form states in a single call the spatial join of two sets of moving objects, which the scalar form states by comparing every pair of their cross product: the spatiotemporal box of each element settles the pairs whose boxes alone decide the relationship, and the relationship is computed exactly on the others. The indexes are positions in the arrays, and an <code class="varname">array_agg</code> of the identifiers in the order of the array of values maps them back to the objects. The array form is defined for temporal points and temporal geometries, planar and geodetic, where the scalar form is, except touches, contains and covers, whose array forms take temporal geometries. In the array form of contains and covers, the element of the first array is the one that contains or covers the element of the second.</p>
 		<p>The following example returns, for each pair of ships, whether they ever come within a distance of 2 of each other, first with the scalar form on two of them, then with the array form on all of them, mapping the indexes back to the identifiers.</p>
 		<pre class="programlisting">
@@ -19,13 +19,13 @@ WHERE i &lt; j;
 -- A | C
 </pre>
 		<div class="itemizedlist"><ul class="itemizedlist" style="list-style-type: disc; "><li class="listitem"><a name="tgeo_eContains"></a>
-					<a class="indexterm" name="id7726"></a>
-					<a class="indexterm" name="id7729"></a>
-					<a class="indexterm" name="id7732"></a>
-					<a class="indexterm" name="id7735"></a>
+					<a class="indexterm" name="id7829"></a>
+					<a class="indexterm" name="id7832"></a>
+					<a class="indexterm" name="id7835"></a>
+					<a class="indexterm" name="id7838"></a>
 					<p>Ever or always contains <span class="inlinemediaobject"><img src="images/world.svg" width="13"></span>
 </p>
-					<pre class="programlisting">
+					<pre class="programlisting syntax">
 eContains({geometry,tgeom},{geometry,tgeom}) → boolean
 eContains(geography,tgeogpoint) → boolean
 aContains({geometry,tgeom},{geometry,tgeom}) → boolean
@@ -46,7 +46,7 @@ SELECT eContains(geometry 'Polygon((1 1,1 3,3 3,3 1,1 1))',
 -- false
 SELECT eContains(geometry 'Polygon((1 1,1 3,3 3,3 1,1 1))',
   tgeometry '[Linestring(1 1,4 4)@2001-01-01, Point(3 3)@2001-01-04]');
--- true
+-- false
 SELECT eContains(geography 'Polygon((0 0,10 0,10 10,0 10,0 0))',
   tgeogpoint '[Point(-5 5)@2001-01-01, Point(5 5)@2001-01-03]');
 -- true
@@ -75,13 +75,13 @@ SELECT i, j FROM aContainsPairs(
 -- 1 | 2
 </pre>
 				</li><li class="listitem"><a name="tgeo_eCovers"></a>
-					<a class="indexterm" name="id7753"></a>
-					<a class="indexterm" name="id7756"></a>
-					<a class="indexterm" name="id7759"></a>
-					<a class="indexterm" name="id7762"></a>
+					<a class="indexterm" name="id7856"></a>
+					<a class="indexterm" name="id7859"></a>
+					<a class="indexterm" name="id7862"></a>
+					<a class="indexterm" name="id7865"></a>
 					<p>Ever or always covers <span class="inlinemediaobject"><img src="images/world.svg" width="13"></span>
 </p>
-					<pre class="programlisting">
+					<pre class="programlisting syntax">
 eCovers({geometry,tgeom},{geometry,tgeom}) → boolean
 eCovers(geography,tgeogpoint) → boolean
 aCovers({geometry,tgeom},{geometry,tgeom}) → boolean
@@ -92,14 +92,14 @@ aCoversPairs(tgeometry[],tgeometry[]) → setof(i integer,j integer)
 					<p>This function returns true if the first argument covers the second at some instant (ever) or at every instant (always) of the time they share, reading the value each argument takes at that instant. A temporal point moves continuously, so a geometry covers it at every instant if it covers its trajectory. A polygonal geography covers a temporal geography point exactly on the degrees, its edges the shorter great-circle arcs between its vertices and its boundary covered whole. Please refer to the documentation of the <a class="ulink" href="https://postgis.net/docs/ST_Contains.html" target="_top">ST_Contains</a> and the <a class="ulink" href="https://postgis.net/docs/ST_Covers.html" target="_top">ST_Covers</a> function in PostGIS for detailed explanations about the difference between the two functions.</p>
 					<pre class="programlisting">
 SELECT eCovers(geometry 'Linestring(1 1,3 3)',
-  tgeompoint '[Point(4 2)@2001-01-01, Point(2 4)@2001-01-02]');
+  tgeompoint '[Point(4 2)@2001-01-01, Point(4 4)@2001-01-02]');
 -- false
 SELECT eCovers(geometry 'Linestring(1 1,3 3,1 1)',
   tgeompoint '[Point(4 2)@2001-01-01, Point(2 4)@2001-01-03]');
 -- true
 SELECT eCovers(geometry 'Polygon((1 1,1 3,3 3,3 1,1 1))',
   tgeompoint '[Point(0 1)@2001-01-01, Point(4 1)@2001-01-02]');
--- false
+-- true
 SELECT eCovers(geometry 'Polygon((1 1,1 3,3 3,3 1,1 1))',
   tgeometry '[Linestring(1 1,4 4)@2001-01-01, Point(3 3)@2001-01-04]');
 -- true
@@ -129,14 +129,14 @@ SELECT i, j FROM aCoversPairs(
 -- 1 | 1
 </pre>
 				</li><li class="listitem"><a name="tgeo_eDisjoint"></a>
-					<a class="indexterm" name="id7781"></a>
-					<a class="indexterm" name="id7784"></a>
-					<a class="indexterm" name="id7787"></a>
-					<a class="indexterm" name="id7790"></a>
+					<a class="indexterm" name="id7884"></a>
+					<a class="indexterm" name="id7887"></a>
+					<a class="indexterm" name="id7890"></a>
+					<a class="indexterm" name="id7893"></a>
 					<p>Is ever or always disjoint <span class="inlinemediaobject"><img src="images/cube.svg" width="13"></span>
  <span class="inlinemediaobject"><img src="images/world.svg" width="13"></span>
 </p>
-					<pre class="programlisting">
+					<pre class="programlisting syntax">
 eDisjoint({geo,tgeo},{geo,tgeo}) → boolean
 aDisjoint({geo,tgeo},{geo,tgeo}) → boolean
 eDisjointPairs(tgeo[],tgeo[]) → setof(i integer,j integer)
@@ -164,14 +164,14 @@ SELECT i, j FROM aDisjointPairs(
 -- 1 | 2
 </pre>
 				</li><li class="listitem"><a name="tgeo_eDwithin"></a>
-					<a class="indexterm" name="id7813"></a>
-					<a class="indexterm" name="id7816"></a>
-					<a class="indexterm" name="id7819"></a>
-					<a class="indexterm" name="id7822"></a>
+					<a class="indexterm" name="id7916"></a>
+					<a class="indexterm" name="id7919"></a>
+					<a class="indexterm" name="id7922"></a>
+					<a class="indexterm" name="id7925"></a>
 					<p>Is ever or always at distance within <span class="inlinemediaobject"><img src="images/cube.svg" width="13"></span>
  <span class="inlinemediaobject"><img src="images/world.svg" width="13"></span>
 </p>
-					<pre class="programlisting">
+					<pre class="programlisting syntax">
 eDwithin({geo,tgeo},{geo,tgeo},float) → boolean
 aDwithin({geometry,tgeom},{geometry,tgeom},float) → boolean
 eDwithin({geography,tgeog},{geography,tgeog},float,spheroid boolean=true) → boolean
@@ -182,7 +182,7 @@ eDwithinPairs(tgeog[],tgeog[],float,spheroid boolean=true) → setof(i integer,j
 aDwithinPairs(tgeog[],tgeog[],float,spheroid boolean=true) → setof(i integer,j integer)
 </pre>
 					<p>A temporal point with linear interpolation is read over continuous time: it is ever within the distance even where it is so between two microseconds only, and always within it only where it never leaves it, not even between two of them. An instant at an exclusive bound is not one of its instants.</p>
-					<p>For geographies, the computation is done on the WGS 84 spheroid by default. If the last argument is false, a faster spherical calculation is used. Geographies are supported as stated in <a class="xref" href="ch08s07.html" title="Planar and Geodetic Computations">the section called “Planar and Geodetic Computations”</a>.</p>
+					<p>For geographies, the computation is done on the WGS 84 spheroid by default. If the last argument is false, a faster spherical calculation is used. Geographies are supported as stated in <a class="xref" href="ch08s07.html" title="8.7. Planar and Geodetic Computations">Section 8.7</a>.</p>
 					<pre class="programlisting">
 SELECT eDwithin(geometry 'Point(1 1 1)',
   tgeompoint '[Point(0 0 0)@2001-01-01, Point(1 1 0)@2001-01-02]', 1);
@@ -217,14 +217,14 @@ SELECT count(*) FROM eDwithinPairs(
 -- 0
 </pre>
 				</li><li class="listitem"><a name="tgeo_eIntersects"></a>
-					<a class="indexterm" name="id7848"></a>
-					<a class="indexterm" name="id7851"></a>
-					<a class="indexterm" name="id7854"></a>
-					<a class="indexterm" name="id7857"></a>
+					<a class="indexterm" name="id7951"></a>
+					<a class="indexterm" name="id7954"></a>
+					<a class="indexterm" name="id7957"></a>
+					<a class="indexterm" name="id7960"></a>
 					<p>Ever or always intersects <span class="inlinemediaobject"><img src="images/cube.svg" width="13"></span>
  <span class="inlinemediaobject"><img src="images/world.svg" width="13"></span>
 </p>
-					<pre class="programlisting">
+					<pre class="programlisting syntax">
 eIntersects({geo,tgeo},{geo,tgeo}) → boolean
 aIntersects({geometry,tgeom},{geometry,tgeom}) → boolean
 eIntersectsPairs(tgeo[],tgeo[]) → setof(i integer,j integer)
@@ -237,7 +237,7 @@ SELECT eIntersects(geometry 'Polygon((0 0 0,0 1 0,1 1 0,1 0 0,0 0 0))',
 -- false
 SELECT eIntersects(geometry 'Polygon((0 0 0,0 1 1,1 1 1,1 0 0,0 0 0))',
   tgeompoint '[Point(0 0 1)@2001-01-01, Point(1 1 1)@2001-01-03)');
--- true
+-- false
 </pre>
 					<p>The array form returns the pairs that ever or always intersect. Two temporal points always intersect when they are equal at every instant they share.</p>
 					<pre class="programlisting">
@@ -256,13 +256,13 @@ SELECT i, j FROM aIntersectsPairs(
 -- 1 | 1
 </pre>
 				</li><li class="listitem"><a name="tgeo_eTouches"></a>
-					<a class="indexterm" name="id7882"></a>
-					<a class="indexterm" name="id7885"></a>
-					<a class="indexterm" name="id7888"></a>
-					<a class="indexterm" name="id7891"></a>
+					<a class="indexterm" name="id7985"></a>
+					<a class="indexterm" name="id7988"></a>
+					<a class="indexterm" name="id7991"></a>
+					<a class="indexterm" name="id7994"></a>
 					<p>Ever or always touches <span class="inlinemediaobject"><img src="images/world.svg" width="13"></span>
 </p>
-					<pre class="programlisting">
+					<pre class="programlisting syntax">
 eTouches({geometry,tgeom},{geometry,tgeom}) → boolean
 eTouches(geography,tgeogpoint) → boolean
 eTouches(tgeogpoint,geography) → boolean
@@ -304,4 +304,4 @@ SELECT i, j FROM aTouchesPairs(
 -- 1 | 1
 </pre>
 				</li></ul></div>
-	</div><div class="navfooter"><hr><table width="100%" summary="Navigation footer"><tr><td width="40%" align="left"><a accesskey="p" href="ch08s07.html">Prev</a> </td><td width="20%" align="center"><a accesskey="u" href="ch08.html">Up</a></td><td width="40%" align="right"> <a accesskey="n" href="ch08s09.html">Next</a></td></tr><tr><td width="40%" align="left" valign="top">Planar and Geodetic Computations </td><td width="20%" align="center"><a accesskey="h" href="index.html">Home</a></td><td width="40%" align="right" valign="top"> Spatiotemporal Relationships</td></tr></table></div></body></html>
+	</div><div class="navfooter"><hr><table width="100%" summary="Navigation footer"><tr><td width="40%" align="left"><a accesskey="p" href="ch08s07.html">Prev</a> </td><td width="20%" align="center"><a accesskey="u" href="ch08.html">Up</a></td><td width="40%" align="right"> <a accesskey="n" href="ch08s09.html">Next</a></td></tr><tr><td width="40%" align="left" valign="top">8.7. Planar and Geodetic Computations </td><td width="20%" align="center"><a accesskey="h" href="index.html">Home</a></td><td width="40%" align="right" valign="top"> 8.9. Spatiotemporal Relationships</td></tr></table></div></body></html>

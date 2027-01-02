@@ -1,6 +1,6 @@
-<html><head><meta charset="UTF-8"><title>Estadísticas y selectividad</title><link rel="stylesheet" type="text/css" href="docbook.css"><meta name="generator" content="DocBook XSL Stylesheets Vsnapshot"><link rel="home" href="index.html" title="MobilityDB 1.4 Manual de usuario"><link rel="up" href="ch10.html" title="Capítulo 10. Tipos temporales: Agregación e indexación"><link rel="prev" href="ch10s02.html" title="Indexación"><link rel="next" href="ch11.html" title="Capítulo 11. Puntos de red temporales"></head><body bgcolor="white" text="black" link="#0000FF" vlink="#840084" alink="#0000FF"><div class="navheader"><table width="100%" summary="Navigation header"><tr><th colspan="3" align="center">Estadísticas y selectividad</th></tr><tr><td width="20%" align="left"><a accesskey="p" href="ch10s02.html">Anterior</a> </td><th width="60%" align="center">Capítulo 10. Tipos temporales: Agregación e indexación</th><td width="20%" align="right"> <a accesskey="n" href="ch11.html">Siguiente</a></td></tr></table><hr></div><div class="sect1"><div class="titlepage"><div><div><h2 class="title" style="clear: both"><a name="ttype_statistics"></a>Estadísticas y selectividad</h2></div></div></div>
+<html><head><meta charset="UTF-8"><title>10.3. Estadísticas y selectividad</title><link rel="stylesheet" type="text/css" href="docbook.css"><meta name="generator" content="DocBook XSL Stylesheets Vsnapshot"><link rel="home" href="index.html" title="MobilityDB 1.4 Manual de usuario"><link rel="up" href="ch10.html" title="Capítulo 10. Tipos temporales: Agregación e indexación"><link rel="prev" href="ch10s02.html" title="10.2. Indexación"><link rel="next" href="ch11.html" title="Capítulo 11. Puntos de red temporales"></head><body bgcolor="white" text="black" link="#0000FF" vlink="#840084" alink="#0000FF"><div class="navheader"><table width="100%" summary="Navigation header"><tr><th colspan="3" align="center">10.3. Estadísticas y selectividad</th></tr><tr><td width="20%" align="left"><a accesskey="p" href="ch10s02.html">Anterior</a> </td><th width="60%" align="center">Capítulo 10. Tipos temporales: Agregación e indexación</th><td width="20%" align="right"> <a accesskey="n" href="ch11.html">Siguiente</a></td></tr></table><hr></div><div class="sect1"><div class="titlepage"><div><div><h2 class="title" style="clear: both"><a name="ttype_statistics"></a>10.3. Estadísticas y selectividad</h2></div></div></div>
 		
-		<div class="sect2"><div class="titlepage"><div><div><h3 class="title"><a name="id792"></a>Colecta de estadísticas</h3></div></div></div>
+		<div class="sect2"><div class="titlepage"><div><div><h3 class="title"><a name="id792"></a>10.3.1. Colecta de estadísticas</h3></div></div></div>
 			
 			<p>El planificador de PostgreSQL se basa en información estadística sobre el contenido de las tablas para generar el plan de ejecución más eficiente para las consultas. Estas estadísticas incluyen una lista de algunos de los valores más comunes en cada columna y un histograma que muestra la distribución aproximada de datos en cada columna. Para tablas grandes, se toma una muestra aleatoria del contenido de la tabla, en lugar de examinar cada fila. Esto permite analizar tablas grandes en poco tiempo. La información estadística es recopilada por el comando <code class="varname">ANALYZE</code> y es almacenada en la tabla de catálogo <code class="varname">pg_statistic</code>. Dado que diferentes tipos de estadísticas pueden ser apropiados para diferentes tipos de datos, la tabla sólo almacena estadísticas muy generales (como el número de valores nulos) en columnas dedicadas. Todo lo demás se almacena en cinco “slots”, que son pares de columnas de matriz que almacenan las estadísticas de una columna de un tipo arbitrario.</p>
 
@@ -69,7 +69,7 @@
 			</p>
 		</div>
 
-		<div class="sect2"><div class="titlepage"><div><div><h3 class="title"><a name="id793"></a>Estimación de la selectividad</h3></div></div></div>
+		<div class="sect2"><div class="titlepage"><div><div><h3 class="title"><a name="id793"></a>10.3.2. Estimación de la selectividad</h3></div></div></div>
 			
 
 			<p>Los operadores booleanos en PostgreSQL se pueden asociar con dos funciones de selectividad, que calculan la probabilidad de que un valor de un tipo dado coincida con un criterio dado. Estas funciones de selectividad se basan en las estadísticas recopiladas. Hay dos tipos de funciones de selectividad. Las funciones de selectividad de <span class="emphasis"><em>restricción</em></span> intentan estimar el porcentaje de filas en una tabla que satisfacen una condición en la cláusula <code class="varname">WHERE</code> de la forma <code class="varname">column OP constant</code>. Por otro lado, las funciones de selectividad de <span class="emphasis"><em>unión</em></span> intentan estimar el porcentaje de filas en una tabla que satisfacen una condición en la cláusula <code class="varname">WHERE</code> de la forma <code class="varname">table1.column1 OP table2.column2</code>.</p>
@@ -77,5 +77,145 @@
 			<p>MobilityDB define 23 clases de operadores booleanos (como<code class="varname">=</code>, <code class="varname">&lt;</code>, <code class="varname">&amp;&amp;</code>, <code class="varname">&lt;&lt;</code>, etc.), cada uno de los cuales puede tener como argumentos izquierdo o derecho un tipo PostgreSQL (como <code class="varname">integer</code>, <code class="varname">timestamptz</code>, etc.) o un tipo MobilityDB (como <code class="varname">tstzspan</code>, <code class="varname">tint</code>, etc.). Como consecuencia, existe un número muy elevado de operadores con diferentes argumentos a considerar para las funciones de selectividad. El enfoque adoptado fue agrupar estas combinaciones en clases correspondientes a las dimensiones de valor o de tiempo. Las clases corresponden al tipo de estadísticas recopiladas como se explica en la sección anterior.</p>
 
 			<p>MobilityDB estima la selectividad de restricción y de combinación para tipos de tiempo, de rango y temporales.</p>
+
+			<p>MobilityDB también proporciona al planificador el número de filas que devuelve la función <a class="link" href="ch04s11.html#ttype_occurrences"><code class="varname">occurrences</code></a>. El número es exacto cuando todos los argumentos de la función son constantes. Cuando los orígenes se leen de una columna y el período es constante, el número se estima a partir de las estadísticas de las columnas de los orígenes y de los valores temporales. En los demás casos, el planificador utiliza su número de filas por defecto. El número de filas influye en el plan de una consulta, por ejemplo, en el orden de sus combinaciones, pero nunca en su resultado.</p>
 		</div>
-	</div><div class="navfooter"><hr><table width="100%" summary="Navigation footer"><tr><td width="40%" align="left"><a accesskey="p" href="ch10s02.html">Anterior</a> </td><td width="20%" align="center"><a accesskey="u" href="ch10.html">Subir</a></td><td width="40%" align="right"> <a accesskey="n" href="ch11.html">Siguiente</a></td></tr><tr><td width="40%" align="left" valign="top">Indexación </td><td width="20%" align="center"><a accesskey="h" href="index.html">Inicio</a></td><td width="40%" align="right" valign="top"> Capítulo 11. Puntos de red temporales</td></tr></table></div></body></html>
+
+		<div class="sect2"><div class="titlepage"><div><div><h3 class="title"><a name="query_statistics"></a>10.3.3. Estadísticas de una consulta</h3></div></div></div>
+			
+
+			<p>Las estadísticas descritas arriba también están disponibles para el usuario, para los valores de una columna o de cualquier consulta. Un agregado las calcula, y hay funciones que las leen y estiman a partir de ellas cuántos valores conserva un operador. Son útiles cuando el planificador no tiene estadísticas, por ejemplo, para elegir el orden de las combinaciones de una aplicación.</p>
+
+			<p>Las estadísticas son un <code class="varname">bytea</code>, cuyos bytes son los mismos en todas las máquinas. Una función genera un error cuando no son de su clase: por ejemplo, <code class="varname">spanStatsLengths</code> no lee las estadísticas que calcula <code class="varname">temporalStats</code>. Un operador se indica por su nombre, como <code class="varname">'&amp;&amp;'</code>. Una fracción está entre 0 y 1, y multiplicada por el número de valores que no son nulos da el número de filas.</p>
+
+			<div class="itemizedlist"><ul class="itemizedlist" style="list-style-type: disc; "><li class="listitem"><a name="stats_agg"></a>
+					<a class="indexterm" name="id8715"></a>
+					<a class="indexterm" name="id8718"></a>
+					<a class="indexterm" name="id8721"></a>
+					<a class="indexterm" name="id8724"></a>
+					<p>Calcula las estadísticas de los rangos, de los valores temporales, de los valores espaciotemporales o de las geometrías o geografías</p>
+					<pre class="programlisting syntax">
+spanStats(spans,bins integer=100) → bytea
+temporalStats(ttype,bins integer=100) → bytea
+tspatialStats(tspatial,bins integer=100) → bytea
+geoStats(geo,bins integer=100) → bytea
+</pre>
+					<p>El último argumento es el número máximo de intervalos de un histograma. Los valores nulos no se cuentan, y el resultado es nulo cuando no hay ningún valor. <code class="varname">temporalStats</code> calcula las estadísticas del tiempo y, para los números temporales, las del valor; <code class="varname">tspatialStats</code> las del espacio de un valor espaciotemporal, cuyo tiempo calcula <code class="varname">temporalStats</code>.</p>
+					<pre class="programlisting">
+WITH periods(p) AS (
+  SELECT span(t, t + interval '1 day')
+  FROM generate_series(timestamptz '2001-01-01', '2001-12-31', '1 day') t )
+SELECT round(spanStatsSel(spanStats(p), '&amp;&amp;',
+    tstzspan '[2001-02-01, 2001-03-01]')::numeric, 3) AS estimate,
+  round(avg((p &amp;&amp; tstzspan '[2001-02-01, 2001-03-01]')::int), 3) AS fraction
+FROM periods;
+-- 0.080 | 0.079
+</pre>
+				</li><li class="listitem"><a name="stats_sel"></a>
+					<a class="indexterm" name="id8735"></a>
+					<a class="indexterm" name="id8738"></a>
+					<a class="indexterm" name="id8741"></a>
+					<a class="indexterm" name="id8744"></a>
+					<p>Devuelve la fracción de los valores que satisfacen un operador con una constante</p>
+					<pre class="programlisting syntax">
+spanStatsSel(stats bytea,operator text,span) → float
+temporalStatsSel(stats bytea,operator text,tbox) → float
+tspatialStatsSel(space bytea,time bytea,operator text,stbox) → float
+geoStatsSel(stats bytea,operator text,stbox) → float
+</pre>
+					<pre class="programlisting">
+WITH points(temp) AS (
+  SELECT tgeompoint(ST_Point(x, y), timestamptz '2001-01-01' + x * interval '1 day')
+  FROM generate_series(1, 30) x, generate_series(1, 30) y ),
+  stats(space, time) AS (SELECT tspatialStats(temp), temporalStats(temp) FROM points)
+SELECT round(tspatialStatsSel(space, time, '&amp;&amp;',
+  stbox 'STBOX X((1,1),(15,15))')::numeric, 2) AS estimate
+FROM stats;
+-- 0.23
+</pre>
+				</li><li class="listitem"><a name="stats_joinsel"></a>
+					<a class="indexterm" name="id8751"></a>
+					<a class="indexterm" name="id8754"></a>
+					<a class="indexterm" name="id8757"></a>
+					<a class="indexterm" name="id8760"></a>
+					<p>Devuelve la fracción de los pares de valores de dos columnas que satisfacen un operador</p>
+					<pre class="programlisting syntax">
+spanStatsJoinsel(stats1 bytea,operator text,stats2 bytea) → float
+temporalStatsJoinsel(stats1 bytea,operator text,stats2 bytea) → float
+tspatialStatsJoinsel(space1 bytea,time1 bytea,operator text,space2 bytea,
+  time2 bytea) → float
+geoStatsJoinsel(stats1 bytea,operator text,stats2 bytea) → float
+</pre>
+					<pre class="programlisting">
+SELECT temporalStatsJoinsel(a.s, '&amp;&amp;', b.s)
+FROM (SELECT temporalStats(temp) FROM tbl_tfloat1) a(s),
+  (SELECT temporalStats(temp) FROM tbl_tfloat2) b(s);
+</pre>
+				</li><li class="listitem"><a name="span_stats_bounds"></a>
+					<a class="indexterm" name="id8767"></a>
+					<a class="indexterm" name="id8770"></a>
+					<a class="indexterm" name="id8773"></a>
+					<a class="indexterm" name="id8776"></a>
+					<a class="indexterm" name="id8779"></a>
+					<a class="indexterm" name="id8782"></a>
+					<p>Devuelve el histograma de los límites o el histograma de las longitudes de las estadísticas de rangos</p>
+					<pre class="programlisting syntax">
+intspanStatsBounds(stats bytea) → intspan[]
+bigintspanStatsBounds(stats bytea) → bigintspan[]
+floatspanStatsBounds(stats bytea) → floatspan[]
+datespanStatsBounds(stats bytea) → datespan[]
+tstzspanStatsBounds(stats bytea) → tstzspan[]
+spanStatsLengths(stats bytea) → float[]
+</pre>
+					<p>La longitud de un <code class="varname">tstzspan</code> está en segundos. El resultado es nulo cuando hay menos de dos rangos.</p>
+					<pre class="programlisting">
+WITH spans(s) AS (
+  SELECT span(g, g + 1 + g % 5) FROM generate_series(1, 100) g )
+SELECT intspanStatsBounds(spanStats(s, 4)) AS bounds,
+  spanStatsLengths(spanStats(s, 4)) AS lengths
+FROM spans;
+-- {"[1, 3)","[25, 28)","[50, 53)","[75, 78)","[100, 104)"} | {1,2,3,4,5}
+</pre>
+				</li><li class="listitem"><a name="temporal_stats_time"></a>
+					<a class="indexterm" name="id8791"></a>
+					<a class="indexterm" name="id8794"></a>
+					<p>Devuelve las estadísticas del tiempo o del valor de las estadísticas de valores temporales</p>
+					<pre class="programlisting syntax">
+temporalStatsTime(stats bytea) → bytea
+temporalStatsValue(stats bytea) → bytea
+</pre>
+					<p>Son estadísticas de rangos, que leen las funciones anteriores. Solo las estadísticas de números temporales tienen un valor.</p>
+					<pre class="programlisting">
+WITH temps(temp) AS (
+  SELECT tfloatSeq(ARRAY[tfloat(g, t), tfloat(g + 1, t + interval '1 day')])
+  FROM generate_series(1, 365) g,
+    LATERAL (SELECT timestamptz '2001-01-01' + interval '1 day' * g) d(t) ),
+  stats(s) AS (SELECT temporalStats(temp) FROM temps)
+SELECT round(temporalStatsSel(s, '&amp;&amp;',
+    tbox 'TBOXFLOAT X([101, 200])')::numeric, 3) AS value,
+  round(spanStatsSel(temporalStatsValue(s), '&amp;&amp;',
+    floatspan '[101, 200]')::numeric, 3) AS same
+FROM stats;
+-- 0.274 | 0.274
+</pre>
+				</li><li class="listitem"><a name="tspatial_stats_histogram"></a>
+					<a class="indexterm" name="id8802"></a>
+					<a class="indexterm" name="id8805"></a>
+					<p>Devuelve las celdas del histograma de las estadísticas de valores espaciotemporales, o de geometrías o geografías, cada una como su cuadro y su valor <span class="inlinemediaobject"><img src="../images/srf.svg" width="13"></span>
+</p>
+					<pre class="programlisting syntax">
+tspatialStatsHistogram(space bytea) → setof(cell stbox,value float)
+geoStatsHistogram(space bytea) → setof(cell stbox,value float)
+</pre>
+					<p>Un cuadro que interseca varias celdas se reparte entre ellas, y el valor de una celda es la suma de sus partes.</p>
+					<pre class="programlisting">
+WITH points(temp) AS (
+  SELECT tgeompoint(ST_Point(x, y), timestamptz '2001-01-01')
+  FROM generate_series(1, 30) x, generate_series(1, 30) y )
+SELECT count(*) AS cells, round(sum(value)) AS boxes
+FROM tspatialStatsHistogram((SELECT tspatialStats(temp) FROM points));
+-- 169 | 900
+</pre>
+				</li></ul></div>
+		</div>
+	</div><div class="navfooter"><hr><table width="100%" summary="Navigation footer"><tr><td width="40%" align="left"><a accesskey="p" href="ch10s02.html">Anterior</a> </td><td width="20%" align="center"><a accesskey="u" href="ch10.html">Subir</a></td><td width="40%" align="right"> <a accesskey="n" href="ch11.html">Siguiente</a></td></tr><tr><td width="40%" align="left" valign="top">10.2. Indexación </td><td width="20%" align="center"><a accesskey="h" href="index.html">Inicio</a></td><td width="40%" align="right" valign="top"> Capítulo 11. Puntos de red temporales</td></tr></table></div></body></html>
