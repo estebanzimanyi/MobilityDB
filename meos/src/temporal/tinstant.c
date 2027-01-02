@@ -164,7 +164,7 @@ tinstant_set(TInstant *inst, Datum value, TimestampTz t)
 {
   assert(inst);
   inst->t = t;
-  inst->value = value;
+  inst->value = datum_zero_canon(value, temptype_basetype(inst->temptype));
   return;
 }
 
@@ -382,10 +382,16 @@ ensure_valid_tinstant_value(Datum value, MeosType temptype)
  * @param[in] value Value
  * @param[in] temptype Temporal type
  * @param[in] t Timestamp
+ * @note A value passed by reference is missing when the function computing it
+ * raised an error under an error handler that returns. The answer is then
+ * NULL, as #tfunc_tinstant answers, and the error number keeps the code that
+ * function raised
  */
 TInstant *
 tinstant_make(Datum value, MeosType temptype, TimestampTz t)
 {
+  if (unlikely(! value) && ! basetype_byvalue(temptype_basetype(temptype)))
+    return NULL;
   /* Ensure the validity of the arguments */
   if (! ensure_valid_tinstant_value(value, temptype) ||
       ! ensure_finite_timestamptz(t))
@@ -433,6 +439,7 @@ tinstant_make_intl(Datum value, MeosType temptype, TimestampTz t)
     /* For base types passed by value */
     value_size = DOUBLE_PAD(sizeof(Datum));
     value_copy_size = sizeof(Datum);
+    value = datum_zero_canon(value, basetype);
     value_from = &value;
   }
   else
@@ -458,6 +465,8 @@ tinstant_make_intl(Datum value, MeosType temptype, TimestampTz t)
    * trailing bytes in the destination, so reading past the source object
    * (which may be a tightly-allocated varlena) is unnecessary and unsafe. */
   memcpy(value_to, value_from, value_copy_size);
+  if (! typbyval)
+    datum_ptr_zero_canon(value_to, basetype);
   /* Initialize fixed-size values */
   result->temptype = temptype;
   result->subtype = TINSTANT;

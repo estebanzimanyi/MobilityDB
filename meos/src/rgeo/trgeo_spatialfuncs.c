@@ -34,14 +34,15 @@
  * "in" a
  * geometry / STBox at time `t` iff its posed reference polygon (the whole
  * body, not merely its centre point) overlaps that geometry / STBox at `t`.
- * The overlap intervals are computed per trgeometry segment from the
- * swept-edge clip primitive (`trgeo_geom_clip_*`): every time at which a
- * moving body edge touches the target boundary is a candidate state-change,
- * and each inter-event sub-interval is classified by an exact GEOS
- * polygon-overlap midpoint test. This is exact for pure-translation
- * segments. Rotating segments and target geometries with interior rings
- * (holes) raise an honest `FEATURE_NOT_SUPPORTED` error instead of silently
- * reducing to the centre point.
+ * A body in linear motion overlaps a closed target where the two intersect,
+ * which the analysis of its contacts answers for a body and a target of any
+ * shape, holes included, turning or not (trgeo_swept.c). The tiles of a
+ * grid, which leave their upper borders out, and the targets that analysis
+ * does not read take the swept-edge clip primitive
+ * (`trgeo_geom_clip_*`): every time at which a moving body edge touches the
+ * target boundary is a candidate state-change, and each inter-event
+ * sub-interval is classified by a test at its midpoint. The clip reads the
+ * exterior ring of the target alone, so it refuses a target with holes.
  */
 
 /* PostgreSQL */
@@ -60,10 +61,10 @@
 #include "geo/stbox.h"
 #include "geo/tgeo_spatialfuncs.h"
 #include "rgeo/trgeo.h"
-#include "rgeo/trgeo_distwalk.h"
 #include "rgeo/trgeo_geom_clip.h"
 #include "rgeo/trgeo_inst.h"
 #include "rgeo/trgeo_spatialfuncs.h"
+#include "rgeo/trgeo_swept.h"
 #include "rgeo/trgeo_utils.h"
 #include "pose/pose.h"
 #include "temporal/lifting.h"
@@ -91,9 +92,8 @@
  *     applied to the materialised world body. This correctly handles full
  *     containment in either direction, where no boundary touch occurs.
  *
- * A segment whose two endpoint poses differ in rotation by more than
- * FP tolerance, or a target geometry carrying interior rings (holes,
- * ignored by the M1 clip), raises an honest FEATURE_NOT_SUPPORTED error.
+ * A target geometry carrying interior rings (holes, ignored by the clip)
+ * raises a FEATURE_NOT_SUPPORTED error.
  *****************************************************************************/
 
 
@@ -507,51 +507,6 @@ instant_overlap_span(const GSERIALIZED *ref, const Pose *pose, TimestampTz t,
 }
 
 /**
- * @brief Return true if the walk of the distance reads a body and a target
- * @details The walk needs a body that is a convex polygon without holes
- * (#distrefpoly_set), and a target of points, lines and convex polygons
- * without holes, and of their collections of one type, the parts it measures
- * (#dist_geo_parts reads them so); each is tested here without an error
- * @param[in] ref Reference geometry of the body
- * @param[in] target Target geometry
- */
-static bool
-trgeometry_walk_reads(const GSERIALIZED *ref, const LWGEOM *target)
-{
-  LWGEOM *body = lwgeom_from_gserialized(ref);
-  if (! body)
-    return false;
-  DistRefPoly rp;
-  bool result = body->type == POLYGONTYPE &&
-    distrefpoly_set(&rp, (const LWPOLY *) body);
-  if (result)
-    distrefpoly_free(&rp);
-  lwgeom_free(body);
-  if (! result || lwgeom_is_empty(target))
-    return result;
-  uint32_t type = target->type;
-  if (type == POINTTYPE || type == LINETYPE || type == MULTIPOINTTYPE ||
-      type == MULTILINETYPE)
-    return true;
-  if (type != POLYGONTYPE && type != MULTIPOLYGONTYPE)
-    return false;
-  const LWCOLLECTION *coll = (type == MULTIPOLYGONTYPE) ?
-    (const LWCOLLECTION *) target : NULL;
-  uint32_t n = coll ? coll->ngeoms : 1;
-  for (uint32_t i = 0; i < n && result; i++)
-  {
-    const LWGEOM *part = coll ? coll->geoms[i] : target;
-    if (lwgeom_is_empty(part))
-      continue;
-    double cx, cy;
-    result = distrefpoly_set_static(&rp, (const LWPOLY *) part, &cx, &cy);
-    if (result)
-      distrefpoly_free(&rp);
-  }
-  return result;
-}
-
-/**
  * @brief Return true if every segment of a temporal rigid geometry with Z in
  * linear interpolation translates, see #pose3d_segment_translates()
  */
@@ -579,13 +534,9 @@ trgeometry_translates(const Temporal *temp)
 /**
  * @brief Compute the timestamps at which a trgeometry body overlaps a target
  * geometry, returning a tstzspanset (or NULL if no overlap)
- * @details Iterates the trgeometry instants. Each linear segment is required to
- * be a pure translation; any rotating segment raises FEATURE_NOT_SUPPORTED. The
- * caller has already rejected holey targets.
- *
  * @return The overlap spanset, NULL when the body never overlaps the target
- * @note A rotating segment raises through the MEOS error handler and sets
- * @p *err, which is what tells an error apart from an absent overlap
+ * @note An operand that is not read raises through the MEOS error handler and
+ * sets @p *err, which is what tells an error apart from an absent overlap
  * @errval NULL
  */
 static SpanSet *
@@ -594,10 +545,10 @@ trgeometry_overlap_spanset(const Temporal *temp, const GSERIALIZED *gs,
 {
   *err = false;
   const GSERIALIZED *ref = trgeometry_geom_p(temp);
-  /* A body in linear motion meets a closed target where its distance to it
-   * is zero, which the walk of the distance answers exactly, turning
-   * included (#tdwithin_trgeometry_geo); the clip below reads the bodies and
-   * targets the walk does not, and the upper borders a tile leaves out.  A
+  /* The analysis of the contacts of a body in linear motion answers where it
+   * meets a closed target, turning included (#tdwithin_trgeometry_geo at a
+   * distance of 0); the clip below reads the bodies and targets the analysis
+   * does not, and the upper borders a tile leaves out.  A
    * body with Z against a target without Z is read on the dimensions they
    * share, its shadow on the ground (#trgeometry_shadow), where that shadow
    * is a rigid body (#trgeometry_shadow_rigid); any other body is clipped
@@ -615,9 +566,11 @@ trgeometry_overlap_spanset(const Temporal *temp, const GSERIALIZED *gs,
     }
   }
   const Temporal *value = ground ? ground : temp;
+  const LWGEOM *unread = linear ? swept_unread(lwgs) : NULL;
   if (linear && ! excl && ! MEOS_FLAGS_GET_Z(value->flags) &&
       ! FLAGS_GET_Z(gs->gflags) &&
-      trgeometry_walk_reads(trgeometry_geom_p(value), lwgs))
+      gserialized_get_type(trgeometry_geom_p(value)) == POLYGONTYPE &&
+      ! unread)
   {
     Temporal *within = tdwithin_trgeometry_geo(value, gs, 0.0);
     if (ground)
@@ -633,6 +586,25 @@ trgeometry_overlap_spanset(const Temporal *temp, const GSERIALIZED *gs,
   }
   if (ground)
     pfree(ground);
+  /* A body that holds each pose is restricted by the static intersection of
+   * each placement, which reads any target (#body_meets_target); the clip of
+   * a body in linear motion reads points, lines and the exterior rings of
+   * polygons alone */
+  if (unread)
+  {
+    *err = true;
+    meos_error(ERROR, MEOS_ERR_FEATURE_NOT_SUPPORTED,
+      "Unsupported geometry type: %s", lwtype_name(unread->type));
+    return NULL;
+  }
+  if (linear && lwgeom_has_interior_ring(lwgs))
+  {
+    *err = true;
+    meos_error(ERROR, MEOS_ERR_FEATURE_NOT_SUPPORTED,
+      "Exact spatial restriction of a temporal rigid geometry against a "
+      "geometry with interior rings (holes) is not implemented");
+    return NULL;
+  }
   /* Every placement below is the reference geometry placed by a pose */
   if (! trgeometry_ref_reads(ref))
   {
@@ -811,10 +783,10 @@ trgeometry_restrict_overlap(const Temporal *temp, const SpanSet *ss, bool atfunc
  * @ingroup meos_internal_rgeo_restrict
  * @brief Return a temporal rigid geometry restricted to (the complement
  * of) a geometry
- * @details The restriction is exact on the body extent for pure-translation
- * trgeometries, and a value in step or discrete interpolation is restricted
- * by its placements, holes of the target included. A target with holes for a
- * value in linear interpolation raises a FEATURE_NOT_SUPPORTED error.
+ * @details A value is in the geometry where its body intersects it, at each
+ * time between two poses in linear interpolation, turning or not, and at each
+ * placement in step or discrete interpolation. Holes of the body and of the
+ * geometry are read as outside them.
  * @param[in] temp Temporal rigid geometry
  * @param[in] gs Geometry
  * @param[in] atfunc True if the restriction is `at`, false for `minus`
@@ -864,19 +836,6 @@ trgeometry_restrict_geom(const Temporal *temp, const GSERIALIZED *gs, bool atfun
   LWGEOM *lwgs = lwgeom_from_gserialized(gs);
   if (! lwgs)
     return NULL;
-  /* A body that holds each pose is restricted by the static intersection of
-   * each placement, which reads the holes of the target (#body_meets_target);
-   * the clip of a body in linear motion reads the exterior ring of the target
-   * alone, so a target with holes is refused for it */
-  if (MEOS_FLAGS_LINEAR_INTERP(temp->flags) && lwgeom_has_interior_ring(lwgs))
-  {
-    lwgeom_free(lwgs);
-    meos_error(ERROR, MEOS_ERR_FEATURE_NOT_SUPPORTED,
-      "Exact spatial restriction of a temporal rigid geometry against a "
-      "geometry with interior rings (holes) is not implemented");
-    return NULL;
-  }
-
   /* Bounding box test, as in #trgeometry_restrict_stbox */
   STBox box1, box2;
   tspatial_set_stbox(temp, &box1);
@@ -1326,20 +1285,19 @@ typedef struct
 } TrgeoPlacements;
 
 /**
- * @brief Append the materialised polygon at timestamp @p t to the running
- * placements, growing them as needed
- * @param[in] temp Temporal rigid geometry
+ * @brief Append a placement of the body to the running placements, growing
+ * them as needed
+ * @param[in] gs Placement, which the placements own
  * @param[in] t Timestamp
  * @param[in] turn True if the body turns on its way to this placement
  * @param[in] start True if this placement starts a sequence
  * @param[in,out] pl Placements
  */
 static void
-trgeometry_trav_emit_at(const Temporal *temp, TimestampTz t, bool turn,
-  bool start, TrgeoPlacements *pl)
+trgeometry_trav_emit(GSERIALIZED *gs, TimestampTz t, bool turn, bool start,
+  TrgeoPlacements *pl)
 {
-  Datum value;
-  if (! trgeometry_value_at_timestamptz_intl(temp, t, false, &value))
+  if (! gs)
     return;
   if (pl->count == pl->cap)
   {
@@ -1349,10 +1307,29 @@ trgeometry_trav_emit_at(const Temporal *temp, TimestampTz t, bool turn,
     pl->turns = repalloc(pl->turns, sizeof(bool) * pl->cap);
     pl->starts = repalloc(pl->starts, sizeof(bool) * pl->cap);
   }
-  pl->geoms[pl->count] = DatumGetGserializedP(value);
+  pl->geoms[pl->count] = gs;
   pl->times[pl->count] = t;
   pl->turns[pl->count] = turn;
   pl->starts[pl->count++] = start;
+}
+
+/**
+ * @brief Append the placement of the body at an instant
+ * @details The pose is the one of the instant itself: a sequence may start at
+ * the timestamp where the one before it ends, with another pose, so the
+ * timestamp does not tell the two apart
+ * @param[in] temp Temporal rigid geometry
+ * @param[in] inst Instant
+ * @param[in] turn True if the body turns on its way to this placement
+ * @param[in] start True if this placement starts a sequence
+ * @param[in,out] pl Placements
+ */
+static void
+trgeometry_trav_emit_inst(const Temporal *temp, const TInstant *inst,
+  bool turn, bool start, TrgeoPlacements *pl)
+{
+  trgeometry_trav_emit(pose_apply_geo(DatumGetPoseP(tinstant_value_p(inst)),
+    trgeometry_geom_p(temp)), inst->t, turn, start, pl);
 }
 
 /**
@@ -1420,10 +1397,15 @@ trgeometry_trav_segment(const Temporal *temp, const TInstant *inst_a,
     TimestampTz span = inst_b->t - inst_a->t;
     if (span > n)
       for (int i = 1; i <= n; i++)
-        trgeometry_trav_emit_at(temp,
-          inst_a->t + (TimestampTz) (span * i / (n + 1)), turn, false, pl);
+      {
+        TimestampTz t = inst_a->t + (TimestampTz) (span * i / (n + 1));
+        Datum value;
+        if (trgeometry_value_at_timestamptz_intl(temp, t, false, &value))
+          trgeometry_trav_emit(DatumGetGserializedP(value), t, turn, false,
+            pl);
+      }
   }
-  trgeometry_trav_emit_at(temp, inst_b->t, turn, false, pl);
+  trgeometry_trav_emit_inst(temp, inst_b, turn, false, pl);
 }
 
 /**
@@ -1488,7 +1470,7 @@ trgeometry_convex_sweep(const GSERIALIZED *a, const GSERIALIZED *b)
 
 /**
  * @brief Append a geometry to an array of geometries, growing it as needed,
- * as #trgeometry_trav_emit_at grows the placements
+ * as #trgeometry_trav_emit grows the placements
  */
 static void
 trgeometry_pieces_append(GSERIALIZED *gs, GSERIALIZED ***buf, int *count,
@@ -1903,10 +1885,14 @@ static bool
 trgeometry_placement_array(const Temporal *temp, TrgeoPlacements *pl)
 {
   int n_insts = 0;
-  /* temporal_insts_p returns a pointer-to-array of in-place instants;
-   * neither the elements nor the array itself need element-freeing —
-   * we only pfree the array wrapper at the end. */
-  const TInstant **insts = temporal_insts_p(temp, &n_insts);
+  /* The array holds pointers into the value, so it alone is freed. A sequence
+   * set gives every instant of each sequence: the count of a sequence tells
+   * where the next one starts, also where one starts with the instant at which
+   * the one before it ends */
+  const TSequenceSet *ss = (temp->subtype == TSEQUENCESET) ?
+    (const TSequenceSet *) temp : NULL;
+  const TInstant **insts = ss ? tsequenceset_insts_p(ss, &n_insts) :
+    temporal_insts_p(temp, &n_insts);
   if (! insts || n_insts <= 0)
     return false;
 
@@ -1939,14 +1925,15 @@ trgeometry_placement_array(const Temporal *temp, TrgeoPlacements *pl)
   /* The first instant of every sequence starts its placements, and every
    * segment of a sequence appends those on (t_a, t_b], reusing the one at
    * t_a appended before */
-  const TSequenceSet *ss = (temp->subtype == TSEQUENCESET) ?
-    (const TSequenceSet *) temp : NULL;
   int seq = 0, next_start = 0;
   for (int i = 0; i < n_insts; i++)
   {
     if (i == next_start)
     {
-      trgeometry_trav_emit_at(temp, insts[i]->t, false, true, pl);
+      /* Two sequences that leave out the instant at which they meet, with one
+       * pose, share its placement */
+      if (i == 0 || ! tinstant_eq(insts[i - 1], insts[i]))
+        trgeometry_trav_emit_inst(temp, insts[i], false, true, pl);
       next_start = ss ? next_start + TSEQUENCESET_SEQ_N(ss, seq++)->count :
         n_insts;
     }

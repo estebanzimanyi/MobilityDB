@@ -505,16 +505,16 @@ stbox_set(bool hasx, bool hasz, bool geodetic, int32 srid, double xmin,
   if (hasx)
   {
     /* Process X/Y min/max */
-    result->xmin = Min(xmin, xmax);
-    result->xmax = Max(xmin, xmax);
+    result->xmin = double_zero_canon(Min(xmin, xmax));
+    result->xmax = double_zero_canon(Max(xmin, xmax));
     /* Process Y min/max */
-    result->ymin = Min(ymin, ymax);
-    result->ymax = Max(ymin, ymax);
+    result->ymin = double_zero_canon(Min(ymin, ymax));
+    result->ymax = double_zero_canon(Max(ymin, ymax));
     if (hasz)
     {
       /* Process Z min/max */
-      result->zmin = Min(zmin, zmax);
-      result->zmax = Max(zmin, zmax);
+      result->zmin = double_zero_canon(Min(zmin, zmax));
+      result->zmax = double_zero_canon(Max(zmin, zmax));
     }
   }
   return;
@@ -892,6 +892,13 @@ box3d_to_stbox(const BOX3D *bbox)
   result->ymax = bbox->ymax;
   result->zmin = bbox->zmin;
   result->zmax = bbox->zmax;
+  /* The box of the host may hold a zero of negative sign */
+  result->xmin = double_zero_canon(result->xmin);
+  result->xmax = double_zero_canon(result->xmax);
+  result->ymin = double_zero_canon(result->ymin);
+  result->ymax = double_zero_canon(result->ymax);
+  result->zmin = double_zero_canon(result->zmin);
+  result->zmax = double_zero_canon(result->zmax);
   result->srid = bbox->srid;
   return result;
 }
@@ -1030,10 +1037,10 @@ geo_set_stbox(const GSERIALIZED *gs, STBox *result)
   {
     double x, y, z = 0.0;
     point_get_coords(gs, hasz, &x, &y, &z);
-    result->xmin = result->xmax = x;
-    result->ymin = result->ymax = y;
+    result->xmin = result->xmax = double_zero_canon(x);
+    result->ymin = result->ymax = double_zero_canon(y);
     if (hasz)
-      result->zmin = result->zmax = z;
+      result->zmin = result->zmax = double_zero_canon(z);
     return true;
   }
 
@@ -1048,17 +1055,17 @@ geo_set_stbox(const GSERIALIZED *gs, STBox *result)
    * a geodetic result where the coordinates are expressed in the unit sphere
    */
   lwgeom_calculate_gbox_cartesian(geom, &gbox);
-  result->xmin = gbox.xmin;
-  result->xmax = gbox.xmax;
-  result->ymin = gbox.ymin;
-  result->ymax = gbox.ymax;
+  result->xmin = double_zero_canon(gbox.xmin);
+  result->xmax = double_zero_canon(gbox.xmax);
+  result->ymin = double_zero_canon(gbox.ymin);
+  result->ymax = double_zero_canon(gbox.ymax);
   if (geodetic)
     lwgeom_extend_lonlat_box(geom, result);
   lwgeom_free(geom);
   if (hasz)
   {
-    result->zmin = gbox.zmin;
-    result->zmax = gbox.zmax;
+    result->zmin = double_zero_canon(gbox.zmin);
+    result->zmax = double_zero_canon(gbox.zmax);
   }
   return true;
 }
@@ -2275,12 +2282,57 @@ stbox_set_srid(const STBox *bbox, int32 srid)
 }
 
 /**
+ * @brief Return a spatiotemporal box that holds the transform of every position
+ * of a box that has one, NULL for the box of a position and when no position of
+ * the box has a transform
+ * @param[in] box Spatiotemporal box
+ * @param[in] srid_to Target SRID
+ * @param[in] pj Information about the transformation
+ * @note The corners of the box, which #stbox_transf_pj transforms, state the
+ * box of a position alone
+ */
+static STBox *
+stbox_region_transf_pj(const STBox *box, int32_t srid_to, const LWPROJ *pj)
+{
+  assert(box); assert(pj);
+  bool hasz = MEOS_FLAGS_GET_Z(box->flags);
+  /* A box without a spatial extent takes the SRID alone */
+  bool hasx = MEOS_FLAGS_GET_X(box->flags);
+  GBOX in, out;
+  if (hasx)
+  {
+    if (box->xmin == box->xmax && box->ymin == box->ymax &&
+        (! hasz || box->zmin == box->zmax))
+      return NULL;
+    stbox_set_gbox(box, &in);
+    if (! pj_region_box(pj_region_lookup(pj), pj, hasz, &in, &out))
+      return NULL;
+  }
+  STBox *result = stbox_copy(box);
+  result->srid = srid_to;
+  if (! hasx)
+    return result;
+  result->xmin = double_zero_canon(out.xmin);
+  result->ymin = double_zero_canon(out.ymin);
+  result->xmax = double_zero_canon(out.xmax);
+  result->ymax = double_zero_canon(out.ymax);
+  if (hasz)
+  {
+    result->zmin = double_zero_canon(out.zmin);
+    result->zmax = double_zero_canon(out.zmax);
+  }
+  return result;
+}
+
+/**
  * @brief Return a spatiotemporal box transformed to another SRID using a
  * pipeline
  * @param[in] box Spatiotemporal box
  * @param[in] srid_to Target SRID, may be `SRID_UNKNOWN` for pipeline
  * transformation
  * @param[in] pj Information about the transformation
+ * @note The result holds the transform of every position of the box that has
+ * one, as #pj_region_box states it
  */
 static STBox *
 stbox_transf_pj(const STBox *box, int32_t srid_to, const LWPROJ *pj)
@@ -2288,6 +2340,9 @@ stbox_transf_pj(const STBox *box, int32_t srid_to, const LWPROJ *pj)
   assert(box); assert(pj);
   /* Create the points corresponding to the bounds */
   bool hasz = MEOS_FLAGS_GET_Z(box->flags);
+  STBox *moved = stbox_region_transf_pj(box, srid_to, pj);
+  if (moved)
+    return moved;
   LWPOINT *min = hasz ?
     lwpoint_make3dz(box->srid, box->xmin, box->ymin, box->zmin) : 
     lwpoint_make2d(box->srid, box->xmin, box->ymin);
@@ -2310,29 +2365,40 @@ stbox_transf_pj(const STBox *box, int32_t srid_to, const LWPROJ *pj)
   getPoint4d_p(max->point, 0, &p2);
   if (hasz)
   {
-    result->xmin = p1.x;
-    result->ymin = p1.y;
-    result->zmin = p1.z;
-    result->xmax = p2.x;
-    result->ymax = p2.y;
-    result->zmax = p2.z;
+    result->xmin = double_zero_canon(p1.x);
+    result->ymin = double_zero_canon(p1.y);
+    result->zmin = double_zero_canon(p1.z);
+    result->xmax = double_zero_canon(p2.x);
+    result->ymax = double_zero_canon(p2.y);
+    result->zmax = double_zero_canon(p2.z);
   }
   else
   {
-    result->xmin = p1.x;
-    result->ymin = p1.y;
-    result->xmax = p2.x;
-    result->ymax = p2.y;
+    result->xmin = double_zero_canon(p1.x);
+    result->ymin = double_zero_canon(p1.y);
+    result->xmax = double_zero_canon(p2.x);
+    result->ymax = double_zero_canon(p2.y);
   }
 
-  /* Clean up and return */
   lwpoint_free(min); lwpoint_free(max);
+
+  /* PROJ answers no number for the position, or for any one of the box */
+  if (! isfinite(result->xmin) || ! isfinite(result->ymin) ||
+      ! isfinite(result->xmax) || ! isfinite(result->ymax))
+  {
+    pfree(result);
+    meos_error(ERROR, MEOS_ERR_INVALID_ARG,
+      "Transform: no position of the box can be transformed");
+    return NULL;
+  }
   return result;
 }
 
 /**
  * @ingroup meos_geo_box_srid
  * @brief Return a spatiotemporal box transformed to another SRID
+ * @details The result holds the transform of every position of the box that
+ * has one
  * @param[in] bbox Spatiotemporal box
  * @param[in] srid_to Target SRID
  * @csqlfn #Stbox_transform()
@@ -2362,6 +2428,8 @@ stbox_transform(const STBox *bbox, int32 srid_to)
  * @ingroup meos_geo_box_srid
  * @brief Return a spatiotemporal box transformed to another SRID using a
  * pipeline
+ * @details The result holds the transform of every position of the box that
+ * has one
  * @param[in] bbox Spatiotemporal box
  * @param[in] pipelinestr Pipeline string
  * @param[in] srid Target SRID, may be `SRID_UNKNOWN`

@@ -51,6 +51,7 @@
 #include "temporal/meos_catalog.h"
 #include "temporal/span.h"
 #include "temporal/span_stats.h"
+#include "temporal/stats_state.h"
 #include "temporal/temporal_stats.h"
 #include "temporal/type_util.h"
 /* MobilityDB */
@@ -69,21 +70,8 @@ input_meosoper(FunctionCallInfo fcinfo, int argno)
 {
   char *name = text_to_cstring(PG_GETARG_TEXT_PP(argno));
   MeosOper result = meosoper_from_string(name);
-  if (result == UNKNOWN_OP)
-    ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
-      errmsg("Unknown operator: %s", name)));
   pfree(name);
   return result;
-}
-
-/**
- * @brief Return the number of bins that is an optional argument of a function
- */
-int
-stats_nbins(FunctionCallInfo fcinfo, int argno)
-{
-  return (PG_NARGS() > argno && ! PG_ARGISNULL(argno)) ?
-    PG_GETARG_INT32(argno) : STATS_DEFAULT_NBINS;
 }
 
 /*****************************************************************************
@@ -171,12 +159,14 @@ Span_stats_transfn(PG_FUNCTION_ARGS)
   MemoryContext context = get_aggregation_context(fcinfo);
   StatsState *state = PG_ARGISNULL(0) ? NULL :
     (StatsState *) PG_GETARG_POINTER(0);
+  int nbins = STATS_DEFAULT_NBINS;
+  if (PG_NARGS() > 2 && ! PG_ARGISNULL(2))
+    nbins = PG_GETARG_INT32(2);
   /* A NULL is not counted */
   if (! PG_ARGISNULL(1))
   {
     MemoryContext oldcontext = MemoryContextSwitchTo(context);
-    state = span_stats_transfn(state, PG_GETARG_SPAN_P(1),
-      stats_nbins(fcinfo, 2));
+    state = span_stats_transfn(state, PG_GETARG_SPAN_P(1), nbins);
     MemoryContextSwitchTo(oldcontext);
   }
   if (! state)

@@ -71,6 +71,11 @@ SELECT round(transform(transform(stbox 'SRID=4326;STBOX Z((1,1,1),(2,2,2))', 567
 SELECT round(transform(transform(stbox 'SRID=4326;STBOX ZT(((1,1,1),(2,2,2)),[2001-01-01,2001-01-02])', 5676), 4326), 1);
 SELECT round(transform(transform(stbox 'SRID=4326;GEODSTBOX Z((1,1,1),(2,2,2))', 4269), 4326), 1);
 SELECT round(transform(transform(stbox 'SRID=4326;GEODSTBOX ZT(((1,1,1),(2,2,2)),[2001-01-01,2001-01-02])', 4269), 4326), 1);
+-- The transformed box holds the transform of every position of the box
+SELECT srid, bool_and(transform(stbox 'SRID=4326;STBOX X((2.5,49.5),(6.4,51.5))', srid) @>
+  stbox(ST_Transform(ST_SetSRID(ST_Point(2.5 + 3.9 * i / 20, 49.5 + 2.0 * j / 20), 4326), srid)))
+FROM (VALUES (3812), (3035), (3857), (25832)) AS s(srid), generate_series(0, 20) i, generate_series(0, 20) j
+GROUP BY srid ORDER BY srid;
 
 SELECT DISTINCT SRID(b) FROM tbl_stbox;
 SELECT MIN(xmin(setSRID(b,4326))) FROM tbl_stbox;
@@ -135,7 +140,7 @@ FROM test;
 WITH test(box, pipeline) AS (
   SELECT tgeompoint 'SRID=4326;[POINT(2.123456 49.123456)@2001-01-01, POINT(3.123456 50.123456)@2001-01-02]'::stbox,
    text 'urn:ogc:def:coordinateOperation:EPSG::16031' )
-SELECT asText(transformPipeline(transformPipeline(box, pipeline, 4326), pipeline, 4326, false), 3) = asText(box, 3)
+SELECT transformPipeline(transformPipeline(box, pipeline, 4326), pipeline, 4326, false) @> box
 FROM test;
 
 -- This test ensure correctness between PostGIS and MobilityDB results.
@@ -637,6 +642,16 @@ SELECT round(degrees(bearing(geography 'Point(0 0)', geography 'Point(-1 0)')), 
 SELECT round(degrees(bearing(geography 'Point(0 0)', geography 'Point(-1 -1)')), 6);
 SELECT round(degrees(bearing(geography 'Point(0 0)', geography 'Point(0 -1)')), 6);
 SELECT round(degrees(bearing(geography 'Point(0 0)', geography 'Point(1 -1)')), 6);
+-- The bearing is the azimuth on the ellipsoid, as PostGIS computes it
+SELECT round(degrees(bearing(geography 'Point(4.35 50.85)', geography 'Point(2.35 48.86)')), 6);
+SELECT bearing(p, q) = ST_Azimuth(p, q) FROM (VALUES
+  (geography 'Point(4.35 50.85)', geography 'Point(2.35 48.86)')) AS t(p, q);
+-- Two points a few centimetres apart
+SELECT round(degrees(bearing(geography 'Point(0 0)', geography 'Point(5e-7 0)')), 6);
+-- Two points on either side of the antimeridian
+SELECT round(degrees(bearing(geography 'Point(179 0)', geography 'Point(-179 0)')), 6);
+-- From the north pole every direction is a southern one
+SELECT round(degrees(bearing(geography 'Point(0 90)', geography 'Point(0 80)')), 6);
 
 SELECT round(degrees(bearing(geometry 'Point(1 1)', tgeompoint 'Point(2 2)@2001-01-01')), 6);
 SELECT round(degrees(bearing(geometry 'Point(1 1)', tgeompoint '{Point(2 2)@2001-01-01, Point(1 1)@2001-01-02, Point(2 2)@2001-01-03}')), 6);
@@ -1001,10 +1016,32 @@ SELECT asText(atGeometry(tgeompoint '{Point(1 1 1)@2001-01-01, Point(1 1 1.25)@2
 SELECT asText(atGeometry(tgeompoint 'Point(1 1 1.25)@2001-01-01', geometry 'Triangle Z((0 0 3,3 0 0,0 3 0,0 0 3))'));
 SELECT asText(atGeometry(tgeompoint '{Point(1 1)@2001-01-01, Point(4 4)@2001-01-02}', geometry 'Triangle Z((0 0 3,3 0 0,0 3 0,0 0 3))'));
 
+-- A point with Z in linear interpolation meets a geometry with Z when
+-- tIntersects holds: it leaves the tilted triangle, goes through it, runs in its
+-- plane across it, follows an edge, and passes beside it
+SELECT asText(atGeometry(tgeompoint '[Point(1 1 1)@2001-01-01, Point(1 1 2)@2001-01-02]', geometry 'Triangle Z((0 0 3,3 0 0,0 3 0,0 0 3))'));
+SELECT asText(minusGeometry(tgeompoint '[Point(1 1 1)@2001-01-01, Point(1 1 2)@2001-01-02]', geometry 'Triangle Z((0 0 3,3 0 0,0 3 0,0 0 3))'));
+SELECT asText(atGeometry(tgeompoint '[Point(1 1 0)@2001-01-01, Point(1 1 4)@2001-01-05]', geometry 'Triangle Z((0 0 3,3 0 0,0 3 0,0 0 3))'));
+SELECT asText(atGeometry(tgeompoint '[Point(-1 1 3)@2001-01-01, Point(3 1 -1)@2001-01-05]', geometry 'Triangle Z((0 0 3,3 0 0,0 3 0,0 0 3))'));
+SELECT asText(minusGeometry(tgeompoint '[Point(1 1 0)@2001-01-01, Point(1 1 4)@2001-01-05]', geometry 'Triangle Z((0 0 3,3 0 0,0 3 0,0 0 3))'));
+SELECT asText(minusGeometry(tgeompoint '[Point(-1 1 3)@2001-01-01, Point(3 1 -1)@2001-01-05]', geometry 'Triangle Z((0 0 3,3 0 0,0 3 0,0 0 3))'));
+SELECT asText(atGeometry(tgeompoint '(Point(3 0 0)@2001-01-01, Point(0 3 0)@2001-01-04)', geometry 'Triangle Z((0 0 3,3 0 0,0 3 0,0 0 3))'));
+SELECT asText(atGeometry(tgeompoint '[Point(3 3 0)@2001-01-01, Point(3 3 4)@2001-01-05]', geometry 'Triangle Z((0 0 3,3 0 0,0 3 0,0 0 3))'));
+SELECT asText(minusGeometry(tgeompoint '[Point(3 3 0)@2001-01-01, Point(3 3 4)@2001-01-05]', geometry 'Triangle Z((0 0 3,3 0 0,0 3 0,0 0 3))'));
+-- Two sequences, a line, a point, an empty geometry, a face with a hole, and a
+-- closed surface, which is met where the point goes through its faces
+SELECT asText(atGeometry(tgeompoint '{[Point(1 1 0)@2001-01-01, Point(1 1 4)@2001-01-05], [Point(1 1 1)@2001-01-06, Point(0 1 2)@2001-01-08]}', geometry 'Triangle Z((0 0 3,3 0 0,0 3 0,0 0 3))'));
+SELECT asText(atGeometry(tgeompoint '[Point(0 0 0)@2001-01-01, Point(4 4 4)@2001-01-05]', geometry 'Linestring Z(1 1 1,2 2 2,2 2 5)'));
+SELECT asText(atGeometry(tgeompoint '[Point(0 0 0)@2001-01-01, Point(4 4 4)@2001-01-05]', geometry 'Point Z(3 3 3)'));
+SELECT asText(atGeometry(tgeompoint '[Point(0 0 0)@2001-01-01, Point(4 4 4)@2001-01-05]', geometry 'Polygon Z empty'));
+SELECT asText(atGeometry(tgeompoint '[Point(0 2 1)@2001-01-01, Point(8 2 1)@2001-01-09]', geometry 'Polygon Z((1 0 1,7 0 1,7 4 1,1 4 1,1 0 1),(3 1 1,5 1 1,5 3 1,3 3 1,3 1 1))'));
+SELECT asText(atGeometry(tgeompoint '[Point(-1 1 1)@2001-01-01, Point(3 1 1)@2001-01-05]', geometry 'PolyhedralSurface Z(((0 0 0,0 2 0,2 2 0,2 0 0,0 0 0)),((0 0 2,2 0 2,2 2 2,0 2 2,0 0 2)),((0 0 0,2 0 0,2 0 2,0 0 2,0 0 0)),((0 2 0,0 2 2,2 2 2,2 2 0,0 2 0)),((0 0 0,0 0 2,0 2 2,0 2 0,0 0 0)),((2 0 0,2 2 0,2 2 2,2 0 2,2 0 0)))'));
+SELECT asText(minusGeometry(tgeompoint '[Point(-1 1 1)@2001-01-01, Point(3 1 1)@2001-01-05]', geometry 'PolyhedralSurface Z(((0 0 0,0 2 0,2 2 0,2 0 0,0 0 0)),((0 0 2,2 0 2,2 2 2,0 2 2,0 0 2)),((0 0 0,2 0 0,2 0 2,0 0 2,0 0 0)),((0 2 0,0 2 2,2 2 2,2 2 0,0 2 0)),((0 0 0,0 0 2,0 2 2,0 2 0,0 0 0)),((2 0 0,2 2 0,2 2 2,2 0 2,2 0 0)))'));
+
 /* Errors */
 SELECT asText(atGeometry(tgeogpoint 'SRID=4326;Point(1 1)@2001-01-01', geography 'SRID=4326;Linestring(0 0,2 2)'));
 SELECT asText(atGeometry(tgeogpoint 'SRID=4326;Point(1 1)@2001-01-01', geography 'SRID=4269;Polygon((0 0,0 2,2 2,2 0,0 0))'));
-SELECT asText(atGeometry(tgeompoint '[Point(1 1 1)@2001-01-01, Point(1 1 2)@2001-01-02]', geometry 'Triangle Z((0 0 3,3 0 0,0 3 0,0 0 3))'));
+SELECT asText(atGeometry(tgeompoint '[Point(0 0 0)@2001-01-01, Point(4 4 4)@2001-01-05]', geometry 'CircularString Z(0 0 0,1 1 0,2 0 0)'));
 
 --------------------------------------------------------
 

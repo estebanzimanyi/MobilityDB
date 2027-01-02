@@ -14,7 +14,7 @@
 |---|---|
 | Version | v1.1.0 |
 | Scope | How a binding of MEOS for a programming language is built: what the language needs, what the generator reads, the steps and the test that ends each of them |
-| Reference | The MEOS catalog `meos-idl.json` of [MEOS-API](https://github.com/MobilityDB/MEOS-API) (`run.py`, `provision-meos.sh`, `refresh-binding.sh`), `meos/include/meos.h` (`meos_initialize`, `meos_initialize_error_handler`, `meos_errno`, `meos_errno_reset`, `meos_set_spatial_ref_sys_csv`) |
+| Reference | The MEOS catalog `meos-idl.json` of [MEOS-API](https://github.com/MobilityDB/MEOS-API) (`run.py`, `provision-meos.sh`, `refresh-binding.sh`), `meos/include/meos.h` (`meos_initialize`, `meos_initialize_error_handler`, `meos_initialize_allocator`, `meos_errno`, `meos_errno_reset`, `meos_set_spatial_ref_sys_csv`) |
 
 ## 1. Scope and intent
 
@@ -81,6 +81,8 @@ calls MEOS.js.
 | No answer | `shape.noAnswerTest`, the comparison that tells an answer from its absence |
 | NULL | `shape.nullable` and `nullableElements` |
 | The SQL signatures | `sqlfn`, and `sqlSignatures` with `args`, `ret`, `argDefaults`, `boundArgs` and `columns` |
+| The composed functions | `compositions`, a SQL function made of others: the `casts` of each of its `operands`, the function it is a `call` of, and the argument it may `restore` |
+| NULL in an array | `arrayShape` of a signature, whose `nullElement` is the value an element holds for NULL |
 | The operators | `sqlop`, and `operators` of a class |
 | The classes | `objectModel.classes`, `objectModel.lattice` for their ancestors, `objectModel.companions` for the sets, the spans and the boxes |
 | The methods | the `methods` of a class: `function`, `ooName`, `readableName`; one with `ooExclude` true is no method |
@@ -89,6 +91,17 @@ calls MEOS.js.
 | The errors | `objectModel.errors`, the exception of each code |
 | Text and binary | `typeEncodings`, the readers and the writers of each type |
 | The types of the language | `bindingScope` of `typeEncodings`: `host` for a type converted to one of the language, `none` for a type without a class |
+
+The C type of an argument does not tell its class: a `Temporal` is a value of any
+temporal type. The `args` of the signatures do, so they type every argument of a
+method, and tell which of them is the value of the class. `tpose(tgeompoint,
+tfloat)` constructs a `tpose` and takes none.
+
+A function is called on the types its signatures state, and on no other.
+`eIntersects(tpose, geometry)` is no signature of `eintersects_tgeo_geo`, which
+refuses a `tpose`, but a composition that casts the pose to its point first. One
+function reads the bytes of every set, span or temporal value, so the reader of
+a class compares the class of the value it reads with its own.
 
 Every SQL function of MobilityDB a user calls is in the catalog. The ones it
 leaves out serve PostgreSQL alone, as the procedure of an operator, a trigger or
@@ -105,12 +118,15 @@ Each step rests on the one before it, and its test passes before the next begins
 | 1. Library and catalog | `provision-meos.sh --mdb-src <checkout> --build-libmeos` of MEOS-API builds both from one checkout of MobilityDB | a program of the language loads the library, calls `meos_initialize` and reads `meos_version` |
 | 2. Function layer | The generator maps each C type the catalog names to a type of the language and writes one function per function of MEOS | every public function is bound or is in the gap list, and the types without a mapping are listed |
 | 3. Runtime | The lines of section 7: the start of MEOS, the error handler, the error number, the reference systems | a text MEOS cannot read raises the error of the language and the process goes on; an error on one thread is not seen on another |
-| 4. Memory and answers | The release of a result, the arguments MEOS fills, the arrays, no answer and NULL | a million calls of a function leave the memory of the process where it was; a function without an answer gives the absence of the language, never a number |
+| 4. Memory and answers | The release of a result, the arguments MEOS fills, the arrays, no answer and NULL | a million calls of a function leave the memory of the process where it was, without a request to collect; a function without an answer gives the absence of the language, never a number |
 | 5. Object layer | The classes, their methods, the overloads, the operators, the aggregates, the enumerations and the errors, by the naming specification | every method of `objectModel.classes` without `ooExclude` is generated or is in the gap list |
 | 6. Values of the language | The conversions of the time types, by the functions section 5 of the algebra gives | each table of that section gives its answers in the language, its errors included |
 | 7. Tests | The tests of section 8 | they pass over every family, and none is skipped |
 | 8. Continuous integration | The workflows of section 9 | a change of the generated files by hand fails the build |
 | 9. Package and documents | The files of section 10 | a program on a machine without MEOS installs the package, reads a trip and transforms it to another SRID |
+
+Step 5 covers the composed functions too: every entry of `compositions` is
+generated or is in the gap list.
 
 Steps 1 to 4 carry the risk of a new language, and a small set of functions shows
 it early: `tgeompoint_in`, `tspatial_as_text`, `tpoint_speed` and
@@ -119,7 +135,7 @@ steps 2 and 5 are the same work for ten functions and for all of them.
 
 ## 7. The lines written by hand
 
-Section 7 of [the algebra](meos-bindings-algebra.md) gives the rules. Four
+Section 7 of [the algebra](meos-bindings-algebra.md) gives the rules. Six
 points fail silently when they are missed:
 
 - **The handler.** The default handler ends the process. The binding installs
@@ -135,6 +151,15 @@ points fail silently when they are missed:
 - **The reference systems.** MEOS reads an SRID from `spatial_ref_sys.csv`. A
   package that carries the library carries the file, and gives its path with
   `meos_set_spatial_ref_sys_csv`.
+- **The memory the collector does not see.** A garbage collector counts its own
+  objects. A value of MEOS is a few bytes to it, whatever its size, so it waits
+  while the memory of the process grows. The binding gives MEOS the counted
+  allocator of the language, with `meos_initialize_allocator` before
+  `meos_initialize`, or tells the collector the size of what it holds.
+- **The block a call frees.** An argument the catalog states as `freed` or
+  `replaced` (`params[].ownership`) is a block of MEOS, and never a copy of the
+  binding. The binding gives it up once the call has returned, and refuses to
+  use it again.
 
 [The memory specification](meos-memory.md) states which function frees each
 result. A release hook that runs on another thread is allowed, since a value
@@ -148,11 +173,12 @@ The answers of MobilityDB are the reference, never those of the binding.
 |---|---|
 | The text of each type | A value read from its text and written again, for every class |
 | The examples of the manual | The statement of an example called in the language, with the answer the manual prints |
+| The type of a value read | The bytes of a value of one class, refused by the reader of another |
 | The errors | One refused call per class of error, its exception and its message |
 | The absence of an answer | A restriction to a time the value does not have |
-| The 64-bit integers | `9223372036854775807` as the value of a `tbigint`, read back without a change |
+| The 64-bit integers | `9223372036854775806`, the largest value of a `tbigint`, read back without a change, and `9223372036854775807` refused |
 | The threads | Calls from several threads, some of them refused |
-| The memory | A loop of calls, for a value, an array and a text |
+| The memory | A loop of calls, for a value, an array and a text, without a request to collect |
 
 ## 9. Continuous integration
 

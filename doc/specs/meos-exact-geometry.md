@@ -12,7 +12,7 @@
 
 | | |
 |---|---|
-| Version | v0.4.2 |
+| Version | v0.5.0 |
 | Scope | What the native geometry engine of MEOS answers, how it computes the answer, and what lies outside it; this version covers distances, predicates, relationships, areas and buffers |
 | Reference | `meos/src/geo/geo_funcs.c` (the exact kernels), `meos/src/geo/tgeo_distance.c` (the distances of moving values), `meos/src/geo/geo_buffer.c` and `meos/src/geo/geo_arrange.c` (the buffer and the arrangement it is read off), `meos/src/geo/tspatial_tempspatialrels.c` (the relationships of a temporal point), `meos/test/distance_point_test.c`, `meos/test/geo_test.c` and `mobilitydb/test/geo/sql/049_geo_funcs.sql` (the witnesses quoted below) |
 
@@ -57,7 +57,8 @@ MEOS answers a geometric question about the doubles it holds.
 - A **measure** (a distance, a length of time, a nearest approach) answers the
   double nearest the exact value.
 - Where the engine cannot give either answer, it raises an error. It never
-  answers an approximation in their place.
+  answers an approximation in their place, except for the results section 9.1
+  lists.
 
 Two consequences matter in practice.
 
@@ -126,7 +127,7 @@ and `MEOS_EPSILON` (`1e-6`, the equality of two modelled values, which the
 microsecond of a timestamp pins) are the two tolerances MEOS owns. A value
 MEOS would have to build to a stated accuracy, such as a polygon following a
 curve the geometry cannot state, would need a third, and MEOS does not build
-it: the geography of a geodetic box is the polygon of its four corners, whose
+it, but for the united area of a rigid body that turns (section 9.1): the geography of a geodetic box is the polygon of its four corners, whose
 edges are great circles where the box's horizontal edges are parallels.
 
 **Some comparisons still read a fixed tolerance.** Parts of the engine compare
@@ -493,7 +494,7 @@ arcs as arcs (a `CURVEPOLYGON`, or a `MULTISURFACE` of them).
 |---|---|---|---|
 | polygon, multipolygon | positive | round joins | the region the offset curves wind around at least once |
 | line, multiline | positive | round joins, any cap | the same, each line walked out to its end and back under a round cap; under a flat or a square cap, the strips of its end segments and the buffer with round caps of the line between them |
-| polygon, multipolygon | negative | round joins | the region the offset curves of the complement wind around clockwise |
+| polygon, multipolygon, curve polygon, multisurface | negative | round joins | the region the offset curves of the complement wind around clockwise |
 | multipoint | positive | none | the region the circles about its points wind around at least once, a point repeating another dropped |
 | circular string, compound curve, multicurve | positive | round joins, any cap | the region the offset curves wind around at least once, each curve walked out to its end and back, or, under a flat or a square cap, the strips of its end elements and the curve between them |
 | curve polygon, multisurface | positive | round joins | the region the offset curves of its rings wind around at least once |
@@ -538,6 +539,34 @@ whose smallest enclosing circle is no larger than `r` lies within the
 distance of its own ring and is covered whole, the radius of that circle
 compared with `r` exactly from the points that define it.
 
+**A surface whose shell winds around no point is buffered as the line its
+shell draws.** Such a shell runs out and back along itself, or is one point
+repeated, so the points of the surface are those of its linework, and its buffer
+is that of the closed line of the shell, or the disc about the point. The
+question is exact: the shell winds around no point where, at every vertex and for
+every line through it, as many segments of the line leave the vertex as reach it.
+An area of 0 does not answer it, the two lobes of a figure of eight cancelling
+in the area. The shell of a curve polygon is read the same way, an arc cancelling
+with the arc of the same three points run back; a shell whose way back writes
+one circle with other points is not told, and its buffer is then not the one of
+its linework. Such a surface is one member of a multi
+geometry or a collection.
+
+**Curves that touch are cut where one of them ends.** Two curves that touch
+within both leave the winding number on either side of each as it is, so the
+touching is no node of the arrangement. Where one of them ends at the touching,
+as the offset of an arc does on a line along its tangent, the curve going on from
+there may pass to the other side, and the other curve is cut at that end. The
+curves leaving one point are ordered around it by their directions and, along
+one tangent, by how they bend, the radius of the offset of an arc compared in
+the root that holds it.
+
+**The circle of an arc whose ends nearly meet is measured from one of them.**
+Its centre divides by the turn of the three points, which two long sides along
+each other leave within their rounding and the short side between the ends does
+not. An offset going nearly all the way around is a side of the region though
+its two ends are written at one point.
+
 **A flat or a square cap is read off strips.** A flat cap leaves out the half
 disc about an end, part of which the disc about the vertex before it may
 cover; a curve turning back across the end would take that part from the
@@ -570,12 +599,28 @@ of it; the unbounded part of the complement adds one to the winding number
 everywhere, so the erosion is the set of points the curves wind around
 clockwise at least once. That holds however a grown hole meets the contracted
 exterior: inside it, around it, or crossing it. A polygon whose smallest
-enclosing circle is no larger than `r` holds no point of its erosion.
+enclosing circle is no larger than `r` holds no point of its erosion. The rings
+of a curve polygon are offset the same way, their arcs as arcs.
+
+**A negative distance with no exact answer raises an error.** A curve polygon
+or a multisurface with mitre or bevel joins, a triangle, a TIN, a polyhedral
+surface and a collection holding a surface raise
+`MEOS_ERR_FEATURE_NOT_SUPPORTED`, as does a curve polygon with a ring that
+encloses no area or whose sense is not told, or whose arcs the distance may or
+may not cover. So does one whose offset curves coincide, as those of a ring between
+two circles do at exactly half its width: the erosion is empty there and the
+arrangement does not tell it. An empty geometry answers a negative distance only
+where the erosion is empty, or where the geometry holds no surface.
+
+A zero distance answers the surface itself. A collection holding a surface
+beside a point or a line, and a curve polygon with a ring that encloses no area,
+raise the same error, and a polygon that encloses no area answers an empty one.
 
 **Where the arrangement leaves a question open**, the buffer of a polygon is
 built on the older path, whose answers read the tolerances of section 3 and
-are outside this document's guarantee; the buffer of a line is declined, since
-no other path answers it exactly; the erosion of a polygon holding a ring that
+are outside this document's guarantee; the buffer of a line, of a curve, of a
+curve polygon and of any geometry holding one is declined, since no other path
+answers it exactly; the erosion of a polygon holding a ring that
 encloses no area is built on the older path. So is the buffer of a lone point,
 whose disc that path writes as its whole circle, of a curve under
 a flat or a square cap ending in an arc whose radius is not told apart from
@@ -651,6 +696,7 @@ rests on a rounding.
 | lines with round joins and round, flat or square caps | 1712 lines at two distances, a grid about each and points along and across each end at 0.999 and 1.001 of the distance | 1021872 of 1021872, with no decline |
 | multipoints | 300 multipoints of two to eight points at two distances, a grid about each and points about every crossing of two circles at 0.999 and 1.001 of the distance | 44728 of 44728, with no decline |
 | erosions | 62800 points about 400 eroded squares and squares with holes; 12366 points about 192 natural areas | 62800 of 62800 and 12366 of 12366, with no decline |
+| erosions of curve polygons and multisurfaces | points inside 240 shapes of segments and arcs turning both ways, half of the surfaces with a hole, at coordinates near 0, 1e3 and 5e5, each at 0.5, 0.95, 0.999, 1.001, 1.05 and 2 of its distance to the boundary | 14529 of 14529, with 9 declined |
 | circular strings, compound curves and curve polygons | 200 geometries of one to three arcs, whole circles among them, at three distances, a grid about each and points at 0.999 and 1.001 of the distance from every arc and every end | 41268 of 41268, with no decline |
 | curve polygons bounded by whole circles, with and without a circular hole | 60 discs at distances below and above the radius of the hole, points at 0.999 and 1.001 of the distance from either circle | 11087 of 11087, with no decline |
 | circular strings and compound curves under a flat or a square cap | 120 curves of one to three arcs, ending in segments or arcs, at 0.3 and 0.97 of the smallest radius of their end arcs, a grid about each, points at 0.999 and 1.001 of the distance from every arc, segment and end, and on both sides of every cut and of every side and corner of a square | 57760 of 57760, with no decline |
@@ -696,6 +742,49 @@ chords miss the closed form by up to 2.6%; measured by `area`, none of the
 
 ## 9. What lies outside
 
+### 9.1 The results that are approximate
+
+**The points are exact, the lines between them may not be.** Every value,
+vertex and instant a result states is exact up to the rounding to its type,
+the nearest double, and a whole number of microseconds: the nearest one for an
+event, such as a nearest approach, and the first or the last one inside for a
+period during which a predicate holds. The value stated at an event is the one
+at its exact time. Between two stated values the result is a straight line, by linear interpolation or as the edge of a
+geometry. Where the exact value bends between them, the line is an
+approximation of the curve.
+
+A predicate or a measure of moving values reads the movement and not such a
+result, so the exact answer is reached by **asking the question and not
+measuring the drawing**. Two points that pass, one from `(0 0)` to `(10 0)` in
+ten days and one at rest at `(5 3)`, come within 4 of each other at
+`2001-01-03 08:30:07.086725`, as `tDwithin` states; the comparison of their
+`tDistance` with 4 states `2001-01-04 05:36:41.151257`, where the line
+between two values of the distance reaches 4.
+
+These results are approximate between the values they state:
+
+| Result | What bends | What it states exactly | Distance from the line to the curve | The exact question |
+|---|---|---|---|---|
+| `tDistance` of values that move | the square root of a polynomial, and for a body that turns, its cosine and sine | the ends of every segment, the minimum and the maximum | no fixed bound | `tDwithin`, `eDwithin`, `aDwithin`, `nearestApproachDistance` |
+| the product of two linear `tfloat` | a polynomial of degree two | the ends and the extremum | at most a quarter of the product of the two changes over the segment | the product of the two values at a time |
+| the quotient of two linear `tfloat` | a ratio of two linear functions | the ends and one instant between | no fixed bound | the quotient of the two values at a time |
+| `ln`, `log10` and `exp` of a linear `tfloat` | the function | the ends and the instant where the line departs most from the function | no fixed bound | the function of the value at a time |
+| `sin` and `cos` of a linear `tfloat` | the function | the ends and every extremum | less than 0.22 | the function of the value at a time |
+| `tan` of a linear `tfloat` | the function | instants less than 0.05 radians apart, to a depth of 16 halvings of a segment | grows without bound near a pole; 0.0012 from 0 to 1 | the function of the value at a time |
+| the united `traversedArea` of a body that turns | a vertex moves on an arc or on a trochoid | vertices of placements at most 0.05 radians apart | at most 5.8e-4 of the diameter of the body, measured over a corpus of turning bodies | `eIntersects`, `tIntersects`, `nearestApproachDistance` of the temporal rigid geometry |
+| `convexHull` of a body that turns | as above | as above | at most 3.2e-4 of the greatest distance from a vertex to the point the pose places | as above |
+| `bodyPointTrajectory` and `centroid` of a body that turns | the point moves on an arc or on a trochoid | the instants of the value | at most `r a^2 / 8`, for a turn by `a` radians of a point at distance `r` from the point the pose places | the distance and the relationships of the temporal rigid geometry |
+| `transform` of a temporal point | the image of a segment in another reference system | the instants of the value | depends on the two systems | the question asked in the system of the input |
+
+The `transform` of a box is a box that holds the transformed region and not the
+smallest one, as [Transforming a box](meos-srid.md#42-transforming-a-box)
+states.
+
+A function that takes a tolerance as an argument, such as
+`douglasPeuckerSimplify`, approximates as much as its caller asks.
+
+### 9.2 The results that are rounded in another way
+
 - **Geodetic distances.** A distance on the spheroid is not a rational of the
   coordinates; MEOS computes it by iteration, accurate to the iteration and
   not the nearest double.
@@ -706,6 +795,16 @@ chords miss the closed form by up to 2.6%; measured by `area`, none of the
   geometry is the distance of the body placed at each pose, the double nearest
   the exact distance of the placed geometries, and between instants the value
   the walk of the rigid body computes in doubles.
+- **Pose chains.** Between two instants, a joint composed of more than one link
+  is held at its value of the first instant, where the chain itself moves it.
+- **Arcs around a circle beyond the doubles.** Three points so nearly on one
+  line that the centre or the radius of their circle lies past `DBL_MAX`, as
+  `(0 0)`, `(3 0)` and `(1 5e-324)`, draw an arc no finite coordinates follow,
+  as do two points farther apart than `2 DBL_MAX` the whole circle on them, and
+  an operation reading the centre and the radius of that circle in doubles
+  raises `MEOS_ERR_FEATURE_NOT_SUPPORTED`: the relationships and the overlays,
+  and the centroid. An operation reading the three points alone, as a distance
+  does, is answered, and a height is read along the chord of such an arc.
 - **Values that are not finite.** NaN and infinity are not numbers MEOS holds
   (see [Finite Values](meos-finite-values.md)); the exact answer is defined
   for finite doubles.
