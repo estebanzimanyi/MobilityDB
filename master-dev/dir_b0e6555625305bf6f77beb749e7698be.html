@@ -130,14 +130,20 @@ Files</h2></td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="box__sortkey__test_8c.html">box_sortkey_test.c</a></td></tr>
 <tr class="memdesc:box__sortkey__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests the sort keys of temporal, spatiotemporal and point cloud boxes. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="box__transform__test_8c.html">box_transform_test.c</a></td></tr>
+<tr class="memdesc:box__transform__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests that the transform of a spatiotemporal box holds the transform of every position of the box. <br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="box__validity__test_8c.html">box_validity_test.c</a></td></tr>
 <tr class="memdesc:box__validity__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Test how the bounding box operators report an erroneous operand. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="buffer__bevel__join__test_8c.html">buffer_bevel_join_test.c</a></td></tr>
-<tr class="memdesc:buffer__bevel__join__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">The bevel-join buffer of polygons by their exact offset curves. <br /></td></tr>
+<tr class="memdesc:buffer__bevel__join__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">The bevel-join buffer of polygons and lines by their exact offset curves. <br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="buffer__erosion__test_8c.html">buffer_erosion_test.c</a></td></tr>
+<tr class="memdesc:buffer__erosion__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">The buffer of a surface by a negative or a zero distance. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="buffer__mitre__join__test_8c.html">buffer_mitre_join_test.c</a></td></tr>
-<tr class="memdesc:buffer__mitre__join__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">The mitre-join buffer of polygons by their exact offset curves. <br /></td></tr>
+<tr class="memdesc:buffer__mitre__join__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">The mitre-join buffer of polygons and lines by their exact offset curves. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="buffer__params__test_8c.html">buffer_params_test.c</a></td></tr>
 <tr class="memdesc:buffer__params__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">The style parameters of a buffer. <br /></td></tr>
@@ -354,6 +360,9 @@ Files</h2></td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="json__validity__test_8c.html">json_validity_test.c</a></td></tr>
 <tr class="memdesc:json__validity__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests how the temporal JSON and JSONB set functions of the MEOS API report an invalid argument under the noexit error handler. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="jsonb__build__memory__test_8c.html">jsonb_build_memory_test.c</a></td></tr>
+<tr class="memdesc:jsonb__build__memory__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests that the operations answering a JSONB value free what they build it with. <br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="jsonb__null__path__test_8c.html">jsonb_null_path_test.c</a></td></tr>
 <tr class="memdesc:jsonb__null__path__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests how the JSONB functions of the MEOS API taking an array of keys or path elements read a NULL element. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -387,6 +396,9 @@ Files</h2></td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="merge__validity__test_8c.html">merge_validity_test.c</a></td></tr>
 <tr class="memdesc:merge__validity__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests how the merge of temporal geometries and geographies reports a union of the values sharing a timestamp that is refused, under the noexit error handler. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="mfjson__datetimes__test_8c.html">mfjson_datetimes_test.c</a></td></tr>
+<tr class="memdesc:mfjson__datetimes__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that reads the datetimes of MF-JSON texts. <br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="minus__last__instant__test_8c.html">minus_last_instant_test.c</a></td></tr>
 <tr class="memdesc:minus__last__instant__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A simple program that tests the restriction of a continuous temporal sequence to the complement of its last instant. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -395,6 +407,9 @@ Files</h2></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="nan__refusal__test_8c.html">nan_refusal_test.c</a></td></tr>
 <tr class="memdesc:nan__refusal__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests that every MEOS value is a finite number. <br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="negative__zero__test_8c.html">negative_zero_test.c</a></td></tr>
+<tr class="memdesc:negative__zero__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests that a MEOS value holds one zero: -0.0 and 0.0 are the same number with different bytes, and every value stores 0.0. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="npoint__test_8c.html">npoint_test.c</a></td></tr>
 <tr class="memdesc:npoint__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Test the functions of the network point types. <br /></td></tr>
@@ -435,6 +450,9 @@ Files</h2></td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="pointcloud__transform__test_8c.html">pointcloud_transform_test.c</a></td></tr>
 <tr class="memdesc:pointcloud__transform__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests the transformation of a point cloud value into the schema of another pcid. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="points__repeated__test_8c.html">points_repeated_test.c</a></td></tr>
+<tr class="memdesc:points__repeated__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests the points of a temporal value that visits a place more than once. <br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="pose__sortkey__test_8c.html">pose_sortkey_test.c</a></td></tr>
 <tr class="memdesc:pose__sortkey__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests that the comparison of poses and of pose chains is a total order consistent with their equality, and that their sort keys order the sets and the temporal values of these types as their comparison does. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -472,6 +490,9 @@ Files</h2></td></tr>
 <tr class="memdesc:relate__diff_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Check the DE-9IM matrix of the WKT geometry pairs read on the standard input, one <code>wkt1|wkt2</code> or <code>wkt1|wkt2|expected</code> record per line. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="relate__harvest__geos_8py.html">relate_harvest_geos.py</a></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="release__copied__values__test_8c.html">release_copied_values_test.c</a></td></tr>
+<tr class="memdesc:release__copied__values__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that calls the functions whose answer copies the values they compute, for valgrind to tell that the values are released. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="restrict__tstzset__validity__test_8c.html">restrict_tstzset_validity_test.c</a></td></tr>
 <tr class="memdesc:restrict__tstzset__validity__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests how the timestamptz-set restrictions of the MEOS API report an invalid argument under the noexit error handler. <br /></td></tr>
@@ -555,7 +576,7 @@ Files</h2></td></tr>
 <tr class="memdesc:span__zero__sign__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests that the equality of spans and span sets agrees with their comparison and their hash on the zeros of both signs, as the equality of sets does. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="spatialset__distance__test_8c.html">spatialset_distance_test.c</a></td></tr>
-<tr class="memdesc:spatialset__distance__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests the distance between two spatial sets of the circular buffer, network point, pose and pose chain families. <br /></td></tr>
+<tr class="memdesc:spatialset__distance__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests the distance between two spatial sets, and between a spatial set and a value, of the circular buffer, network point, pose and pose chain families. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="spatialset__to__geo__test_8c.html">spatialset_to_geo_test.c</a></td></tr>
 <tr class="memdesc:spatialset__to__geo__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests the conversion of a spatial set into the geometry and the geography collecting its values, and of a temporal cell into the temporal geometry and geography of its polygon. <br /></td></tr>
@@ -580,6 +601,9 @@ Files</h2></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="srs__file__test_8c.html">srs_file_test.c</a></td></tr>
 <tr class="memdesc:srs__file__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Test that the MEOS build reads a spatial reference system from the spatial_ref_sys.csv file <a class="el" href="group__meos__setup_ga47ce3a65f4d1fea9fc82dbf351fa7edc.html#ga47ce3a65f4d1fea9fc82dbf351fa7edc" title="Set the location of the SPATIAL_REF_SYS_CSV files.">meos_set_spatial_ref_sys_csv</a> names last. <br /></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="stats__state__test_8c.html">stats_state_test.c</a></td></tr>
+<tr class="memdesc:stats__state__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">Test of the aggregates building the statistics of values. <br /></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">file &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="stbox__period__test_8c.html">stbox_period_test.c</a></td></tr>
 <tr class="memdesc:stbox__period__test_8c"><td class="mdescLeft">&#160;</td><td class="mdescRight">A program that tests that the period of a spatiotemporal box keeps the inclusivity of its bounds. <br /></td></tr>

@@ -76,8 +76,7 @@ $(function() {
 <div class="header">
   <div class="summary">
 <a href="#define-members">Macros</a> &#124;
-<a href="#func-members">Functions</a> &#124;
-<a href="#var-members">Variables</a>  </div>
+<a href="#func-members">Functions</a>  </div>
   <div class="headertitle"><div class="title">stbox.c File Reference</div></div>
 </div><!--header-->
 <div class="contents">
@@ -524,6 +523,9 @@ Functions</h2></td></tr>
 <tr class="memitem:ga75380acc6ec9f437114ee59c70a8cae2"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structSTBox.html">STBox</a> *&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="group__meos__geo__box__transf_ga75380acc6ec9f437114ee59c70a8cae2.html#ga75380acc6ec9f437114ee59c70a8cae2">stbox_quad_split</a> (const <a class="el" href="structSTBox.html">STBox</a> *bbox, int *<a class="el" href="infinite__time__refusal__test_8c_ad43c3812e6d13e0518d9f8b8f463ffcf.html#ad43c3812e6d13e0518d9f8b8f463ffcf">count</a>)</td></tr>
 <tr class="memdesc:ga75380acc6ec9f437114ee59c70a8cae2"><td class="mdescLeft">&#160;</td><td class="mdescRight">Return a spatiotemporal box split with respect to its space bounds in four quadrants (2D) or eight octants (3D)  <a href="group__meos__geo__box__transf_ga75380acc6ec9f437114ee59c70a8cae2.html#ga75380acc6ec9f437114ee59c70a8cae2">More...</a><br /></td></tr>
 <tr class="separator:ga75380acc6ec9f437114ee59c70a8cae2"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ab91ee676041ef2702ef5632848fed0bc"><td class="memItemLeft" align="right" valign="top">static <a class="el" href="structSTBox.html">STBox</a> *&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="meos_2src_2geo_2stbox_8c_ab91ee676041ef2702ef5632848fed0bc.html#ab91ee676041ef2702ef5632848fed0bc">stbox_region_transf_pj</a> (const <a class="el" href="structSTBox.html">STBox</a> *<a class="el" href="geodetic__box__measure__test_8c_a50ac7e74ab265077db7aaa9926cfa65d.html#a50ac7e74ab265077db7aaa9926cfa65d">box</a>, int32_t srid_to, const <a class="el" href="structLWPROJ.html">LWPROJ</a> *pj)</td></tr>
+<tr class="memdesc:ab91ee676041ef2702ef5632848fed0bc"><td class="mdescLeft">&#160;</td><td class="mdescRight">Return a spatiotemporal box that holds the transform of every position of a box that has one, NULL for the box of a position and when no position of the box has a transform.  <a href="meos_2src_2geo_2stbox_8c_ab91ee676041ef2702ef5632848fed0bc.html#ab91ee676041ef2702ef5632848fed0bc">More...</a><br /></td></tr>
+<tr class="separator:ab91ee676041ef2702ef5632848fed0bc"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:ga4fe9cad773f3a58cb352beac0ac9fb71"><td class="memItemLeft" align="right" valign="top">bool&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="group__meos__internal__geo__box__pos_ga4fe9cad773f3a58cb352beac0ac9fb71.html#ga4fe9cad773f3a58cb352beac0ac9fb71">stbox_right</a> (const <a class="el" href="structSTBox.html">STBox</a> *box1, const <a class="el" href="structSTBox.html">STBox</a> *box2)</td></tr>
 <tr class="memdesc:ga4fe9cad773f3a58cb352beac0ac9fb71"><td class="mdescLeft">&#160;</td><td class="mdescRight">Return true if the first spatiotemporal box is to the right of the second one.  <a href="group__meos__internal__geo__box__pos_ga4fe9cad773f3a58cb352beac0ac9fb71.html#ga4fe9cad773f3a58cb352beac0ac9fb71">More...</a><br /></td></tr>
 <tr class="separator:ga4fe9cad773f3a58cb352beac0ac9fb71"><td class="memSeparator" colspan="2">&#160;</td></tr>
@@ -674,11 +676,6 @@ Functions</h2></td></tr>
 <tr class="memitem:ga0c7e3c5575170bb082dbfb893dc7f6f6"><td class="memItemLeft" align="right" valign="top"><a class="el" href="structSTBox.html">STBox</a> *&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="group__meos__geo__box__set_ga0c7e3c5575170bb082dbfb893dc7f6f6.html#ga0c7e3c5575170bb082dbfb893dc7f6f6">union_stbox_stbox</a> (const <a class="el" href="structSTBox.html">STBox</a> *box1, const <a class="el" href="structSTBox.html">STBox</a> *box2, bool strict)</td></tr>
 <tr class="memdesc:ga0c7e3c5575170bb082dbfb893dc7f6f6"><td class="mdescLeft">&#160;</td><td class="mdescRight">Return the union of the spatiotemporal boxes.  <a href="group__meos__geo__box__set_ga0c7e3c5575170bb082dbfb893dc7f6f6.html#ga0c7e3c5575170bb082dbfb893dc7f6f6">More...</a><br /></td></tr>
 <tr class="separator:ga0c7e3c5575170bb082dbfb893dc7f6f6"><td class="memSeparator" colspan="2">&#160;</td></tr>
-</table><table class="memberdecls">
-<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="var-members" name="var-members"></a>
-Variables</h2></td></tr>
-<tr class="memitem:a05102d6be7c78bc91cd17abcc835f912"><td class="memItemLeft" align="right" valign="top">static const <a class="el" href="structIval.html">Ival</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="meos_2src_2geo_2stbox_8c_a05102d6be7c78bc91cd17abcc835f912.html#a05102d6be7c78bc91cd17abcc835f912">IVAL_PI</a> = {0x1.921fb54442d18p+1, 0x1.921fb54442d19p+1}</td></tr>
-<tr class="separator:a05102d6be7c78bc91cd17abcc835f912"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <a name="details" id="details"></a><h2 class="groupheader">Detailed Description</h2>
 <div class="textblock"><p >Functions for spatiotemporal bounding boxes. </p>
